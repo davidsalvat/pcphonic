@@ -217,6 +217,7 @@ pub fn measure(kind: &MeasureKind, stop: &Arc<AtomicBool>) -> anyhow::Result<()>
             let name = dev
                 .description()
                 .map_or_else(|_| "default output".to_owned(), |d| d.name().to_owned());
+            devices::check_default_output_not_cable(&name)?;
             (name, dev)
         }
         MeasureKind::Cable(_) => {

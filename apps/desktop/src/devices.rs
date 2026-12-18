@@ -43,6 +43,27 @@ pub enum SetupError {
          Output) → Properties → Advanced → choose a 48000 Hz format → OK, then run again."
     )]
     WrongRate { device: String, rate: u32 },
+    #[error("Set your speakers as the default output in Sound settings, then run again.")]
+    DefaultOutputIsCable,
+}
+
+/// Whether `name` is a VB-CABLE endpoint (any of them, compared without spaces, lowercase).
+fn is_cable(name: &str) -> bool {
+    flat(name).contains(CABLE_FAMILY_FLAT)
+}
+
+fn flat(name: &str) -> String {
+    name.to_lowercase().split_whitespace().collect()
+}
+
+/// `measure acoustic` plays its chirp through the default output, which must be real speakers:
+/// on VB-CABLE nothing would reach the air (and the chirp would mix into the phone's audio).
+pub fn check_default_output_not_cable(name: &str) -> Result<(), SetupError> {
+    if is_cable(name) {
+        Err(SetupError::DefaultOutputIsCable)
+    } else {
+        Ok(())
+    }
 }
 
 /// First name containing `needle`, ignoring case.
@@ -64,10 +85,7 @@ pub fn cable_playback(names: &[String]) -> Result<&str, SetupError> {
     names
         .iter()
         .map(String::as_str)
-        .find(|n| {
-            let flat: String = n.to_lowercase().split_whitespace().collect();
-            flat.contains(CABLE_FAMILY_FLAT) && !flat.contains("16ch")
-        })
+        .find(|n| is_cable(n) && !flat(n).contains("16ch"))
         .ok_or(SetupError::CableMissing)
 }
 
@@ -207,6 +225,24 @@ mod tests {
         );
         let n = names(&["CABLE In 16ch (VB-Audio Virtual Cable)"]);
         assert!(cable_playback(&n).is_err());
+    }
+
+    #[test]
+    fn acoustic_refuses_vb_cable_as_the_default_output() {
+        for name in [
+            "CABLE Input (VB-Audio Virtual Cable)",
+            "Altavoces (VB-Audio Virtual Cable)",
+            "CABLE In 16ch (VB-Audio  Virtual Cable)",
+        ] {
+            let err = check_default_output_not_cable(name).expect_err(name);
+            assert!(matches!(err, SetupError::DefaultOutputIsCable));
+            assert_eq!(
+                err.to_string(),
+                "Set your speakers as the default output in Sound settings, then run again."
+            );
+        }
+        assert!(check_default_output_not_cable("Speakers (Realtek(R) Audio)").is_ok());
+        assert!(check_default_output_not_cable("default output").is_ok());
     }
 
     #[test]
