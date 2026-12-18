@@ -17,7 +17,8 @@ The full design is in `docs/DESIGN.md`: read it before changing architecture, pr
    nor types IPs. If something fails, a diagnostic assistant explains it and offers a fix.
 4. **Latency first.** Voice budget: ~55 ms over wifi, ~40 ms over cable. Any change to a real-time
    path must be measured with `/measure-latency` and must not worsen the budget.
-5. **Security.** No cloud or accounts. Trust only via QR code (certificate fingerprint + single-use token).
+5. **Security.** No accounts and no user data in the cloud. The only online piece allowed is a blind relay/rendezvous
+   that helps devices find each other away from home and can never read the traffic. Trust only via QR code (certificate fingerprint + single-use token).
    All traffic encrypted (QUIC/TLS 1.3). No personal data in logs or diagnostic reports.
 6. **Battery.** Heavy work (AI noise removal, EQ, dynamics, video encoding when possible) is done on the PC.
 7. **Independent modules.** Each feature is a `ModuleId` (`crates/proto/src/module.rs`) with its own channel and priority

@@ -365,6 +365,48 @@ Rumble in the opposite direction: the PC game requests vibration → the phone m
 Expected gamepad delay: 3–10 ms over wifi, 1–3 ms over cable, plus whatever the gamepad's own Bluetooth link to the phone takes (typically 4–8 ms).
 Beware of games with anti-cheat: some block virtual gamepads.
 
+### Idea: connecting away from home (to evaluate at phase 2)
+
+- **Goal:** the phone reaches the PC from anywhere with zero user steps: scan the QR once, then it just works at home and away.
+  No port forwarding, no UPnP, no fixed IPs, no domains, no accounts.
+- **How:** [iroh](https://iroh.computer) over QUIC, dialing by public key. The PC (always on) keeps one outbound connection to a
+  relay/rendezvous; the phone always initiates. They hole-punch a direct encrypted path (works through most NATs, CGNAT
+  included). If punching fails (symmetric NAT on both sides), the relay forwards the still end-to-end encrypted traffic.
+  The PC never listens on the internet, so it exposes no open port.
+- **Relays:** start with iroh's public relays; later run our own (open source) as primary with the public ones as fallback.
+  Optional BitTorrent DHT publishing as a backup way to find the PC. Check iroh's current docs before relying on any option.
+- **Waking the phone:** an empty FCM push as a "doorbell"; the phone then dials the PC. No data in the push.
+- **Risks to cover:** device revocation from the other side, single-use short-lived QR, rotating published identifiers so
+  the PC's IP changes cannot be tracked, minimal work before authenticating unknown peers.
+- **Cost:** away from home adds ~30–80 ms on 4G/5G; voice stays usable, video uses a lot of mobile data.
+
+**Open questions (loose ends), most important first:**
+
+1. **One transport or two.** Phase 2 plans quinn with certificate pinning; iroh uses its own QUIC with public keys as identity.
+   Proposal: iroh is the only transport, at home too, so there is one path and one trust model.
+2. **QR content changes.** It would carry the PC's public key (plus our relay, if any) and the single-use token instead of the
+   certificate fingerprint. The QR is a wire format: version it (`/review-protocol`).
+3. **Multiple paths at once** (wifi, USB cable, relay): which one voice prefers and how it switches mid-call without a gap.
+   The USB tethering routing rule still applies.
+4. **Clock sync over the internet** will not stay below 1 ms; measurements and the jitter buffer must tolerate a worse, variable error.
+5. **Away-from-home latency budget** (e.g. voice < 150 ms) and the behavior when traffic goes through the relay.
+6. **Network change mid-session** (home wifi → 4G): rely on QUIC migration; the call must not drop and the buffer grows on its own.
+7. **Mobile data:** plain-language warning or limit for video outside wifi.
+8. **Device revocation:** "forget this computer" on the phone and "forget this phone" on the PC, including when the PC is stolen.
+9. **Our own relay:** who runs and pays for it, a no-personal-data logging policy, and behavior when it is down (direct only).
+10. **The doorbell needs a sender.** FCM requires a server credential that cannot ship inside the desktop app, so a small
+    server appears; phones without Play Services cannot be woken. Alternative: the relay doubles as the doorbell. This partly
+    conflicts with "only a blind relay" and must be settled before building.
+11. **DHT:** probably unnecessary once relays exist; if kept, publish rotating identifiers.
+12. **What the user sees:** "connected from away (may be a bit slower)" and new diagnostics (PC off, no internet, relay
+    unreachable), all through `/review-copy`.
+13. **PC always reachable:** tray app, start with Windows, no network sleep; tell the user that away from home the PC must stay on.
+14. **Dependencies and permissions:** iroh is MIT/Apache; the Firebase SDK must pass `deny.toml`; Android 13+ notification
+    permission is requested on use (`/review-permissions`).
+15. **Car experiment:** away from the home wifi it inherits relay/4G latency (likely > 200 ms end to end).
+
+Settle first: 1–2 (transport and QR), 10 (doorbell) and 5 (latency budget).
+
 ### Extended phases
 
 7. **Gamepad** (prototype with ViGEmBus).
@@ -387,6 +429,6 @@ Not a product feature: a personal experiment to try after phase 8.
 - **Safety:** image only while parked; cut it as soon as Android Auto reports the car is moving.
 - **Limits:** Google Play would reject a "navigation" app that streams other content, so it needs sideloading and
   Android Auto's developer mode with unknown sources. This conflicts with the "zero weird steps" principle, which is
-  why it stays an experiment. It only works on the home LAN (no cloud).
+  why it stays an experiment. Away from home it would depend on the relay-based connection idea above.
 - **Better targets if available:** a car with Google built-in (Android Automotive) or an aftermarket Android head
   unit can run the PCphonic app directly and skip Android Auto's re-encoding.
