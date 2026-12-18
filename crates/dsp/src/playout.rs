@@ -13,9 +13,13 @@
 
 use crate::jitter::{JitterBuffer, Pop};
 
-/// Smoothing factor of the depth average per output sample (time constant ~2048 samples,
-/// about 43 ms at 48 kHz).
-const SMOOTHING: f32 = 1.0 / 2048.0;
+/// Smoothing factor of the depth average per output sample (time constant ~8192 samples,
+/// about 170 ms at 48 kHz).
+const SMOOTHING: f32 = 1.0 / 8192.0;
+
+/// Repeats start when the smoothed depth is more than `frame_len / 128` (under 4 samples) below target: just
+/// enough slack to ignore the ripple left by smoothing the sawtooth (a few samples).
+const REPEAT_MARGIN_DIV: f32 = 128.0;
 
 /// Frames of smoothed excess delay (above target) that trigger whole-frame shedding.
 const SHED_EXCESS_FRAMES: f32 = 2.0;
@@ -94,7 +98,7 @@ impl Playout {
                 // The mean of the sawtooth is half a frame below its peak.
                 let error = self.smoothed + fl / 2.0 - target;
                 drop_now = error > fl / 2.0;
-                repeat_now = error < -fl / 2.0;
+                repeat_now = error < -fl / REPEAT_MARGIN_DIV;
             }
             if drop_now {
                 // Skip one input sample.
@@ -152,14 +156,17 @@ impl Playout {
         if self.smoothed + fl / 2.0 - target <= SHED_EXCESS_FRAMES * fl {
             return;
         }
+        let mut shed = 0u32;
         for _ in 0..self.jitter.capacity() {
             if self.jitter.depth() <= self.jitter.target() {
                 break;
             }
             if self.jitter.skip_one() {
-                report.frames_shed += 1;
+                shed += 1;
             }
         }
+        report.frames_shed += shed;
+        self.smoothed = (self.smoothed - fl * shed as f32).max(0.0);
     }
 }
 
@@ -253,6 +260,75 @@ mod tests {
         assert!((50..=320).contains(&dropped), "dropped {dropped}");
         // Mean depth error is within half a frame (plus measurement slack).
         assert!(error.abs() <= FL as f32 / 2.0 + 100.0, "error {error}");
+    }
+
+    /// Sender whose frame period is `480 * (1 + ppm / 1e6)` output samples, consumed with
+    /// callbacks of `cb` samples; arrivals are drained at the start of each callback.
+    /// Returns (frames missing after the first played frame, max depth in frames).
+    fn run_sender(ppm: f64, cb: usize, target: usize, total: usize) -> (u32, usize) {
+        let mut p = playout(target, 1000);
+        let period = FL as f64 * (1.0 + ppm / 1e6);
+        let mut out = vec![0i16; cb];
+        let (mut next_seq, mut produced) = (0u32, 0usize);
+        let (mut started, mut missing, mut max_depth) = (false, 0u32, 0usize);
+        while produced < total {
+            while f64::from(next_seq) * period <= produced as f64 {
+                p.jitter_mut().push(next_seq, &ramp(next_seq));
+                next_seq += 1;
+            }
+            let r = p.fill(&mut out);
+            started |= r.frames_played > 0;
+            if started {
+                missing += r.frames_missing;
+                max_depth = max_depth.max(p.jitter_mut().depth());
+            }
+            produced += cb;
+        }
+        (missing, max_depth)
+    }
+
+    #[test]
+    fn slow_sender_300ppm_480_callbacks_never_goes_silent() {
+        // About ten simulated minutes at 48 kHz.
+        let (missing, _) = run_sender(300.0, 480, 2, 48_000 * 600);
+        assert_eq!(missing, 0);
+        let (missing, _) = run_sender(300.0, 480, 3, 48_000 * 600);
+        assert_eq!(missing, 0);
+    }
+
+    #[test]
+    fn slow_sender_other_callback_sizes_never_go_silent() {
+        for cb in [441, 160] {
+            for ppm in [50.0, 300.0] {
+                let (missing, _) = run_sender(ppm, cb, 2, 48_000 * 120);
+                assert_eq!(missing, 0, "cb {cb} ppm {ppm}");
+            }
+        }
+    }
+
+    #[test]
+    fn fast_sender_300ppm_keeps_depth_bounded_and_never_goes_silent() {
+        for target in [2, 3] {
+            let (missing, max_depth) = run_sender(-300.0, 480, target, 48_000 * 600);
+            assert_eq!(missing, 0);
+            assert!(max_depth <= target + 3, "max depth {max_depth}");
+        }
+    }
+
+    #[test]
+    fn single_stray_far_datagram_does_not_interrupt_playback() {
+        let mut p = playout(2, 1000);
+        p.jitter_mut().push(0, &ramp(0));
+        let mut out = vec![0i16; FL];
+        for seq in 1..20u32 {
+            p.jitter_mut().push(seq, &ramp(seq));
+            if seq == 10 {
+                assert_eq!(p.jitter_mut().push(50_000, &ramp(0)), Push::TooFarAhead);
+            }
+            let r = p.fill(&mut out);
+            assert_eq!((r.frames_played, r.frames_missing), (1, 0));
+            assert_eq!(out, ramp(seq - 1));
+        }
     }
 
     #[test]

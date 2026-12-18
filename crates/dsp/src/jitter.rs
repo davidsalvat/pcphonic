@@ -55,6 +55,8 @@ pub struct JitterBuffer {
     held: usize,
     anchored: bool,
     playing: bool,
+    /// First far-away frame seen while playing, waiting for a second one to confirm a restart.
+    stray: Option<u32>,
 }
 
 impl JitterBuffer {
@@ -73,6 +75,7 @@ impl JitterBuffer {
             held: 0,
             anchored: false,
             playing: false,
+            stray: None,
         }
     }
 
@@ -100,6 +103,7 @@ impl JitterBuffer {
         self.held = 0;
         self.anchored = false;
         self.playing = false;
+        self.stray = None;
     }
 
     /// Stores a frame. `samples.len()` must equal `frame_len`; a mismatch trips a
@@ -111,12 +115,12 @@ impl JitterBuffer {
             self.highest = seq;
         } else if seq_lt(seq, self.next_seq) {
             if self.playing {
-                // Slightly behind: a late frame. Far behind: the sender restarted.
-                if self.next_seq.wrapping_sub(seq) >= RESYNC_FRAMES {
-                    self.reanchor(seq);
-                } else {
+                // Slightly behind: a late frame. Far behind: the sender may have restarted,
+                // but a single stray datagram must not wipe the buffer.
+                if self.next_seq.wrapping_sub(seq) < RESYNC_FRAMES || !self.confirm_stray(seq) {
                     return Push::Late;
                 }
+                self.reanchor(seq);
             } else if self.highest.wrapping_sub(seq) >= self.capacity {
                 // While buffering, an out-of-order earlier frame moves the start back as
                 // long as everything stored fits in the window; otherwise the anchor was bad.
@@ -125,11 +129,15 @@ impl JitterBuffer {
                 self.next_seq = seq;
             }
         } else if seq.wrapping_sub(self.next_seq) >= self.capacity {
-            if self.playing && seq.wrapping_sub(self.next_seq) < RESYNC_FRAMES {
-                return Push::TooFarAhead;
+            if self.playing {
+                let ahead = seq.wrapping_sub(self.next_seq);
+                if ahead < RESYNC_FRAMES || !self.confirm_stray(seq) {
+                    return Push::TooFarAhead;
+                }
             }
             self.reanchor(seq);
         }
+        self.stray = None;
 
         let slot = self.slot_of(seq);
         if self.tags[slot] == Some(seq) {
@@ -196,11 +204,24 @@ impl JitterBuffer {
         }
     }
 
+    /// Records a far-away frame seen while playing. Returns `true` when it confirms the
+    /// previous one (both within a few frames of each other), meaning the stream moved.
+    fn confirm_stray(&mut self, seq: u32) -> bool {
+        match self.stray {
+            Some(first) if (first.wrapping_sub(seq) as i32).unsigned_abs() <= 4 => true,
+            _ => {
+                self.stray = Some(seq);
+                false
+            }
+        }
+    }
+
     /// Drops everything stored and starts buffering again from `seq`. Bounded by capacity.
     fn reanchor(&mut self, seq: u32) {
         self.tags.fill(None);
         self.held = 0;
         self.playing = false;
+        self.stray = None;
         self.anchored = true;
         self.next_seq = seq;
         self.highest = seq;
@@ -339,11 +360,31 @@ mod tests {
         // Slightly behind or ahead keeps the old behaviour.
         assert_eq!(jb.push(4990, &frame(9)), Push::Late);
         assert_eq!(jb.push(5050, &frame(9)), Push::TooFarAhead);
-        // A second or more away means the stream restarted.
-        assert_eq!(jb.push(10, &frame(2)), Push::Stored);
-        assert_eq!(pop(&mut jb), (Pop::Frame, frame(2)));
-        assert_eq!(jb.push(9000, &frame(3)), Push::Stored);
+        // A single stray datagram a second or more away is ignored and playback continues.
+        assert_eq!(jb.push(10, &frame(2)), Push::Late);
+        assert_eq!(jb.push(5001, &frame(4)), Push::Stored);
+        assert_eq!(pop(&mut jb), (Pop::Frame, frame(4)));
+        // Two consistent far frames mean the stream restarted.
+        assert_eq!(jb.push(10, &frame(2)), Push::Late);
+        assert_eq!(jb.push(11, &frame(3)), Push::Stored);
+        assert_eq!(jb.depth(), 1);
         assert_eq!(pop(&mut jb), (Pop::Frame, frame(3)));
+        assert_eq!(jb.push(9000, &frame(5)), Push::TooFarAhead);
+        assert_eq!(jb.push(9001, &frame(6)), Push::Stored);
+    }
+
+    #[test]
+    fn inconsistent_far_frames_do_not_resync() {
+        let mut jb = JitterBuffer::new(8, FL, 1);
+        jb.push(5000, &frame(1));
+        assert_eq!(pop(&mut jb).0, Pop::Frame);
+        assert_eq!(jb.push(9000, &frame(2)), Push::TooFarAhead);
+        assert_eq!(jb.push(20, &frame(3)), Push::Late);
+        assert_eq!(jb.push(9000, &frame(2)), Push::TooFarAhead);
+        // A normal frame in between clears the pending stray.
+        assert_eq!(jb.push(5001, &frame(4)), Push::Stored);
+        assert_eq!(jb.push(9001, &frame(2)), Push::TooFarAhead);
+        assert_eq!(pop(&mut jb), (Pop::Frame, frame(4)));
     }
 
     #[test]
@@ -375,12 +416,16 @@ mod tests {
         #[test]
         fn any_arrival_order_never_panics_or_repeats(
             base in any::<u32>(),
-            ops in proptest::collection::vec((any::<bool>(), 0u8..64), 0..36),
+            ops in proptest::collection::vec((any::<bool>(), 0u8..48), 0..200),
         ) {
             let mut jb = JitterBuffer::new(16, 2, 3);
             let mut last: Option<i16> = None;
+            // Offsets stay near the playhead (one more per pop), so the 100-frame resync
+            // never triggers and played offsets must strictly increase.
+            let mut pops = 0u32;
             for (do_pop, off) in ops {
                 if do_pop {
+                    pops += 1;
                     let mut out = [0i16; 2];
                     if jb.pop_into(&mut out) == Pop::Frame {
                         if let Some(prev) = last {
@@ -389,7 +434,8 @@ mod tests {
                         last = Some(out[0]);
                     }
                 } else {
-                    jb.push(base.wrapping_add(u32::from(off)), &[i16::from(off), 0]);
+                    let abs = pops + u32::from(off);
+                    jb.push(base.wrapping_add(abs), &[abs as i16, 0]);
                 }
                 prop_assert!(jb.depth() <= 16);
             }
