@@ -63,6 +63,25 @@ fun codeStep(source: CodeSource, link: Engine.Link): CodeStep = when (link) {
     }
 }
 
+/** What to do when the screen comes back while it says the local network permission was denied. */
+enum class DeniedResume {
+    /** Still denied: keep the sentence and its "Try again". */
+    KeepNotice,
+
+    /** Granted meanwhile (Settings), nothing pending: back to the normal screen. */
+    ClearNotice,
+
+    /** Granted meanwhile and a code is waiting: go on with the pairing, no extra tap. */
+    ResumePairing,
+}
+
+/** Pure: the step after returning with the local network permission [granted] or not. */
+fun afterLocalNetworkDenied(granted: Boolean, linkPending: Boolean): DeniedResume = when {
+    !granted -> DeniedResume.KeepNotice
+    linkPending -> DeniedResume.ResumePairing
+    else -> DeniedResume.ClearNotice
+}
+
 /** Pure: whether an opened link is a PCphonic pairing link (spec §7.2) by its parts. */
 fun isPairingLink(action: String?, scheme: String?, host: String?, path: String?): Boolean =
     action == "android.intent.action.VIEW" && scheme == "https" && host == "pcphonic.app" &&

@@ -53,6 +53,12 @@ class NetWatcher(ctx: Context, private val onChange: (List<NetInterface>) -> Boo
         }
     }
 
+    /** The engine was just started with [interfaces]: only later changes need reporting. */
+    @Synchronized
+    fun seed(interfaces: List<NetInterface>) {
+        last = interfaces
+    }
+
     /**
      * Lists the interfaces and reports them if they changed since the last delivered report.
      * [onChange] returns false when it could not deliver them (engine still starting): kept for the

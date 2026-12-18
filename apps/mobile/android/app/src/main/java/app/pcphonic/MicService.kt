@@ -47,6 +47,7 @@ class MicService : Service() {
     private val main = Handler(Looper.getMainLooper())
     private var wifiLock: WifiManager.WifiLock? = null
     private var watcher: ScheduledExecutorService? = null
+    @Volatile
     private var netWatcher: NetWatcher? = null
 
     /** mDNS browsing for this session's computer (watcher thread only). */
@@ -127,7 +128,9 @@ class MicService : Service() {
                     savedAddrs = saved?.addrs.orEmpty()
                     cableSeen = false
                 }
-                Engine.StartInput(IdentityStore.load(app), pc, NetWatcher.interfaces())
+                val interfaces = NetWatcher.interfaces()
+                netWatcher?.seed(interfaces)
+                Engine.StartInput(IdentityStore.load(app), pc, interfaces)
             },
         ) { error ->
             if (error == null) return@start

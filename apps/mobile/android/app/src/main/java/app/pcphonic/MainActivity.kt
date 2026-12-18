@@ -222,15 +222,20 @@ class MainActivity : ComponentActivity() {
             }
             CodeStep.Connect -> {
                 PairingFlow.pendingLink = (link as Engine.Link.Ok).link
+                // Shown again if the permission step is interrupted (e.g. rotation): one tap goes on.
+                PairingFlow.state = PairState.ConfirmLink
                 onPairConfirmed()
             }
         }
     }
 
-    /** The user chose to connect (scanner, or "Connect" under a link): local network, then pair. */
+    /**
+     * The user chose to connect (scanner, or "Connect" under a link): local network, then pair.
+     * The state turns to Connecting only inside [PairingFlow.pair], so a permission step that is
+     * interrupted (rotation, a denial) leaves an actionable screen.
+     */
     private fun onPairConfirmed() {
         if (PairingFlow.pendingLink == null) return
-        PairingFlow.state = PairState.Connecting
         continueWithLocalNetwork(Next.Pair)
     }
 
@@ -310,7 +315,11 @@ class MainActivity : ComponentActivity() {
         when (current) {
             Notice.MicDenied -> if (isGranted(Manifest.permission.RECORD_AUDIO)) notice = null
             Notice.LocalNetworkDenied ->
-                if (isGranted(Notice.LocalNetworkReason.permission!!)) notice = null
+                when (afterLocalNetworkDenied(isGranted(Notice.LocalNetworkReason.permission!!), PairingFlow.pendingLink != null)) {
+                    DeniedResume.KeepNotice -> Unit
+                    DeniedResume.ClearNotice -> notice = null
+                    DeniedResume.ResumePairing -> proceed(Next.Pair)
+                }
             else -> {
                 val permission = current.permission ?: return
                 if (isGranted(permission)) advancePast(current, permission)

@@ -39,4 +39,21 @@ class PairingFlowTest {
         assertFalse(isPairingLink("android.intent.action.MAIN", "https", "pcphonic.app", "/p"))
         assertFalse(isPairingLink(view, "https", "pcphonic.app", null))
     }
+
+    @Test
+    fun granted_in_settings_resumes_the_pending_pairing() {
+        assertEquals(DeniedResume.ResumePairing, afterLocalNetworkDenied(granted = true, linkPending = true))
+    }
+
+    @Test
+    fun granted_without_a_code_just_clears_the_notice() {
+        assertEquals(DeniedResume.ClearNotice, afterLocalNetworkDenied(granted = true, linkPending = false))
+    }
+
+    @Test
+    fun still_denied_keeps_the_retry() {
+        for (pending in listOf(true, false)) {
+            assertEquals(DeniedResume.KeepNotice, afterLocalNetworkDenied(granted = false, linkPending = pending))
+        }
+    }
 }
