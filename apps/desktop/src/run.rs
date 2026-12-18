@@ -21,7 +21,9 @@ use anyhow::{Context as _, bail};
 use cpal::traits::{DeviceTrait, StreamTrait};
 use cpal::{FromSample, OutputCallbackInfo, SampleFormat, SizedSample};
 use pcphonic_engine::{AudioSide, NetEvent, NetSide, ReceiverConfig, Stats, receiver};
-use pcphonic_proto::wire::{MAX_DATAGRAM, MAX_FRAME_SAMPLES, SAMPLE_RATE};
+use pcphonic_proto::wire::{
+    DEFAULT_PORT, MAX_DATAGRAM, MAX_FRAME_SAMPLES, Packet, SAMPLE_RATE, encode,
+};
 use pcphonic_sync::DriftEstimator;
 use pcphonic_transport::{UdpLink, reply_to_hello};
 use tracing::{info, warn};
@@ -43,6 +45,11 @@ const PING_SLOW: Duration = Duration::from_millis(500);
 const FAST_PING_PERIOD: Duration = Duration::from_secs(5);
 /// No audio for this long means the phone is gone (it may have died without sending Stop).
 const SILENT_PHONE_US: u64 = 3_000_000;
+/// Without any hello or audio for this long, print [`NO_PHONE_HINT`] once.
+const NO_PHONE_HINT_AFTER: Duration = Duration::from_secs(15);
+const NO_PHONE_HINT: &str = "No phone yet. Check that this wifi is set to Private and that the \
+firewall allows pcphonic-desktop, and that phone and PC are on the same network (not a guest \
+network).";
 /// Points kept by the audio and buffer drift estimators (one per second).
 const DRIFT_WINDOW: usize = 300;
 /// Seconds of points before a drift estimate is shown.
@@ -171,6 +178,9 @@ pub fn run(args: &RunArgs, stop: &Arc<AtomicBool>) -> anyhow::Result<()> {
             args.port
         )
     })?;
+    if args.port != DEFAULT_PORT {
+        warn!("not the default port: the phone only looks for {DEFAULT_PORT}");
+    }
 
     // 3. Output stream on VB-CABLE.
     let stream_cfg = devices::low_latency_config(&out_mix);
@@ -329,6 +339,12 @@ fn net_loop(
     let mut session: Option<u64> = None;
     let mut fast_until = Instant::now();
     let mut next_ping = Instant::now();
+    // Audio arrived since the last session start or end; `last_audio` is its PC time.
+    let mut streaming = false;
+    let mut last_audio: u64 = 0;
+    let started = Instant::now();
+    let mut heard_phone = false;
+    let mut hinted = false;
     while !stop.load(Ordering::Relaxed) {
         let timeout = if peer.is_some() {
             next_ping
@@ -342,6 +358,7 @@ fn net_loop(
                 let arrival = clock.now_us();
                 match net.on_datagram(&buf[..n], arrival) {
                     NetEvent::Hello { session_id } => {
+                        heard_phone = true;
                         if session != Some(session_id) {
                             net.new_session(session_id);
                             session = Some(session_id);
@@ -357,6 +374,9 @@ fn net_loop(
                         }
                     }
                     NetEvent::Audio => {
+                        heard_phone = true;
+                        streaming = true;
+                        last_audio = arrival;
                         shared.last_audio_us.store(arrival, Ordering::Relaxed);
                         if peer.is_none() {
                             // The phone kept streaming across a PC restart: no hello comes.
@@ -367,11 +387,15 @@ fn net_loop(
                         }
                         shared.connected.store(true, Ordering::Relaxed);
                     }
-                    NetEvent::Stop => {
-                        peer = None;
-                        session = None;
-                        shared.connected.store(false, Ordering::Relaxed);
-                        info!("phone stopped");
+                    NetEvent::Stop { session_id } => {
+                        if accepts_stop(peer, session, from, session_id) {
+                            net.end_session();
+                            streaming = false;
+                            peer = None;
+                            session = None;
+                            shared.connected.store(false, Ordering::Relaxed);
+                            info!("phone stopped");
+                        }
                     }
                     NetEvent::Pong | NetEvent::Ignored => {}
                 }
@@ -381,6 +405,21 @@ fn net_loop(
                 warn!("network receive error: {e}");
                 thread::sleep(Duration::from_millis(50));
             }
+        }
+
+        // The phone may die or leave the network without sending Stop. The session id is kept:
+        // the same phone can come back with it.
+        if streaming && clock.now_us().saturating_sub(last_audio) >= SILENT_PHONE_US {
+            net.end_session();
+            streaming = false;
+            peer = None;
+            shared.connected.store(false, Ordering::Relaxed);
+            info!("phone went silent");
+        }
+
+        if !heard_phone && !hinted && started.elapsed() >= NO_PHONE_HINT_AFTER {
+            hinted = true;
+            println!("{NO_PHONE_HINT}");
         }
 
         if let Some(to) = peer
@@ -407,6 +446,27 @@ fn net_loop(
         let rtt = net.clock_offset_us().map_or(-1, |(_, rtt)| rtt);
         shared.clock_rtt_us.store(rtt, Ordering::Relaxed);
     }
+
+    // Ctrl+C: tell the phone (best effort) so it goes back to searching at once.
+    if let (Some(to), Some(session_id)) = (peer, session) {
+        let n = encode(&Packet::Stop { session_id }, &mut ping).unwrap_or(0);
+        if n > 0
+            && let Err(e) = link.send_to(&ping[..n], to)
+        {
+            warn!("cannot tell the phone to stop: {e}");
+        }
+    }
+}
+
+/// A `Stop` ends the session only when it comes from the phone being played and names its
+/// session (a stale or foreign datagram must not cut the audio).
+fn accepts_stop(
+    peer: Option<SocketAddr>,
+    session: Option<u64>,
+    from: SocketAddr,
+    session_id: u64,
+) -> bool {
+    peer == Some(from) && session == Some(session_id)
 }
 
 /// Least-squares drift with a minimum number of points before it reports.
@@ -633,6 +693,26 @@ mod tests {
         let played = out.iter().filter(|&&s| s == 1_000).count();
         assert!(played >= 480 * 2, "played {played}");
         assert!(out.chunks_exact(2).all(|f| f[0] == f[1]));
+    }
+
+    #[test]
+    fn stop_needs_the_current_peer_and_session() {
+        let phone: SocketAddr = "192.0.2.10:40000".parse().unwrap();
+        let other: SocketAddr = "192.0.2.11:40000".parse().unwrap();
+        assert!(accepts_stop(Some(phone), Some(7), phone, 7));
+        assert!(
+            !accepts_stop(Some(phone), Some(7), other, 7),
+            "other address"
+        );
+        assert!(
+            !accepts_stop(Some(phone), Some(7), phone, 8),
+            "other session"
+        );
+        assert!(!accepts_stop(None, Some(7), phone, 7), "no phone playing");
+        assert!(
+            !accepts_stop(Some(phone), None, phone, 7),
+            "session unknown"
+        );
     }
 
     #[test]

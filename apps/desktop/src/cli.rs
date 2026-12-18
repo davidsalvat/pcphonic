@@ -38,8 +38,8 @@ pub struct RunArgs {
     /// Where the per-second CSV and the session JSON are written.
     #[arg(long, default_value = "target/measurements")]
     pub out_dir: PathBuf,
-    /// UDP port for discovery and audio.
-    #[arg(long, default_value_t = DEFAULT_PORT)]
+    /// UDP port for discovery and audio. For tests; the phone only finds the default port.
+    #[arg(long, default_value_t = DEFAULT_PORT, hide = true)]
     pub port: u16,
 }
 
@@ -84,6 +84,23 @@ mod tests {
         let err = parse_frame_ms("20").expect_err("20 rejected");
         assert!(err.contains("only 10 ms"), "{err}");
         assert!(parse_frame_ms("abc").is_err());
+    }
+
+    #[test]
+    fn port_is_hidden_but_accepted() {
+        use clap::CommandFactory as _;
+        let mut cmd = Cli::command();
+        let help = cmd
+            .find_subcommand_mut("run")
+            .unwrap()
+            .render_long_help()
+            .to_string();
+        assert!(!help.contains("--port"), "{help}");
+        let cli = Cli::try_parse_from(["pcphonic-desktop", "run", "--port", "50000"]).unwrap();
+        let Command::Run(a) = cli.command else {
+            panic!("run expected")
+        };
+        assert_eq!(a.port, 50_000);
     }
 
     #[test]

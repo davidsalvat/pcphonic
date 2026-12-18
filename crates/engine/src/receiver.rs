@@ -38,8 +38,8 @@ pub enum NetEvent {
     Hello { session_id: u64 },
     /// A clock-sync answer was absorbed.
     Pong,
-    /// The phone ended the session.
-    Stop,
+    /// The phone ended a session; the caller checks it is the current one.
+    Stop { session_id: u64 },
     /// Unusable or irrelevant here (counted in `Stats::ignored` when it was malformed).
     Ignored,
 }
@@ -142,7 +142,7 @@ impl NetSide {
                 }
                 NetEvent::Pong
             }
-            Packet::Stop { .. } => NetEvent::Stop,
+            Packet::Stop { session_id } => NetEvent::Stop { session_id },
             Packet::Reply { .. } | Packet::Ping { .. } => NetEvent::Ignored,
         }
     }
@@ -522,6 +522,17 @@ mod tests {
             let (off, _) = net.clock_offset_us().unwrap();
             assert!((off - 1_000_000).abs() < 100, "{off}");
         }
+    }
+
+    #[test]
+    fn stop_carries_its_session_id() {
+        let (mut net, _audio, _stats) = receiver(cfg());
+        let mut buf = [0u8; 64];
+        let n = encode(&Packet::Stop { session_id: 77 }, &mut buf).unwrap();
+        assert_eq!(
+            net.on_datagram(&buf[..n], 0),
+            NetEvent::Stop { session_id: 77 }
+        );
     }
 
     #[test]
