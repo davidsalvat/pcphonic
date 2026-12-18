@@ -1,0 +1,89 @@
+//! Connection versioning (§4.5) and the phase-2 ports.
+//!
+//! The connection **major** is the QUIC ALPN (`pcphonic/<major>`): each side offers every major it
+//! supports and a mismatch fails the handshake. The **minor** travels in `Hello` and only ever
+//! adds ignorable things (message types, tags, modules, datagram kinds).
+
+use crate::wire;
+
+/// Connection majors this build speaks, in order of preference.
+pub const SUPPORTED_MAJORS: &[u8] = &[2];
+/// Minor version of the connection protocol (`Hello` tag 1).
+pub const PROTO_MINOR: u8 = 0;
+/// Preferred QUIC port on the PC. If it is taken the PC binds any port and advertises the real one.
+pub const QUIC_PORT: u16 = 47801;
+/// UDP port of the PC's discovery responder (same as phase 1).
+pub const DISCOVERY_PORT: u16 = wire::DEFAULT_PORT;
+
+/// ALPN protocol id for a connection major: `pcphonic/<major>`.
+pub fn alpn(major: u8) -> Vec<u8> {
+    format!("pcphonic/{major}").into_bytes()
+}
+
+/// A list of 1 to 4 connection majors, as carried by the QR (TLV type 1) and the probe reply.
+/// Fixed capacity, so it never allocates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Majors {
+    buf: [u8; 4],
+    len: u8,
+}
+
+impl Majors {
+    /// Largest number of majors a list can carry.
+    pub const MAX: usize = 4;
+
+    /// `None` if `majors` is empty or longer than [`Majors::MAX`].
+    pub fn new(majors: &[u8]) -> Option<Self> {
+        if majors.is_empty() || majors.len() > Self::MAX {
+            return None;
+        }
+        let mut buf = [0u8; 4];
+        buf[..majors.len()].copy_from_slice(majors);
+        Some(Self {
+            buf,
+            // At most 4, fits in a byte.
+            len: majors.len() as u8,
+        })
+    }
+
+    pub fn as_slice(&self) -> &[u8] {
+        &self.buf[..usize::from(self.len)]
+    }
+
+    /// Lowest major in the list.
+    pub fn min(&self) -> u8 {
+        self.as_slice().iter().copied().min().unwrap_or(0)
+    }
+
+    /// Highest major in the list.
+    pub fn max(&self) -> u8 {
+        self.as_slice().iter().copied().max().unwrap_or(0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn majors_accepts_one_to_four() {
+        assert_eq!(Majors::new(&[]), None);
+        assert_eq!(Majors::new(&[1, 2, 3, 4, 5]), None);
+        let m = Majors::new(&[3, 2, 5]).unwrap();
+        assert_eq!(m.as_slice(), &[3, 2, 5]);
+        assert_eq!(m.min(), 2);
+        assert_eq!(m.max(), 5);
+    }
+
+    #[test]
+    fn alpn_is_pcphonic_slash_major() {
+        assert_eq!(alpn(2), b"pcphonic/2".to_vec());
+        assert_eq!(alpn(SUPPORTED_MAJORS[0]), b"pcphonic/2".to_vec());
+    }
+
+    #[test]
+    fn ports_are_distinct() {
+        assert_eq!(DISCOVERY_PORT, 47800);
+        assert_eq!(QUIC_PORT, 47801);
+    }
+}

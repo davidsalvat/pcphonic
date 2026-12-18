@@ -1,0 +1,46 @@
+# cargo-fuzz targets for the phase-2 formats (spec §10.4). Not a member of the main workspace:
+# it needs nightly and libFuzzer. Run on Linux/WSL2: `cargo +nightly fuzz run <target>`.
+# The corpus under `corpus/<target>/` is committed; seeds come from crates/proto/tests/vectors/.
+[package]
+name = "pcphonic-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+pcphonic-proto = { path = "../crates/proto" }
+
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "qr_parse"
+path = "fuzz_targets/qr_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "control_decode"
+path = "fuzz_targets/control_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "datagram_decode"
+path = "fuzz_targets/datagram_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "probe_decode"
+path = "fuzz_targets/probe_decode.rs"
+test = false
+doc = false
+bench = false

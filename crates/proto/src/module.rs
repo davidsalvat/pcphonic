@@ -9,6 +9,10 @@
 #[repr(u8)]
 pub enum ModuleId {
     /// Settings, state, clock synchronization, diagnostics.
+    ///
+    /// Documented exception to [`ModuleId::delivery`]: Control is reliable (one QUIC stream), but its
+    /// clock-sync samples (ClockPing/ClockPong) travel as datagrams, because a sample that waited
+    /// behind a retransmission would be useless (see [`crate::datagram`]).
     Control = 0,
     /// Voice from the phone to the PC's virtual microphone.
     Mic = 1,

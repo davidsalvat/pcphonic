@@ -2,6 +2,11 @@
 //!
 //! Every datagram starts with a 4-byte common header (magic, version, kind).
 //! Decoding never allocates and never panics on arbitrary input; the audio PCM is borrowed.
+//!
+//! Phase 2 replaces this format with QUIC (see [`crate::control`] and [`crate::datagram`]). Version 1
+//! and its kinds 0–5 are retired once the phase-1 dev path is removed (phase-2 task 8b) and stay
+//! reserved forever: they are never reused. The phase-2 discovery probe keeps this common header
+//! with version `2` and new kinds `6`/`7`, defined in [`crate::probe`].
 
 use crate::ModuleId;
 
