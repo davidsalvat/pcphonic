@@ -254,7 +254,7 @@ pub fn run(args: &RunArgs, stop: &Arc<AtomicBool>) -> anyhow::Result<()> {
     }
     csv.flush()?;
     let seconds = started.elapsed().as_secs_f64();
-    let summary = report::summarize(&rows, seconds);
+    let summary = report::summarize(&rows, seconds, u64::from(args.target_frames));
     println!("{}", report::summary_text(&summary));
     let json_path = args.out_dir.join(format!("{stamp}.json"));
     let json = serde_json::json!({
@@ -665,6 +665,7 @@ fn stats_loop(
             drift_audio_ppm: est.audio_drift.ppm(),
             drift_buffer_ppm: est.buffer_drift.ppm(),
             clock_rtt_us: (rtt >= 0).then_some(rtt),
+            target_frames: stats.target_frames.load(Ordering::Relaxed),
         };
         prev = now;
         println!("{}", report::line(&snap));

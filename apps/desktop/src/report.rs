@@ -36,6 +36,8 @@ pub struct Snapshot {
     pub drift_buffer_ppm: Option<f64>,
     /// Round trip of the clock-sync sample in use (its error bound).
     pub clock_rtt_us: Option<i64>,
+    /// Adaptive jitter-buffer target at the end of the interval, in frames.
+    pub target_frames: u64,
 }
 
 pub const CSV_HEADER: &str = "elapsed_s,connected,\
@@ -45,7 +47,8 @@ jitter_wait_count,jitter_wait_p50_us,jitter_wait_p95_us,jitter_wait_p99_us,jitte
 output_count,output_p50_us,output_p95_us,output_p99_us,output_max_us,\
 total_count,total_p50_us,total_p95_us,total_p99_us,total_max_us,\
 received,lost,late,duplicate,silence_frames,frames_shed,resyncs,samples_dropped,samples_duplicated,\
-ignored,ring_full,depth_frames,drift_clock_ppm,drift_audio_ppm,drift_buffer_ppm,clock_rtt_us";
+ignored,ring_full,depth_frames,drift_clock_ppm,drift_audio_ppm,drift_buffer_ppm,clock_rtt_us,\
+target_frames";
 
 fn ms(us: u64) -> f64 {
     us as f64 / 1000.0
@@ -76,7 +79,7 @@ pub fn line(p: &Snapshot) -> String {
     format!(
         "[{t:>6.0}s] total p50 {:.1} p95 {:.1} p99 {:.1} max {:.1} ms | p50 cap {:.1} net {:.1} \
          jit {:.1} out {:.1} ms | recv {} lost {} ({:.2}%) late {} silence {} shed {} resync {} \
-         | corr -{}/+{} | depth {} | drift clk {} audio {} buf {} ppm | sync rtt {rtt} ms",
+         | corr -{}/+{} | depth {} target {} | drift clk {} audio {} buf {} ppm | sync rtt {rtt} ms",
         ms(p.total.p50_us),
         ms(p.total.p95_us),
         ms(p.total.p99_us),
@@ -95,6 +98,7 @@ pub fn line(p: &Snapshot) -> String {
         p.samples_dropped,
         p.samples_duplicated,
         p.depth_frames,
+        p.target_frames,
         ppm(p.drift_clock_ppm),
         ppm(p.drift_audio_ppm),
         ppm(p.drift_buffer_ppm),
@@ -143,6 +147,7 @@ pub fn csv_row(p: &Snapshot) -> String {
     cols.push(opt_f(p.drift_audio_ppm));
     cols.push(opt_f(p.drift_buffer_ppm));
     cols.push(p.clock_rtt_us.map_or_else(String::new, |v| v.to_string()));
+    cols.push(p.target_frames.to_string());
     cols.join(",")
 }
 
@@ -196,6 +201,12 @@ pub struct Summary {
     pub drift_audio_ppm: Option<f64>,
     pub drift_buffer_ppm: Option<f64>,
     pub clock_rtt_us: Option<i64>,
+    /// Mean adaptive target over the seconds with a phone (one row per second), in frames.
+    pub target_frames_mean: f64,
+    pub target_frames_max: u64,
+    /// Seconds with a phone during which the target was above the configured base (the
+    /// network was delivering audio in clumps).
+    pub target_raised_seconds: f64,
 }
 
 fn stage(rows: &[Snapshot], get: impl Fn(&Snapshot) -> Percentiles) -> StageSummary {
@@ -217,8 +228,8 @@ fn stage(rows: &[Snapshot], get: impl Fn(&Snapshot) -> Percentiles) -> StageSumm
     }
 }
 
-/// Aggregates the per-second rows of a session.
-pub fn summarize(rows: &[Snapshot], process_seconds: f64) -> Summary {
+/// Aggregates the per-second rows of a session. `base_target` is the configured target.
+pub fn summarize(rows: &[Snapshot], process_seconds: f64, base_target: u64) -> Summary {
     let sum = |get: fn(&Snapshot) -> u64| rows.iter().map(get).sum::<u64>();
     let audio: Vec<&Snapshot> = rows.iter().filter(|r| r.total.count > 0).collect();
     // (median, worst) of the per-second p95s.
@@ -255,6 +266,12 @@ pub fn summarize(rows: &[Snapshot], process_seconds: f64) -> Summary {
     let received = connected_sum(|r| r.received);
     let lost = connected_sum(|r| r.lost);
     let silence = connected_sum(|r| r.silence_frames);
+    let connected_rows = || rows.iter().filter(|r| r.connected);
+    let target_frames_mean = if connected_seconds > 0.0 {
+        connected_sum(|r| r.target_frames) as f64 / connected_seconds
+    } else {
+        0.0
+    };
     Summary {
         process_seconds,
         connected_seconds,
@@ -288,6 +305,11 @@ pub fn summarize(rows: &[Snapshot], process_seconds: f64) -> Summary {
         drift_audio_ppm: last_known(|r| r.drift_audio_ppm),
         drift_buffer_ppm: last_known(|r| r.drift_buffer_ppm),
         clock_rtt_us: rows.iter().rev().find_map(|r| r.clock_rtt_us),
+        target_frames_mean,
+        target_frames_max: connected_rows().map(|r| r.target_frames).max().unwrap_or(0),
+        target_raised_seconds: connected_rows()
+            .filter(|r| r.target_frames > base_target)
+            .count() as f64,
     }
 }
 
@@ -334,12 +356,16 @@ pub fn summary_text(s: &Summary) -> String {
         s.ring_full
     );
     out += &format!(
-        "  drift corrections: {} samples dropped, {} duplicated | drift clk {} audio {} buf {} ppm",
+        "  drift corrections: {} samples dropped, {} duplicated | drift clk {} audio {} buf {} ppm\n  \
+         buffer target: mean {:.1} frames, max {}, raised for {:.0} s",
         s.samples_dropped,
         s.samples_duplicated,
         ppm(s.drift_clock_ppm),
         ppm(s.drift_audio_ppm),
-        ppm(s.drift_buffer_ppm)
+        ppm(s.drift_buffer_ppm),
+        s.target_frames_mean,
+        s.target_frames_max,
+        s.target_raised_seconds
     );
     out
 }
@@ -434,7 +460,7 @@ mod tests {
             r.silence_frames = u64::from(k == 5);
             rows.push(r);
         }
-        let s = summarize(&rows, 120.0);
+        let s = summarize(&rows, 120.0, 2);
         assert_eq!(s.received, 12_000);
         assert_eq!(s.lost, 120);
         assert!((s.loss_pct - 120.0 * 100.0 / 12_120.0).abs() < 1e-9);
@@ -471,7 +497,7 @@ mod tests {
             }
             rows.push(r);
         }
-        let s = summarize(&rows, 300.0);
+        let s = summarize(&rows, 300.0, 2);
         assert!((s.process_seconds - 300.0).abs() < 1e-9);
         assert!((s.connected_seconds - 60.0).abs() < 1e-9);
         assert_eq!(s.lost, 60);
@@ -485,7 +511,7 @@ mod tests {
 
     #[test]
     fn empty_session_summary_is_zero() {
-        let s = summarize(&[], 0.0);
+        let s = summarize(&[], 0.0, 2);
         assert_eq!(s.total, StageSummary::default());
         assert_eq!(s.total_p95_first_minute_ms, None);
     }
@@ -494,5 +520,42 @@ mod tests {
     fn line_without_a_phone_says_waiting() {
         let l = line(&Snapshot::default());
         assert!(l.contains("waiting for phone"), "{l}");
+    }
+
+    #[test]
+    fn target_is_the_last_csv_column_and_in_the_line() {
+        let mut s = sample();
+        s.target_frames = 11;
+        assert!(
+            CSV_HEADER.ends_with(",clock_rtt_us,target_frames"),
+            "{CSV_HEADER}"
+        );
+        assert_eq!(csv_row(&s).rsplit(',').next(), Some("11"));
+        assert!(line(&s).contains("target 11"), "{}", line(&s));
+    }
+
+    #[test]
+    fn summary_reports_the_adaptive_target() {
+        let mut rows = Vec::new();
+        for k in 0..120u64 {
+            let mut r = sample();
+            r.elapsed_s = k as f64;
+            // 60 s at the base, 30 s raised to 12, then 30 s without a phone (not counted).
+            r.target_frames = if k < 60 { 2 } else { 12 };
+            r.connected = k < 90;
+            rows.push(r);
+        }
+        let s = summarize(&rows, 120.0, 2);
+        assert!(
+            (s.target_frames_mean - 16.0 / 3.0).abs() < 1e-9,
+            "{}",
+            s.target_frames_mean
+        );
+        assert!((s.target_raised_seconds - 30.0).abs() < 1e-9);
+        assert_eq!(s.target_frames_max, 12);
+        assert!(summary_text(&s).contains("target"), "{}", summary_text(&s));
+        let json = serde_json::to_value(&s).unwrap();
+        assert!(json.get("target_frames_mean").is_some());
+        assert!(json.get("target_raised_seconds").is_some());
     }
 }
