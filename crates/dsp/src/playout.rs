@@ -86,15 +86,20 @@ const WATER_BLOCKS: usize = 5;
 
 /// While the excess delay is more than two frames, a frame inside a pause is skipped whole:
 /// joining two near-silent frames is inaudible and removes 10 ms at once. A frame is quiet
-/// when its peak is at least 25 dB under the recent speech level (a peak-hold of played
-/// frames decaying with a 5 s time constant), or under the -55 dBFS floor. Relative, so a
-/// weak microphone's voice is never taken for a pause; 25 dB keeps soft consonants.
+/// when its peak is at least 25 dB under the recent speech level (a follower of played frame
+/// peaks with a slow attack, see `SPEECH_LEVEL_ATTACK`, and a 5 s decay), or under the
+/// -55 dBFS floor. Relative, so a weak microphone's voice is never taken for a pause; 25 dB
+/// keeps soft consonants.
 const QUIET_BELOW_LEVEL: f32 = 0.056; // -25 dB
 /// Peaks at or under this (-55 dBFS) are always quiet; nothing louder is quiet while the
 /// speech level is unknown or very low.
 const QUIET_FLOOR: f32 = 58.0;
 /// Per-frame decay of the speech level: exp(-1 / 500), a 5 s time constant at 10 ms frames.
 const SPEECH_LEVEL_DECAY: f32 = 0.998;
+/// Fraction of the gap the speech level may rise per frame. A single 10 ms click at full
+/// scale lifts it from silence only to about -26 dBFS (threshold near -51 dBFS), while
+/// sustained loud speech reaches 90 % of its level in 45 frames (450 ms).
+const SPEECH_LEVEL_ATTACK: f32 = 0.05;
 
 /// Largest absolute sample of a frame.
 fn frame_peak(frame: &[i16]) -> f32 {
@@ -414,7 +419,9 @@ impl Playout {
             return;
         }
         let peak = frame_peak(&self.current);
-        self.speech_level = (self.speech_level * SPEECH_LEVEL_DECAY).max(peak);
+        let decayed = self.speech_level * SPEECH_LEVEL_DECAY;
+        let risen = self.speech_level + (peak - self.speech_level) * SPEECH_LEVEL_ATTACK;
+        self.speech_level = decayed.max(risen);
         self.last_quiet = peak <= (self.speech_level * QUIET_BELOW_LEVEL).max(QUIET_FLOOR);
     }
 
@@ -1193,6 +1200,35 @@ mod tests {
         simulate_content(&mut p, 0..2_000, clumped, content);
         let calm_trace = simulate_content(&mut p, 2_000..3_000, calm, content);
         assert_eq!(skipped(&calm_trace), 0);
+    }
+
+    #[test]
+    fn a_single_click_does_not_make_soft_voice_look_like_a_pause() {
+        // A knock at full scale just before the network calms, in voice peaking at -35 dBFS.
+        let content = |seq: u32| {
+            if seq == 1_990 {
+                vec![i16::MAX; FL]
+            } else {
+                (0..FL)
+                    .map(|i| {
+                        if i % 2 == 0 {
+                            582
+                        } else {
+                            -((seq % 150) as i16)
+                        }
+                    })
+                    .collect()
+            }
+        };
+        let mut p = desktop();
+        simulate_content(&mut p, 0..2_000, clumped, content);
+        let calm_trace = simulate_content(&mut p, 2_000..3_000, calm, content);
+        assert_eq!(
+            skipped(&calm_trace),
+            0,
+            "soft voice after a click is still voice"
+        );
+        assert_eq!(silence(&calm_trace), 0);
     }
     #[test]
     fn reset_returns_to_the_base_target() {
