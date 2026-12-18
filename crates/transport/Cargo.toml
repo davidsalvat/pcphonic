@@ -1,0 +1,16 @@
+[package]
+name = "pcphonic-transport"
+description = "Phase-1 plain UDP link and LAN discovery"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+pcphonic-proto = { path = "../proto" }
+socket2.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

@@ -12,6 +12,7 @@ license = "MIT OR Apache-2.0"
 thiserror = "2"
 proptest = "1"
 rtrb = "0.4"
+socket2 = "0.6"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
