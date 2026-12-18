@@ -1462,13 +1462,18 @@ name = "pcphonic-mobile"
 version = "0.1.0"
 dependencies = [
  "android_logger",
+ "base64 0.22.1",
+ "bytes",
  "libc",
  "log",
  "ndk",
+ "pcphonic-diagnostics",
  "pcphonic-engine",
  "pcphonic-proto",
  "pcphonic-transport",
+ "quinn",
  "thiserror 2.0.21",
+ "tokio",
  "tracing",
  "uniffi",
 ]

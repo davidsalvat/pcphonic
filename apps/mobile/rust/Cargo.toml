@@ -1,6 +1,6 @@
 [package]
 name = "pcphonic-mobile"
-description = "Phone engine: AAudio capture, UDP sender and clock-sync responder, exposed to Kotlin through UniFFI"
+description = "Phone engine: AAudio capture, QUIC sender with pairing, discovery and reconnection, exposed to Kotlin through UniFFI"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -24,6 +24,10 @@ cli = ["uniffi/cli"]
 pcphonic-engine = { path = "../../../crates/engine" }
 pcphonic-transport = { path = "../../../crates/transport" }
 pcphonic-proto = { path = "../../../crates/proto" }
+pcphonic-diagnostics = { path = "../../../crates/diagnostics" }
+tokio = { workspace = true, features = ["rt", "net", "time", "sync", "macros"] }
+bytes.workspace = true
+quinn.workspace = true
 uniffi.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
@@ -43,3 +47,7 @@ unsafe_code = "deny"
 
 [lints.clippy]
 unwrap_used = "deny"
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt-multi-thread"] }
+base64.workspace = true
