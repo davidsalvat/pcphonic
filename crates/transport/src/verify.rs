@@ -57,8 +57,10 @@ pub struct PinnedServer {
 }
 
 impl PinnedServer {
-    /// A verifier pinned to `fp`, and a flag set once a certificate with that fingerprint has
-    /// been accepted (so a later TLS alert is known to come from the genuine PC).
+    /// A verifier pinned to `fp`, and a flag set once the peer has proven it holds the pinned
+    /// key: the certificate matched *and* its TLS 1.3 handshake signature verified. A TLS alert
+    /// received after that comes from the genuine PC (spec §3.5); a local verification error
+    /// with the flag unset means an impostor or a different PC, never "this PC forgot me".
     pub fn new(fp: [u8; 32]) -> (Arc<Self>, Arc<AtomicBool>) {
         let verified = Arc::new(AtomicBool::new(false));
         let v = Arc::new(Self {
@@ -87,7 +89,6 @@ impl ServerCertVerifier for PinnedServer {
     ) -> Result<ServerCertVerified, Error> {
         reject_chain(intermediates)?;
         if bool::from(fingerprint(end_entity).ct_eq(&self.fp)) {
-            self.verified.store(true, Ordering::SeqCst);
             Ok(ServerCertVerified::assertion())
         } else {
             Err(not_pinned())
@@ -109,7 +110,13 @@ impl ServerCertVerifier for PinnedServer {
         cert: &CertificateDer<'_>,
         dss: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, Error> {
-        verify_tls13_signature(message, cert, dss, &self.algs)
+        let valid = verify_tls13_signature(message, cert, dss, &self.algs)?;
+        // rustls passes the end-entity certificate it already accepted; re-checking the
+        // fingerprint keeps the flag honest whatever the call order.
+        if bool::from(fingerprint(cert).ct_eq(&self.fp)) {
+            self.verified.store(true, Ordering::SeqCst);
+        }
+        Ok(valid)
     }
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
@@ -237,7 +244,32 @@ mod tests {
         assert!(!flag.load(Ordering::SeqCst));
         v.verify_server_cert(&der(&pc), &[], &name(), &[], UnixTime::now())
             .unwrap();
+        // The certificate alone proves nothing (it is public): only the handshake signature
+        // proves the peer holds the pinned key.
+        assert!(!flag.load(Ordering::SeqCst));
+        let dss = sign(&pc, b"transcript");
+        v.verify_tls13_signature(b"transcript", &der(&pc), &dss)
+            .unwrap();
         assert!(flag.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn flag_not_set_by_a_bad_signature_or_another_key() {
+        let pc = Identity::generate().unwrap();
+        let other = Identity::generate().unwrap();
+        let (v, flag) = PinnedServer::new(pc.fingerprint());
+        let dss = sign(&pc, b"transcript");
+        assert!(
+            v.verify_tls13_signature(b"tampered", &der(&pc), &dss)
+                .is_err()
+        );
+        // A valid signature by some other (unpinned) key.
+        let dss_other = sign(&other, b"transcript");
+        assert!(
+            v.verify_tls13_signature(b"transcript", &der(&other), &dss_other)
+                .is_ok()
+        );
+        assert!(!flag.load(Ordering::SeqCst));
     }
 
     #[test]

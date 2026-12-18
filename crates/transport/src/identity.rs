@@ -6,6 +6,7 @@
 
 use std::fmt;
 
+use rustls::SignatureScheme;
 use rustls::crypto::ring::sign::any_ecdsa_type;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use rustls::sign::CertifiedKey;
@@ -49,11 +50,18 @@ impl Identity {
     }
 
     /// Rebuilds an identity loaded from storage. Fails with [`TransportError::Identity`] when
-    /// either part is malformed or the key does not belong to the certificate.
+    /// either part is malformed, the key is not ECDSA P-256, or the key does not belong to the
+    /// certificate.
     pub fn from_parts(key_pkcs8: Vec<u8>, cert_der: Vec<u8>) -> Result<Self, TransportError> {
         let key_pkcs8 = Zeroizing::new(key_pkcs8);
         let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key_pkcs8.as_slice()));
         let signing = any_ecdsa_type(&key).map_err(|_| TransportError::Identity)?;
+        if signing
+            .choose_scheme(&[SignatureScheme::ECDSA_NISTP256_SHA256])
+            .is_none()
+        {
+            return Err(TransportError::Identity);
+        }
         let cert = CertificateDer::from(cert_der.as_slice()).into_owned();
         CertifiedKey::new(vec![cert], signing)
             .keys_match()
@@ -115,7 +123,6 @@ mod tests {
 
     #[test]
     fn generated_identity_is_ecdsa_p256() {
-        use rustls::SignatureScheme;
         let id = Identity::generate().unwrap();
         let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(id.key_pkcs8()));
         let signing = any_ecdsa_type(&key).unwrap();
@@ -124,6 +131,17 @@ mod tests {
                 .choose_scheme(&[SignatureScheme::ECDSA_NISTP256_SHA256])
                 .is_some()
         );
+    }
+
+    #[test]
+    fn non_p256_identity_rejected() {
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384).unwrap();
+        let cert = rcgen::CertificateParams::new(vec![SAN.to_owned()])
+            .unwrap()
+            .self_signed(&key)
+            .unwrap();
+        let r = Identity::from_parts(key.serialize_der(), cert.der().to_vec());
+        assert!(matches!(r, Err(TransportError::Identity)));
     }
 
     #[test]

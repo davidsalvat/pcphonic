@@ -96,21 +96,27 @@ impl PairingWindow {
         }
     }
 
-    /// The token to show in the QR code now. Secret: never log it.
+    /// The token to show in the QR code now (all zeros once the window has closed). Secret:
+    /// never log it.
     pub fn token(&self) -> [u8; 16] {
         self.current
     }
 
-    /// Replaces the token if its lifetime is over. The old token enters its grace period until
-    /// `now + grace`; the one before it is remembered as expired. Returns whether it rotated
-    /// (the caller then redraws the QR). A closed window never rotates.
+    /// Replaces the token if its lifetime is over. The old token enters its grace period, which
+    /// ends `grace` after its *scheduled* rotation (never later, however late this call is: a
+    /// token never lives beyond lifetime + grace); the one before it is remembered as expired.
+    /// The new token gets a full lifetime from `now`. Returns whether it rotated (the caller
+    /// then redraws the QR). A closed window never rotates.
     pub fn rotate_if_due(&mut self, now: Instant) -> bool {
         if self.closed.is_some() || now < self.rotate_at {
             return false;
         }
         let old = std::mem::replace(&mut self.current, (self.next_token)());
         // Overwrites the previous expired token in place.
-        if let Some((prev, _)) = self.grace.replace((old, now + self.timing.grace)) {
+        if let Some((prev, _)) = self
+            .grace
+            .replace((old, self.rotate_at + self.timing.grace))
+        {
             self.expired = Some(prev);
         }
         self.rotate_at = now + self.timing.lifetime;
@@ -147,12 +153,12 @@ impl PairingWindow {
         let known = is_current | is_grace | is_expired;
 
         if bool::from(ok) {
-            self.closed = Some(WindowClosed::Paired);
+            self.close(WindowClosed::Paired);
             return TokenCheck::Ok;
         }
         self.failures += 1;
         if self.failures >= MAX_FAILURES {
-            self.closed = Some(WindowClosed::TooManyFailures);
+            self.close(WindowClosed::TooManyFailures);
         }
         if bool::from(known) {
             TokenCheck::Expired
@@ -170,10 +176,14 @@ impl PairingWindow {
     pub fn closed_reason(&self) -> Option<WindowClosed> {
         self.closed
     }
-}
 
-impl Drop for PairingWindow {
-    fn drop(&mut self) {
+    /// Closes the window and wipes its tokens: a closed window never needs them again.
+    fn close(&mut self, why: WindowClosed) {
+        self.closed = Some(why);
+        self.wipe();
+    }
+
+    fn wipe(&mut self) {
         self.current.zeroize();
         if let Some((t, _)) = &mut self.grace {
             t.zeroize();
@@ -181,6 +191,12 @@ impl Drop for PairingWindow {
         if let Some(t) = &mut self.expired {
             t.zeroize();
         }
+    }
+}
+
+impl Drop for PairingWindow {
+    fn drop(&mut self) {
+        self.wipe();
     }
 }
 
@@ -341,7 +357,64 @@ mod tests {
     #[test]
     fn debug_shows_no_token() {
         let w = window(Instant::now());
-        let dbg = format!("{w:?}");
-        assert!(!dbg.contains('1'), "{dbg}");
+        assert_eq!(format!("{w:?}"), "PairingWindow { closed: None, .. }");
+    }
+
+    #[test]
+    fn late_rotation_does_not_revive_an_expired_token() {
+        let t0 = Instant::now();
+        let mut w = window(t0);
+        assert_eq!(w.check(&[1; 16], t0 + 300 * SEC), TokenCheck::Expired);
+        assert!(w.rotate_if_due(t0 + 300 * SEC));
+        assert_eq!(w.check(&[1; 16], t0 + 301 * SEC), TokenCheck::Expired);
+        assert_eq!(w.check(&[2; 16], t0 + 301 * SEC), TokenCheck::Ok);
+    }
+
+    #[test]
+    fn grace_is_anchored_to_the_scheduled_rotation() {
+        // Rotation 10 s late: the old token still ends at lifetime + grace (135 s), not 145 s.
+        let t0 = Instant::now();
+        let mut w = window(t0);
+        assert!(w.rotate_if_due(t0 + 130 * SEC));
+        assert_eq!(w.check(&[1; 16], t0 + 134 * SEC), TokenCheck::Ok);
+        let mut w = window(t0);
+        assert!(w.rotate_if_due(t0 + 130 * SEC));
+        assert_eq!(w.check(&[1; 16], t0 + 136 * SEC), TokenCheck::Expired);
+    }
+
+    #[test]
+    fn rotation_late_by_several_periods() {
+        // The laptop slept for ~10 minutes: one rotation happens on wake-up; the stale token
+        // stays expired and the new one gets a full lifetime from now.
+        let t0 = Instant::now();
+        let wake = t0 + 600 * SEC;
+        let mut w = window(t0);
+        assert!(w.rotate_if_due(wake));
+        assert!(
+            !w.rotate_if_due(wake + SEC),
+            "one rotation, not one per missed period"
+        );
+        assert_eq!(w.token(), [2; 16]);
+        assert_eq!(w.check(&[1; 16], wake + SEC), TokenCheck::Expired);
+        assert!(!w.rotate_if_due(wake + 119 * SEC));
+        assert_eq!(w.check(&[2; 16], wake + 119 * SEC), TokenCheck::Ok);
+    }
+
+    #[test]
+    fn closing_wipes_the_tokens() {
+        let t0 = Instant::now();
+        let mut w = window(t0);
+        assert!(w.rotate_if_due(t0 + 120 * SEC));
+        assert!(w.rotate_if_due(t0 + 240 * SEC));
+        assert_eq!(w.check(&[3; 16], t0 + 241 * SEC), TokenCheck::Ok);
+        assert_eq!(w.token(), [0; 16]);
+        assert_eq!(w.grace.map(|(t, _)| t), Some([0; 16]));
+        assert_eq!(w.expired, Some([0; 16]));
+
+        let mut w = window(t0);
+        for _ in 0..MAX_FAILURES {
+            w.check(&[9; 16], t0);
+        }
+        assert_eq!(w.token(), [0; 16]);
     }
 }
