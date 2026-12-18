@@ -120,7 +120,10 @@ async fn open_mic(s: &mut PhoneSession) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn reconnects_within_backoff_after_3s_blackhole() {
-    let blackhole = (Duration::from_secs(1), Duration::from_secs(3));
+    // 4 s, not exactly 3 s: the loss rule fires at `t_last + PEER_TIMEOUT` with `t_last` just
+    // before the blackhole starts, so a 3 s blackhole left only ~90 ms to observe the loss before
+    // the path came back. 4 s leaves ~1 s and still checks recovery after a multi-second outage.
+    let blackhole = (Duration::from_secs(1), Duration::from_secs(4));
     let script = Script {
         blackholes: vec![blackhole],
         ..Script::default()
@@ -147,6 +150,10 @@ async fn reconnects_within_backoff_after_3s_blackhole() {
     }
     let lost_at = st.relay.elapsed();
     assert!(lost_at >= blackhole.0 + PEER_TIMEOUT - Duration::from_millis(200));
+    assert!(
+        lost_at < blackhole.0 + blackhole.1,
+        "loss seen at {lost_at:?}, after the path came back"
+    );
     drop(s);
 
     // Search: the backoff schedule over the candidates, as the phone engine does.
