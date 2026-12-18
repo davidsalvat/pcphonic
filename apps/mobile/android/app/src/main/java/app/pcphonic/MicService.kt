@@ -37,6 +37,7 @@ class MicService : Service() {
     private var watcher: ScheduledExecutorService? = null
 
     /** The latest start request; stopping with an older id is ignored (a newer Start won). */
+    @Volatile
     private var latestStartId = 0
 
     @Volatile
@@ -91,11 +92,13 @@ class MicService : Service() {
         if (stoppingAfterFailure || Engine.phase != Engine.Phase.Running) return
         if (Engine.stats().state != EngineState.FAILED) return
         stoppingAfterFailure = true
+        // The request current when the failure was seen: a Start tapped after this one wins.
+        val startId = latestStartId
         Log.w(TAG, "engine failed; stopping the service")
         Engine.stop(failed = true) {
             main.post {
                 stoppingAfterFailure = false
-                releaseAndStopSelf(latestStartId)
+                releaseAndStopSelf(startId)
             }
         }
     }

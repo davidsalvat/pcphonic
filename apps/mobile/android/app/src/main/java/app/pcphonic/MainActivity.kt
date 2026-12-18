@@ -101,6 +101,9 @@ class MainActivity : ComponentActivity() {
     /** When the last system dialog was launched, to tell "no dialog was shown at all". */
     private var launchedAt = 0L
 
+    /** The permission whose system dialog is open; its answer, not onResume, takes the next step. */
+    private var pendingPermission: String? = null
+
     private val askMic = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         recordResult(Manifest.permission.RECORD_AUDIO, granted)
         if (granted) continueWithNotifications() else notice = Notice.MicDenied
@@ -173,10 +176,44 @@ class MainActivity : ComponentActivity() {
         MicService.start(this)
     }
 
+    override fun onResume() {
+        super.onResume()
+        // Back from the settings page (or the permission changed elsewhere): no need to tap again.
+        if (pendingPermission != null) return
+        val current = notice ?: return
+        when (current) {
+            Notice.MicDenied -> if (isGranted(Manifest.permission.RECORD_AUDIO)) notice = null
+            Notice.LocalNetworkDenied ->
+                if (isGranted(Notice.LocalNetworkReason.permission!!)) notice = null
+            else -> {
+                val permission = current.permission ?: return
+                if (isGranted(permission)) advancePast(current, permission)
+            }
+        }
+    }
+
+    /** The permission behind [current] is granted: forget any "blocked" mark and take the next step. */
+    private fun advancePast(current: Notice, permission: String) {
+        prefs.edit {
+            remove(blockedKey(permission))
+            remove(denialsKey(permission))
+        }
+        when (current) {
+            Notice.MicReason -> continueWithNotifications()
+            Notice.NotifReason -> continueWithLocalNetwork()
+            Notice.LocalNetworkReason -> startService()
+            else -> notice = null
+        }
+    }
+
     /** "Continue" under a reason line: now the system dialog, or this app's settings page. */
     private fun onContinueTapped() {
         val current = notice ?: return
         val permission = current.permission ?: return
+        if (isGranted(permission)) {
+            advancePast(current, permission)
+            return
+        }
         val launcher = when (current) {
             Notice.MicReason -> askMic
             Notice.NotifReason -> askNotifications
@@ -197,6 +234,7 @@ class MainActivity : ComponentActivity() {
         }
         prefs.edit { putBoolean(rationaleKey(permission), shouldShowRequestPermissionRationale(permission)) }
         launchedAt = SystemClock.elapsedRealtime()
+        pendingPermission = permission
         launcher.launch(permission)
     }
 
@@ -204,13 +242,21 @@ class MainActivity : ComponentActivity() {
      * Remembers whether the system will no longer show the dialog for [permission]. Decided here,
      * from the answer: a dismissed dialog (back, tap outside) leaves the rationale flag unchanged,
      * so it never counts. Blocked means a denial that turned the rationale flag off ("don't ask
-     * again", or the second "no" on Android 11+), or a denial so fast that no dialog was shown.
+     * again", or the second "no" on Android 11+), a denial so fast that no dialog was shown, or
+     * two denials in a row with the rationale flag off after both (some OEM builds, e.g. HyperOS,
+     * may never turn it on).
      */
     private fun recordResult(permission: String, granted: Boolean) {
+        pendingPermission = null
         val rationaleBefore = prefs.getBoolean(rationaleKey(permission), false)
+        val rationaleAfter = shouldShowRequestPermissionRationale(permission)
         val noDialog = launchedAt != 0L && SystemClock.elapsedRealtime() - launchedAt < NO_DIALOG_MS
-        val blocked = !granted && !shouldShowRequestPermissionRationale(permission) && (rationaleBefore || noDialog)
-        prefs.edit { putBoolean(blockedKey(permission), blocked) }
+        val denials = if (!granted && !rationaleAfter) prefs.getInt(denialsKey(permission), 0) + 1 else 0
+        val blocked = !granted && !rationaleAfter && (rationaleBefore || noDialog || denials >= 2)
+        prefs.edit {
+            putInt(denialsKey(permission), denials)
+            putBoolean(blockedKey(permission), blocked)
+        }
     }
 
     private fun isGranted(permission: String) =
@@ -221,10 +267,11 @@ class MainActivity : ComponentActivity() {
         const val NOTIF_ASKED = "asked:notifications"
 
         /** An answer faster than this means the system said "no" without showing a dialog. */
-        const val NO_DIALOG_MS = 250L
+        const val NO_DIALOG_MS = 600L
 
         fun blockedKey(permission: String) = "blocked:$permission"
         fun rationaleKey(permission: String) = "rationale:$permission"
+        fun denialsKey(permission: String) = "denials:$permission"
     }
 
     /** What the screen shows, derived from a notice, the service and the engine. */
