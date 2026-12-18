@@ -371,3 +371,22 @@ Beware of games with anti-cheat: some block virtual gamepads.
 8. **Video PC → phone** (PC screen on the phone, second screen).
 9. **Video phone → PC** (phone camera as a webcam).
 10. **Our own driver package** unifying mic, speaker and gamepad.
+
+### Experimental idea: PC app on the car screen (Android Auto)
+
+Not a product feature: a personal experiment to try after phase 8.
+
+- **Goal:** show a PC application on the car's screen through Android Auto, with the lowest possible delay.
+  Reference car: Cupra Formentor (2025), wired or wireless Android Auto. Its built-in system has no Google Play,
+  so nothing can be installed on the car: Android Auto is the only path.
+- **Path:** PC capture + GPU encoding (same as phase 8) → wifi → phone decodes with `AMediaCodec` from Rust
+  straight into the drawing surface that Android Auto gives to **navigation** apps (Car App Library) → Android Auto
+  re-encodes the phone's output and sends it to the car.
+- **Expected delay:** ~120–200 ms end to end over wired Android Auto (the phone → car hop is controlled by Google
+  and adds ~60–150 ms). Fine for watching an app, noticeable for interaction or games. Wired beats wireless.
+- **Safety:** image only while parked; cut it as soon as Android Auto reports the car is moving.
+- **Limits:** Google Play would reject a "navigation" app that streams other content, so it needs sideloading and
+  Android Auto's developer mode with unknown sources. This conflicts with the "zero weird steps" principle, which is
+  why it stays an experiment. It only works on the home LAN (no cloud).
+- **Better targets if available:** a car with Google built-in (Android Automotive) or an aftermarket Android head
+  unit can run the PCphonic app directly and skip Android Auto's re-encoding.
