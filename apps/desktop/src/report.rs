@@ -162,7 +162,11 @@ pub struct StageSummary {
 
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize)]
 pub struct Summary {
-    pub seconds: f64,
+    /// Seconds the binary ran.
+    pub process_seconds: f64,
+    /// Seconds with a phone session active (one per connected row): the base for the per-minute
+    /// rates of the pass rule.
+    pub connected_seconds: f64,
     pub capture_to_send: StageSummary,
     pub network: StageSummary,
     pub jitter_wait: StageSummary,
@@ -214,7 +218,7 @@ fn stage(rows: &[Snapshot], get: impl Fn(&Snapshot) -> Percentiles) -> StageSumm
 }
 
 /// Aggregates the per-second rows of a session.
-pub fn summarize(rows: &[Snapshot], seconds: f64) -> Summary {
+pub fn summarize(rows: &[Snapshot], process_seconds: f64) -> Summary {
     let sum = |get: fn(&Snapshot) -> u64| rows.iter().map(get).sum::<u64>();
     let audio: Vec<&Snapshot> = rows.iter().filter(|r| r.total.count > 0).collect();
     // (median, worst) of the per-second p95s.
@@ -243,11 +247,17 @@ pub fn summarize(rows: &[Snapshot], seconds: f64) -> Summary {
     let (first, first_worst) = (first.map(|m| m.0), first.map(|m| m.1));
     let (last, last_worst) = (last.map(|m| m.0), last.map(|m| m.1));
     let last_known = |get: fn(&Snapshot) -> Option<f64>| rows.iter().rev().find_map(get);
-    let received = sum(|r| r.received);
-    let lost = sum(|r| r.lost);
-    let silence = sum(|r| r.silence_frames);
+    // Losses and dropouts only count while a phone is connected: once it stops or goes silent
+    // nothing is due, and idle time must not dilute the per-minute rate either.
+    let connected_sum =
+        |get: fn(&Snapshot) -> u64| rows.iter().filter(|r| r.connected).map(get).sum::<u64>();
+    let connected_seconds = rows.iter().filter(|r| r.connected).count() as f64;
+    let received = connected_sum(|r| r.received);
+    let lost = connected_sum(|r| r.lost);
+    let silence = connected_sum(|r| r.silence_frames);
     Summary {
-        seconds,
+        process_seconds,
+        connected_seconds,
         capture_to_send: stage(rows, |r| r.capture_to_send),
         network: stage(rows, |r| r.network),
         jitter_wait: stage(rows, |r| r.jitter_wait),
@@ -263,8 +273,8 @@ pub fn summarize(rows: &[Snapshot], seconds: f64) -> Summary {
         late: sum(|r| r.late),
         duplicate: sum(|r| r.duplicate),
         silence_frames: silence,
-        silence_frames_per_minute: if seconds > 0.0 {
-            silence as f64 * 60.0 / seconds
+        silence_frames_per_minute: if connected_seconds > 0.0 {
+            silence as f64 * 60.0 / connected_seconds
         } else {
             0.0
         },
@@ -291,7 +301,10 @@ pub fn summary_text(s: &Summary) -> String {
         )
     };
     let opt_ms = |v: Option<f64>| v.map_or_else(|| "--".to_owned(), |v| format!("{v:.1} ms"));
-    let mut out = format!("Session summary ({:.0} s)\n", s.seconds);
+    let mut out = format!(
+        "Session summary ({:.0} s, {:.0} s with a phone)\n",
+        s.process_seconds, s.connected_seconds
+    );
     out += &st("capture->send", &s.capture_to_send);
     out += &st("network", &s.network);
     out += &st("jitter wait", &s.jitter_wait);
@@ -436,6 +449,38 @@ mod tests {
         assert_eq!(s.drift_clock_ppm, Some(3.25));
         assert_eq!(s.drift_audio_ppm, None);
         assert!(summary_text(&s).contains("TOTAL"));
+    }
+
+    #[test]
+    fn idle_rows_do_not_count_as_losses_or_time() {
+        let mut rows = Vec::new();
+        // 60 s connected with 2 silence frames, then 240 s after the phone left that still
+        // counted losses before the engine fix: they must not weigh in either way.
+        for k in 0..300u64 {
+            let mut r = sample();
+            r.elapsed_s = k as f64;
+            r.silence_frames = u64::from(k == 10 || k == 20);
+            if k >= 60 {
+                r = Snapshot {
+                    elapsed_s: k as f64,
+                    connected: false,
+                    lost: 100,
+                    silence_frames: 100,
+                    ..Snapshot::default()
+                };
+            }
+            rows.push(r);
+        }
+        let s = summarize(&rows, 300.0);
+        assert!((s.process_seconds - 300.0).abs() < 1e-9);
+        assert!((s.connected_seconds - 60.0).abs() < 1e-9);
+        assert_eq!(s.lost, 60);
+        assert_eq!(s.silence_frames, 2);
+        assert!((s.silence_frames_per_minute - 2.0).abs() < 1e-9);
+        assert!((s.loss_pct - 60.0 * 100.0 / 6_060.0).abs() < 1e-9);
+        let json = serde_json::to_value(&s).unwrap();
+        assert!(json.get("process_seconds").is_some());
+        assert!(json.get("connected_seconds").is_some());
     }
 
     #[test]
