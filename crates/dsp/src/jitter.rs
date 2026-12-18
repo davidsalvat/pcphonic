@@ -57,6 +57,8 @@ pub struct JitterBuffer {
     playing: bool,
     /// First far-away frame seen while playing, waiting for a second one to confirm a restart.
     stray: Option<u32>,
+    /// Consecutive rejected frames while playing, with no stored frame in between.
+    rejected: u32,
 }
 
 impl JitterBuffer {
@@ -76,6 +78,7 @@ impl JitterBuffer {
             anchored: false,
             playing: false,
             stray: None,
+            rejected: 0,
         }
     }
 
@@ -104,6 +107,7 @@ impl JitterBuffer {
         self.anchored = false;
         self.playing = false;
         self.stray = None;
+        self.rejected = 0;
     }
 
     /// Stores a frame. `samples.len()` must equal `frame_len`; a mismatch trips a
@@ -117,7 +121,8 @@ impl JitterBuffer {
             if self.playing {
                 // Slightly behind: a late frame. Far behind: the sender may have restarted,
                 // but a single stray datagram must not wipe the buffer.
-                if self.next_seq.wrapping_sub(seq) < RESYNC_FRAMES || !self.confirm_stray(seq) {
+                let far = self.next_seq.wrapping_sub(seq) >= RESYNC_FRAMES;
+                if !(far && self.confirm_stray(seq)) && !self.reject(far) {
                     return Push::Late;
                 }
                 self.reanchor(seq);
@@ -130,14 +135,15 @@ impl JitterBuffer {
             }
         } else if seq.wrapping_sub(self.next_seq) >= self.capacity {
             if self.playing {
-                let ahead = seq.wrapping_sub(self.next_seq);
-                if ahead < RESYNC_FRAMES || !self.confirm_stray(seq) {
+                let far = seq.wrapping_sub(self.next_seq) >= RESYNC_FRAMES;
+                if !(far && self.confirm_stray(seq)) && !self.reject(far) {
                     return Push::TooFarAhead;
                 }
             }
             self.reanchor(seq);
         }
         self.stray = None;
+        self.rejected = 0;
 
         let slot = self.slot_of(seq);
         if self.tags[slot] == Some(seq) {
@@ -204,6 +210,18 @@ impl JitterBuffer {
         }
     }
 
+    /// Counts a rejected frame (Late or TooFarAhead) while playing. A near rejection clears
+    /// the pending stray. Returns `true` once `RESYNC_FRAMES` rejections in a row show the
+    /// stream moved by a jump too small to look far away (the playhead moves at stream rate,
+    /// so such a jump would otherwise never be recovered).
+    fn reject(&mut self, far: bool) -> bool {
+        if !far {
+            self.stray = None;
+        }
+        self.rejected = self.rejected.saturating_add(1);
+        self.rejected >= RESYNC_FRAMES
+    }
+
     /// Records a far-away frame seen while playing. Returns `true` when it confirms the
     /// previous one (both within a few frames of each other), meaning the stream moved.
     fn confirm_stray(&mut self, seq: u32) -> bool {
@@ -222,6 +240,7 @@ impl JitterBuffer {
         self.held = 0;
         self.playing = false;
         self.stray = None;
+        self.rejected = 0;
         self.anchored = true;
         self.next_seq = seq;
         self.highest = seq;
@@ -371,6 +390,50 @@ mod tests {
         assert_eq!(pop(&mut jb), (Pop::Frame, frame(3)));
         assert_eq!(jb.push(9000, &frame(5)), Push::TooFarAhead);
         assert_eq!(jb.push(9001, &frame(6)), Push::Stored);
+    }
+
+    #[test]
+    fn counter_jump_while_playing_recovers_after_resync_frames() {
+        for jump in [-50i64, -99, 50] {
+            let mut jb = JitterBuffer::new(8, FL, 1);
+            let mut seq = 5000u32;
+            jb.push(seq, &frame(1));
+            // Normal playback.
+            for _ in 0..5 {
+                assert_eq!(pop(&mut jb).0, Pop::Frame);
+                seq += 1;
+                jb.push(seq, &frame(1));
+            }
+            // The sender restarts its counter by `jump`; one frame per period from there,
+            // and the playhead keeps advancing at stream rate (Missing every period).
+            let mut sender = (i64::from(seq) + jump) as u32;
+            let mut recovered_after = None;
+            for period in 0..(RESYNC_FRAMES + 2) {
+                jb.push(sender, &frame(2));
+                sender += 1;
+                if pop(&mut jb).0 == Pop::Frame && recovered_after.is_none() {
+                    recovered_after = Some(period);
+                }
+            }
+            assert!(recovered_after.is_some(), "jump {jump} never recovered");
+            // Playback continues afterwards.
+            jb.push(sender, &frame(2));
+            sender += 1;
+            jb.push(sender, &frame(2));
+            assert_eq!(pop(&mut jb).0, Pop::Frame, "jump {jump}");
+        }
+    }
+
+    #[test]
+    fn separated_strays_do_not_confirm_each_other() {
+        let mut jb = JitterBuffer::new(8, FL, 1);
+        jb.push(5000, &frame(1));
+        assert_eq!(pop(&mut jb).0, Pop::Frame);
+        assert_eq!(jb.push(9000, &frame(2)), Push::TooFarAhead);
+        // A near late frame in between clears the pending stray.
+        assert_eq!(jb.push(4990, &frame(3)), Push::Late);
+        assert_eq!(jb.push(9001, &frame(2)), Push::TooFarAhead);
+        assert_eq!(jb.depth(), 0);
     }
 
     #[test]

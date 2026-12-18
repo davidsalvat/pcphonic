@@ -17,8 +17,17 @@ use crate::jitter::{JitterBuffer, Pop};
 /// about 170 ms at 48 kHz).
 const SMOOTHING: f32 = 1.0 / 8192.0;
 
-/// Repeats start when the smoothed depth is more than `frame_len / 128` (under 4 samples) below target: just
-/// enough slack to ignore the ripple left by smoothing the sawtooth (a few samples).
+/// Repeats start when the smoothed depth is more than `frame_len / 128` (3.75 samples at
+/// 480) below target. The depth is a sawtooth of peak-to-peak `frame_len`; a first-order
+/// average with time constant `1 / SMOOTHING` leaves a ripple of roughly
+/// `frame_len^2 / (2 * tau)` peak-to-peak (about 14 samples at 480 and 8192). A zero margin
+/// makes the nominal lockstep case dither; a large one leaves the sawtooth low point under
+/// one frame and the buffer runs dry. The value was found with the slow-sender tests
+/// (a 7-sample margin already left missing frames at target 2).
+///
+/// Consequence: a slow phone clock pins the controller at this low edge, so the low point
+/// of the sawtooth is about `target - 1` frames. Noisy wifi therefore needs a higher target
+/// than the minimum that keeps a perfectly regular stream gap-free.
 const REPEAT_MARGIN_DIV: f32 = 128.0;
 
 /// Frames of smoothed excess delay (above target) that trigger whole-frame shedding.
