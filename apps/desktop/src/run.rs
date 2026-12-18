@@ -29,6 +29,7 @@ use tracing::{info, warn};
 use crate::cli::RunArgs;
 use crate::clock::{self, PcClock};
 use crate::devices::{self, Direction};
+use crate::health::StreamHealth;
 use crate::report::{self, Snapshot};
 
 const FRAME_LEN: usize = MAX_FRAME_SAMPLES;
@@ -78,16 +79,24 @@ pub struct Renderer {
     mono: Box<[i16]>,
     channels: usize,
     rate: u32,
+    health: Arc<StreamHealth>,
 }
 
 impl Renderer {
     /// `max_frames` sizes the scratch buffer (callbacks larger than it are split in chunks).
-    pub fn new(audio: AudioSide, channels: usize, rate: u32, max_frames: usize) -> Self {
+    pub fn new(
+        audio: AudioSide,
+        channels: usize,
+        rate: u32,
+        max_frames: usize,
+        health: Arc<StreamHealth>,
+    ) -> Self {
         Self {
             audio,
             mono: vec![0; max_frames.max(1)].into_boxed_slice(),
             channels: channels.max(1),
             rate,
+            health,
         }
     }
 
@@ -96,6 +105,7 @@ impl Renderer {
     where
         T: SizedSample + FromSample<i16>,
     {
+        self.health.on_callback(out.len() / self.channels);
         let ts = info.timestamp();
         let callback_us = clock::instant_us(ts.callback);
         let latency_us = clock::instant_us(ts.playback).saturating_sub(callback_us);
@@ -125,13 +135,6 @@ impl Renderer {
             done += frames as u64;
         }
     }
-}
-
-/// Error-callback state: counters only (it runs on the audio thread).
-#[derive(Debug, Default)]
-struct StreamErrors {
-    count: AtomicU64,
-    realtime_denied: AtomicBool,
 }
 
 pub fn run(args: &RunArgs, stop: &Arc<AtomicBool>) -> anyhow::Result<()> {
@@ -171,19 +174,20 @@ pub fn run(args: &RunArgs, stop: &Arc<AtomicBool>) -> anyhow::Result<()> {
 
     // 3. Output stream on VB-CABLE.
     let stream_cfg = devices::low_latency_config(&out_mix);
+    let health = Arc::new(StreamHealth::default());
     let renderer = Renderer::new(
         audio,
         usize::from(stream_cfg.channels),
         SAMPLE_RATE,
         devices::scratch_frames(&stream_cfg),
+        Arc::clone(&health),
     );
-    let errors = Arc::new(StreamErrors::default());
     let stream = build_output(
         &out_dev,
         &stream_cfg,
         out_mix.sample_format(),
         renderer,
-        &errors,
+        &health,
     )?;
     stream
         .play()
@@ -197,6 +201,8 @@ pub fn run(args: &RunArgs, stop: &Arc<AtomicBool>) -> anyhow::Result<()> {
         target_frames = args.target_frames,
         "playing into VB-CABLE; Discord should use \"{cap_name}\" as its microphone"
     );
+    health.wait_for_callbacks(Duration::from_secs(1));
+    println!("VB-CABLE output: {}", health.sizes_text());
 
     // 4. Net thread.
     let shared = Arc::new(NetShared::new());
@@ -224,7 +230,12 @@ pub fn run(args: &RunArgs, stop: &Arc<AtomicBool>) -> anyhow::Result<()> {
     info!("per-second rows go to {}", csv_path.display());
 
     let started = Instant::now();
-    let rows = stats_loop(&stats, &shared, &errors, pc_clock, started, stop, &mut csv)?;
+    let rows = stats_loop(&stats, &shared, &health, pc_clock, started, stop, &mut csv)?;
+    let fatal = health.fatal();
+    if fatal.is_some() {
+        // Let the net thread finish too.
+        stop.store(true, Ordering::Relaxed);
+    }
 
     // 6. Shutdown.
     drop(stream);
@@ -248,14 +259,23 @@ pub fn run(args: &RunArgs, stop: &Arc<AtomicBool>) -> anyhow::Result<()> {
             "output_channels": stream_cfg.channels,
             "output_format": out_mix.sample_format().to_string(),
             "output_buffer": format!("{:?}", stream_cfg.buffer_size),
+            "output_ring_frames": health.ring_frames(),
+            "output_callback_frames": health.callback_frames(),
         },
-        "audio_stream_errors": errors.count.load(Ordering::Relaxed),
-        "realtime_denied": errors.realtime_denied.load(Ordering::Relaxed),
+        "audio_stream_errors": health.errors(),
+        "realtime_denied": health.realtime_denied(),
+        "stopped_by": fatal.map_or_else(
+            || "ctrl+c".to_owned(),
+            |k| format!("output stream error: {k}"),
+        ),
         "summary": summary,
     });
     fs::write(&json_path, serde_json::to_string_pretty(&json)?)
         .with_context(|| format!("cannot write {}", json_path.display()))?;
     println!("Wrote {} and {}", csv_path.display(), json_path.display());
+    if let Some(kind) = fatal {
+        bail!("the VB-CABLE output stopped ({kind})");
+    }
     Ok(())
 }
 
@@ -264,13 +284,13 @@ fn build_output(
     cfg: &cpal::StreamConfig,
     format: SampleFormat,
     renderer: Renderer,
-    errors: &Arc<StreamErrors>,
+    health: &Arc<StreamHealth>,
 ) -> anyhow::Result<cpal::Stream> {
     fn build<T>(
         device: &cpal::Device,
         cfg: &cpal::StreamConfig,
         mut renderer: Renderer,
-        errors: Arc<StreamErrors>,
+        health: Arc<StreamHealth>,
     ) -> Result<cpal::Stream, cpal::Error>
     where
         T: SizedSample + FromSample<i16>,
@@ -278,23 +298,18 @@ fn build_output(
         device.build_output_stream::<T, _, _>(
             *cfg,
             move |out, info| renderer.on_callback(out, info),
-            move |err| {
-                // Runs on the audio thread: count only, the stats loop reports.
-                errors.count.fetch_add(1, Ordering::Relaxed);
-                if err.kind() == cpal::ErrorKind::RealtimeDenied {
-                    errors.realtime_denied.store(true, Ordering::Relaxed);
-                }
-            },
+            // Runs on the audio thread: atomics only, the stats loop reports.
+            move |err| health.on_error(err.kind()),
             None,
         )
     }
-    let errors = Arc::clone(errors);
+    let health = Arc::clone(health);
     let stream = match format {
-        SampleFormat::F32 => build::<f32>(device, cfg, renderer, errors),
-        SampleFormat::F64 => build::<f64>(device, cfg, renderer, errors),
-        SampleFormat::I16 => build::<i16>(device, cfg, renderer, errors),
-        SampleFormat::I32 => build::<i32>(device, cfg, renderer, errors),
-        SampleFormat::I24 => build::<cpal::I24>(device, cfg, renderer, errors),
+        SampleFormat::F32 => build::<f32>(device, cfg, renderer, health),
+        SampleFormat::F64 => build::<f64>(device, cfg, renderer, health),
+        SampleFormat::I16 => build::<i16>(device, cfg, renderer, health),
+        SampleFormat::I32 => build::<i32>(device, cfg, renderer, health),
+        SampleFormat::I24 => build::<cpal::I24>(device, cfg, renderer, health),
         other => bail!("VB-CABLE uses an unsupported sample format ({other})"),
     };
     stream.context("cannot open the VB-CABLE output stream")
@@ -460,7 +475,7 @@ impl Counters {
 fn stats_loop(
     stats: &Stats,
     shared: &NetShared,
-    errors: &StreamErrors,
+    health: &StreamHealth,
     clock: PcClock,
     started: Instant,
     stop: &AtomicBool,
@@ -476,6 +491,11 @@ fn stats_loop(
     let mut realtime_reported = false;
     let mut next = Instant::now() + Duration::from_secs(1);
     while !stop.load(Ordering::Relaxed) {
+        if let Some(kind) = health.fatal() {
+            // cpal's stream loop has ended: nothing will play any more.
+            warn!("the VB-CABLE output stopped ({kind}); ending the session");
+            break;
+        }
         if Instant::now() < next {
             thread::sleep(Duration::from_millis(20));
             continue;
@@ -541,7 +561,7 @@ fn stats_loop(
         csv.flush()?;
         rows.push(snap);
 
-        let errs = errors.count.load(Ordering::Relaxed);
+        let errs = health.errors();
         if errs != reported_errors {
             warn!(
                 "the audio stream reported {} error(s)",
@@ -549,7 +569,7 @@ fn stats_loop(
             );
             reported_errors = errs;
         }
-        if !realtime_reported && errors.realtime_denied.load(Ordering::Relaxed) {
+        if !realtime_reported && health.realtime_denied() {
             realtime_reported = true;
             warn!("Windows refused real-time priority for the audio thread; expect more dropouts");
         }
@@ -569,7 +589,10 @@ mod tests {
             capacity_frames: 16,
             correction_interval: CORRECTION_INTERVAL,
         });
-        (net, Renderer::new(audio, channels, SAMPLE_RATE, max_frames))
+        (
+            net,
+            Renderer::new(audio, channels, SAMPLE_RATE, max_frames, Arc::default()),
+        )
     }
 
     fn feed(net: &mut NetSide, seq: u32, value: i16) {

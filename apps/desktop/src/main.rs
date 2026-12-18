@@ -7,6 +7,7 @@
 mod cli;
 mod clock;
 mod devices;
+mod health;
 mod measure;
 mod report;
 mod run;

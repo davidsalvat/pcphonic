@@ -27,6 +27,7 @@ use tracing::info;
 use crate::cli::{MeasureArgs, MeasureKind};
 use crate::clock;
 use crate::devices::{self, Direction, SetupError};
+use crate::health::StreamHealth;
 use crate::report;
 
 /// One chirp every 1.5 s.
@@ -46,6 +47,8 @@ const WINDOW_SAMPLES: usize = ((PRE_US + WINDOW_US) * SAMPLE_RATE as u64 / 1_000
 const RING_SAMPLES: usize = SAMPLE_RATE as usize * 10;
 const RING_EVENTS: usize = 4_096;
 const NO_INPUT_TIMEOUT: Duration = Duration::from_secs(3);
+/// Chirps are played every 1.5 s; none for this long means the output stream died.
+const NO_PLAY_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// A chirp handed to the output device.
 #[derive(Debug, Clone, Copy, Default)]
@@ -70,6 +73,7 @@ struct ChirpPlayer {
     frame: u64,
     pos: Option<usize>,
     plays: Producer<PlayEvent>,
+    health: Arc<StreamHealth>,
 }
 
 impl ChirpPlayer {
@@ -78,6 +82,7 @@ impl ChirpPlayer {
     where
         T: SizedSample + FromSample<f32>,
     {
+        self.health.on_callback(out.len() / self.channels);
         let ts = info.timestamp();
         let callback_us = clock::instant_us(ts.callback);
         let latency_us = clock::instant_us(ts.playback).saturating_sub(callback_us);
@@ -236,7 +241,8 @@ pub fn measure(kind: &MeasureKind, stop: &Arc<AtomicBool>) -> anyhow::Result<()>
     let (samples_tx, mut samples_rx) = RingBuffer::<f32>::new(RING_SAMPLES);
     let (blocks_tx, mut blocks_rx) = RingBuffer::<Block>::new(RING_EVENTS);
     let overflow = Arc::new(AtomicU64::new(0));
-    let errors = Arc::new(AtomicU64::new(0));
+    let out_health = Arc::new(StreamHealth::default());
+    let in_health = Arc::new(StreamHealth::default());
 
     let in_cfg = devices::low_latency_config(&in_mix);
     let recorder = Recorder {
@@ -246,7 +252,13 @@ pub fn measure(kind: &MeasureKind, stop: &Arc<AtomicBool>) -> anyhow::Result<()>
         blocks: blocks_tx,
         overflow: Arc::clone(&overflow),
     };
-    let in_stream = build_input(&in_dev, &in_cfg, in_mix.sample_format(), recorder, &errors)?;
+    let in_stream = build_input(
+        &in_dev,
+        &in_cfg,
+        in_mix.sample_format(),
+        recorder,
+        &in_health,
+    )?;
     let out_cfg = devices::low_latency_config(&out_mix);
     let player = ChirpPlayer {
         chirp: reference.clone().into_boxed_slice(),
@@ -254,17 +266,32 @@ pub fn measure(kind: &MeasureKind, stop: &Arc<AtomicBool>) -> anyhow::Result<()>
         frame: 0,
         pos: None,
         plays: plays_tx,
+        health: Arc::clone(&out_health),
     };
-    let out_stream = build_output(&out_dev, &out_cfg, out_mix.sample_format(), player, &errors)?;
+    let out_stream = build_output(
+        &out_dev,
+        &out_cfg,
+        out_mix.sample_format(),
+        player,
+        &out_health,
+    )?;
     in_stream.play().context("cannot start recording")?;
     out_stream.play().context("cannot start playback")?;
-    info!(output = %out_name, input = %in_name, runs = args.runs, "measuring ({label})");
+    // The default speaker's name can be personal (Bluetooth): never logged or saved.
+    let out_label = match kind {
+        MeasureKind::Acoustic(_) => "default output".to_owned(),
+        MeasureKind::Cable(_) => out_name.clone(),
+    };
+    info!(output = %out_label, input = %in_name, runs = args.runs, "measuring ({label})");
+    out_health.wait_for_callbacks(Duration::from_secs(1));
+    println!("output stream: {}", out_health.sizes_text());
 
     let mut rec = Recording::default();
     let mut pending: VecDeque<PlayEvent> = VecDeque::new();
     let mut results: Vec<RunResult> = Vec::new();
     let mut attempts: u32 = 0;
     let mut last_input = Instant::now();
+    let mut last_play = Instant::now();
     while attempts < args.runs && !stop.load(Ordering::Relaxed) {
         thread::sleep(Duration::from_millis(20));
         while let Ok(b) = blocks_rx.pop() {
@@ -281,6 +308,18 @@ pub fn measure(kind: &MeasureKind, stop: &Arc<AtomicBool>) -> anyhow::Result<()>
         }
         while let Ok(p) = plays_rx.pop() {
             pending.push_back(p);
+            last_play = Instant::now();
+        }
+        if last_play.elapsed() > NO_PLAY_TIMEOUT {
+            bail!(
+                "no chirp was played for {} s: the output stream stopped",
+                NO_PLAY_TIMEOUT.as_secs()
+            );
+        }
+        for (side, h) in [("output", &out_health), ("recording", &in_health)] {
+            if let Some(k) = h.fatal() {
+                bail!("the {side} stream stopped ({k})");
+            }
         }
         if overflow.load(Ordering::Relaxed) > 0 {
             bail!("the recording fell behind (ring overflow); results would be wrong");
@@ -340,12 +379,24 @@ pub fn measure(kind: &MeasureKind, stop: &Arc<AtomicBool>) -> anyhow::Result<()>
         fmt(percentile(&adjusted, 0.5)),
         fmt(percentile(&adjusted, 0.95)),
     );
-    let stream_errors = errors.load(Ordering::Relaxed);
+    let stream_errors = out_health.errors() + in_health.errors();
     if stream_errors > 0 {
         println!("note: the audio streams reported {stream_errors} error(s)");
     }
 
-    write_result(args, label, &out_name, &in_name, attempts, &raw, &adjusted)?;
+    write_result(
+        args,
+        label,
+        &serde_json::json!({
+            "output_device": out_label,
+            "input_device": in_name,
+            "output_ring_frames": out_health.ring_frames(),
+            "output_callback_frames": out_health.callback_frames(),
+        }),
+        attempts,
+        &raw,
+        &adjusted,
+    )?;
     if results.is_empty() {
         bail!("no chirp was detected");
     }
@@ -355,8 +406,7 @@ pub fn measure(kind: &MeasureKind, stop: &Arc<AtomicBool>) -> anyhow::Result<()>
 fn write_result(
     args: &MeasureArgs,
     label: &str,
-    out_name: &str,
-    in_name: &str,
+    streams: &serde_json::Value,
     attempts: u32,
     raw: &[f64],
     adjusted: &[f64],
@@ -371,8 +421,7 @@ fn write_result(
     let json = serde_json::json!({
         "kind": format!("measure-{label}"),
         "started_utc": stamp,
-        "output_device": out_name,
-        "input_device": in_name,
+        "streams": streams,
         "chirp": { "f0_hz": CHIRP_F0, "f1_hz": CHIRP_F1, "ms": CHIRP_MS, "threshold": THRESHOLD },
         "runs_requested": args.runs,
         "attempts": attempts,
@@ -393,30 +442,29 @@ fn build_output(
     cfg: &cpal::StreamConfig,
     format: SampleFormat,
     player: ChirpPlayer,
-    errors: &Arc<AtomicU64>,
+    health: &Arc<StreamHealth>,
 ) -> anyhow::Result<cpal::Stream> {
     fn build<T: SizedSample + FromSample<f32>>(
         device: &cpal::Device,
         cfg: &cpal::StreamConfig,
         mut player: ChirpPlayer,
-        errors: Arc<AtomicU64>,
+        health: Arc<StreamHealth>,
     ) -> Result<cpal::Stream, cpal::Error> {
         device.build_output_stream::<T, _, _>(
             *cfg,
             move |out, info| player.on_callback(out, info),
-            move |_| {
-                errors.fetch_add(1, Ordering::Relaxed);
-            },
+            // Audio thread: atomics only.
+            move |err| health.on_error(err.kind()),
             None,
         )
     }
-    let errors = Arc::clone(errors);
+    let health = Arc::clone(health);
     let stream = match format {
-        SampleFormat::F32 => build::<f32>(device, cfg, player, errors),
-        SampleFormat::F64 => build::<f64>(device, cfg, player, errors),
-        SampleFormat::I16 => build::<i16>(device, cfg, player, errors),
-        SampleFormat::I32 => build::<i32>(device, cfg, player, errors),
-        SampleFormat::I24 => build::<cpal::I24>(device, cfg, player, errors),
+        SampleFormat::F32 => build::<f32>(device, cfg, player, health),
+        SampleFormat::F64 => build::<f64>(device, cfg, player, health),
+        SampleFormat::I16 => build::<i16>(device, cfg, player, health),
+        SampleFormat::I32 => build::<i32>(device, cfg, player, health),
+        SampleFormat::I24 => build::<cpal::I24>(device, cfg, player, health),
         other => bail!("the output device uses an unsupported sample format ({other})"),
     };
     stream.context("cannot open the output stream")
@@ -427,13 +475,13 @@ fn build_input(
     cfg: &cpal::StreamConfig,
     format: SampleFormat,
     recorder: Recorder,
-    errors: &Arc<AtomicU64>,
+    health: &Arc<StreamHealth>,
 ) -> anyhow::Result<cpal::Stream> {
     fn build<T>(
         device: &cpal::Device,
         cfg: &cpal::StreamConfig,
         mut recorder: Recorder,
-        errors: Arc<AtomicU64>,
+        health: Arc<StreamHealth>,
     ) -> Result<cpal::Stream, cpal::Error>
     where
         T: SizedSample,
@@ -442,19 +490,18 @@ fn build_input(
         device.build_input_stream::<T, _, _>(
             *cfg,
             move |data, info| recorder.on_callback(data, info),
-            move |_| {
-                errors.fetch_add(1, Ordering::Relaxed);
-            },
+            // Audio thread: atomics only.
+            move |err| health.on_error(err.kind()),
             None,
         )
     }
-    let errors = Arc::clone(errors);
+    let health = Arc::clone(health);
     let stream = match format {
-        SampleFormat::F32 => build::<f32>(device, cfg, recorder, errors),
-        SampleFormat::F64 => build::<f64>(device, cfg, recorder, errors),
-        SampleFormat::I16 => build::<i16>(device, cfg, recorder, errors),
-        SampleFormat::I32 => build::<i32>(device, cfg, recorder, errors),
-        SampleFormat::I24 => build::<cpal::I24>(device, cfg, recorder, errors),
+        SampleFormat::F32 => build::<f32>(device, cfg, recorder, health),
+        SampleFormat::F64 => build::<f64>(device, cfg, recorder, health),
+        SampleFormat::I16 => build::<i16>(device, cfg, recorder, health),
+        SampleFormat::I32 => build::<i32>(device, cfg, recorder, health),
+        SampleFormat::I24 => build::<cpal::I24>(device, cfg, recorder, health),
         other => bail!("\"CABLE Output\" uses an unsupported sample format ({other})"),
     };
     stream.context("cannot open the recording stream")

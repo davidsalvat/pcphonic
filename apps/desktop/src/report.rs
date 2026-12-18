@@ -168,10 +168,13 @@ pub struct Summary {
     pub jitter_wait: StageSummary,
     pub output: StageSummary,
     pub total: StageSummary,
-    /// Worst per-second total p95 in the first and in the last minute with audio (the
-    /// "no growing delay" check of the 30-minute run).
+    /// Median of the per-second total p95s in the first and in the last minute with audio (the
+    /// "no growing delay" check of the 30-minute run, spec §6.4).
     pub total_p95_first_minute_ms: Option<f64>,
     pub total_p95_last_minute_ms: Option<f64>,
+    /// Worst per-second total p95 in the same minutes.
+    pub total_p95_first_minute_worst_ms: Option<f64>,
+    pub total_p95_last_minute_worst_ms: Option<f64>,
     pub received: u64,
     pub lost: u64,
     pub loss_pct: f64,
@@ -214,7 +217,13 @@ fn stage(rows: &[Snapshot], get: impl Fn(&Snapshot) -> Percentiles) -> StageSumm
 pub fn summarize(rows: &[Snapshot], seconds: f64) -> Summary {
     let sum = |get: fn(&Snapshot) -> u64| rows.iter().map(get).sum::<u64>();
     let audio: Vec<&Snapshot> = rows.iter().filter(|r| r.total.count > 0).collect();
-    let minute_p95 = |part: &[&Snapshot]| part.iter().map(|r| r.total.p95_us).max().map(ms);
+    // (median, worst) of the per-second p95s.
+    let minute_p95 = |part: &[&Snapshot]| {
+        let mut v: Vec<u64> = part.iter().map(|r| r.total.p95_us).collect();
+        v.sort_unstable();
+        let worst = v.last().copied()?;
+        Some((ms(v[v.len() / 2]), ms(worst)))
+    };
     let (first, last) = match (audio.first(), audio.last()) {
         (Some(a), Some(b)) => {
             let first: Vec<&Snapshot> = audio
@@ -231,6 +240,8 @@ pub fn summarize(rows: &[Snapshot], seconds: f64) -> Summary {
         }
         _ => (None, None),
     };
+    let (first, first_worst) = (first.map(|m| m.0), first.map(|m| m.1));
+    let (last, last_worst) = (last.map(|m| m.0), last.map(|m| m.1));
     let last_known = |get: fn(&Snapshot) -> Option<f64>| rows.iter().rev().find_map(get);
     let received = sum(|r| r.received);
     let lost = sum(|r| r.lost);
@@ -244,6 +255,8 @@ pub fn summarize(rows: &[Snapshot], seconds: f64) -> Summary {
         total: stage(rows, |r| r.total),
         total_p95_first_minute_ms: first,
         total_p95_last_minute_ms: last,
+        total_p95_first_minute_worst_ms: first_worst,
+        total_p95_last_minute_worst_ms: last_worst,
         received,
         lost,
         loss_pct: loss_pct(received, lost),
@@ -285,9 +298,12 @@ pub fn summary_text(s: &Summary) -> String {
     out += &st("output", &s.output);
     out += &st("TOTAL", &s.total);
     out += &format!(
-        "  total p95 first minute {} / last minute {}\n",
+        "  total p95 (median of the per-second p95s) first minute {} / last minute {} | worst \
+         {} / {}\n",
         opt_ms(s.total_p95_first_minute_ms),
-        opt_ms(s.total_p95_last_minute_ms)
+        opt_ms(s.total_p95_last_minute_ms),
+        opt_ms(s.total_p95_first_minute_worst_ms),
+        opt_ms(s.total_p95_last_minute_worst_ms)
     );
     out += &format!(
         "  received {} lost {} ({:.2}%) late {} duplicate {} silence {} ({:.2}/min) shed {} \
@@ -411,8 +427,11 @@ mod tests {
         assert!((s.loss_pct - 120.0 * 100.0 / 12_120.0).abs() < 1e-9);
         assert_eq!(s.total.frames, 12_000);
         assert!((s.total.worst_p95_ms - (40.0 + 1.19 + 2.0)).abs() < 1e-9);
-        assert!((s.total_p95_first_minute_ms.unwrap() - (42.0 + 0.59)).abs() < 1e-9);
-        assert!((s.total_p95_last_minute_ms.unwrap() - (42.0 + 1.19)).abs() < 1e-9);
+        // First minute: k = 0..60, median k = 30, worst k = 59; last: k = 60..120.
+        assert!((s.total_p95_first_minute_ms.unwrap() - (42.0 + 0.30)).abs() < 1e-9);
+        assert!((s.total_p95_first_minute_worst_ms.unwrap() - (42.0 + 0.59)).abs() < 1e-9);
+        assert!((s.total_p95_last_minute_ms.unwrap() - (42.0 + 0.90)).abs() < 1e-9);
+        assert!((s.total_p95_last_minute_worst_ms.unwrap() - (42.0 + 1.19)).abs() < 1e-9);
         assert!((s.silence_frames_per_minute - 0.5).abs() < 1e-9);
         assert_eq!(s.drift_clock_ppm, Some(3.25));
         assert_eq!(s.drift_audio_ppm, None);
