@@ -1,0 +1,26 @@
+[versions]
+# Android Gradle plugin 9.5 supports API level 37 and needs Gradle >= 9.6 (wrapper: 9.9.4).
+agp = "9.5.3"
+# Kotlin for AGP's built-in Kotlin, aligned through the Compose compiler plugin.
+kotlin = "2.5.0"
+# Compose 1.12 (BOM 2026.09.00): Compose 1.13+ (BOM 2026.11.01+) needs compileSdk 37.1,
+# and the SDK here has the android-37.0 platform. Bump both together.
+composeBom = "2026.09.00"
+activityCompose = "1.13.1"
+coreKtx = "1.20.0"
+lifecycle = "2.11.1"
+# Needed by the UniFFI Kotlin bindings of the Rust engine.
+jna = "5.19.1"
+
+[libraries]
+androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
+androidx-activity-compose = { group = "androidx.activity", name = "activity-compose", version.ref = "activityCompose" }
+androidx-lifecycle-runtime-compose = { group = "androidx.lifecycle", name = "lifecycle-runtime-compose", version.ref = "lifecycle" }
+androidx-compose-bom = { group = "androidx.compose", name = "compose-bom", version.ref = "composeBom" }
+androidx-compose-ui = { group = "androidx.compose.ui", name = "ui" }
+androidx-compose-material3 = { group = "androidx.compose.material3", name = "material3" }
+jna = { group = "net.java.dev.jna", name = "jna", version.ref = "jna" }
+
+[plugins]
+android-application = { id = "com.android.application", version.ref = "agp" }
+kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
