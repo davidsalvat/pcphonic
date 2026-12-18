@@ -1,0 +1,27 @@
+[package]
+name = "pcphonic-desktop"
+description = "Phase-1 headless PC receiver: phone mic over UDP into VB-CABLE, with latency measurement"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+pcphonic-engine = { path = "../../crates/engine" }
+pcphonic-transport = { path = "../../crates/transport" }
+pcphonic-proto = { path = "../../crates/proto" }
+pcphonic-sync = { path = "../../crates/sync" }
+cpal = { version = "0.18", features = ["realtime"] }
+clap = { version = "4", features = ["derive"] }
+anyhow = "1"
+thiserror.workspace = true
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+ctrlc = "3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rtrb.workspace = true
+
+[lints]
+workspace = true
