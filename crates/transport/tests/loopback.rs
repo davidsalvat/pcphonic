@@ -896,3 +896,147 @@ async fn pongs_to_idle_pings_are_not_counted_as_dropped() {
     tokio::time::sleep(Duration::from_millis(2_200)).await;
     assert_eq!(pc.server.dropped_datagrams(), 0);
 }
+
+// ---------------------------------------------------------------------------------------------
+// Discovery and candidate racing (task 4)
+// ---------------------------------------------------------------------------------------------
+
+/// A UDP socket that swallows everything: a candidate address where nothing answers.
+fn black_hole() -> (std::net::UdpSocket, std::net::SocketAddr) {
+    let s = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let a = s.local_addr().unwrap();
+    (s, a)
+}
+
+#[tokio::test]
+async fn responder_answers_own_id_only() {
+    use pcphonic_proto::PcId;
+    use pcphonic_transport::{Prober, run_responder};
+    use std::sync::atomic::AtomicU16;
+
+    let own = PcId([1, 2, 3, 4, 5, 6, 7, 8]);
+    let majors = Majors::new(&[2, 3]).unwrap();
+    let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let target = [socket.local_addr().unwrap()];
+    let port = Arc::new(AtomicU16::new(47_801));
+    let responder = tokio::spawn(run_responder(socket, own, Arc::clone(&port), majors));
+    let prober = Prober::bind().unwrap();
+
+    // Another PC's id: silence.
+    assert_eq!(prober.send(&target, PcId([9; 8]), 1).await, 1);
+    assert_eq!(prober.recv_reply(1, Duration::from_millis(300)).await, None);
+    // Garbage: silence, and the responder keeps going.
+    let raw = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    raw.send_to(b"PC\x02\x06short", target[0]).unwrap();
+    raw.send_to(b"hello", target[0]).unwrap();
+    raw.send_to(&[0x50; 1_400], target[0]).unwrap();
+    // Ours: the QUIC port at the source IP, and our majors.
+    prober.send(&target, own, 2).await;
+    assert_eq!(
+        prober.recv_reply(2, Duration::from_millis(500)).await,
+        Some((addr(47_801), majors))
+    );
+    // A reply to another nonce is not ours.
+    prober.send(&target, own, 3).await;
+    assert_eq!(prober.recv_reply(4, Duration::from_millis(300)).await, None);
+    // The port is read per reply.
+    port.store(50_000, std::sync::atomic::Ordering::Relaxed);
+    prober.send(&target, own, 5).await;
+    assert_eq!(
+        prober.recv_reply(5, Duration::from_millis(500)).await,
+        Some((addr(50_000), majors))
+    );
+    responder.abort();
+}
+
+#[tokio::test]
+async fn race_prefers_working_address() {
+    use pcphonic_transport::{CandidateSet, Source};
+
+    let phone = Identity::generate().unwrap();
+    let pc = start_pc(trusted(&[&phone]), |_| {});
+    let (_hole, hole) = black_hole();
+    let mut c = CandidateSet::new();
+    c.add(pc.addr(), Source::Probe);
+    c.add(hole, Source::Cable);
+    let ep = phone_endpoint(&phone);
+    let t0 = Instant::now();
+    let mut s = ep.connect(&pc.target(), &c).await.unwrap();
+    // Not after the black hole's 2 s handshake timeout: one stagger later.
+    assert!(
+        t0.elapsed() < Duration::from_millis(1_500),
+        "{:?}",
+        t0.elapsed()
+    );
+    s.open_mic(mic_open()).await.unwrap();
+    expect_mic(&mut s, ModState::Open).await;
+}
+
+#[tokio::test]
+async fn stale_address_now_another_pc_is_not_forgotten() {
+    use pcphonic_transport::{CandidateSet, Source};
+
+    let phone = Identity::generate().unwrap();
+    let pc = start_pc(trusted(&[&phone]), |_| {});
+    // Another PC (which even trusts this phone) now has one of the stored addresses.
+    let other = start_pc(trusted(&[&phone]), |_| {});
+    let ep = phone_endpoint(&phone);
+
+    let mut both = CandidateSet::new();
+    both.add(other.addr(), Source::Cable);
+    both.add(pc.addr(), Source::LastKnown);
+    assert!(ep.connect(&pc.target(), &both).await.is_ok());
+
+    let mut stale = CandidateSet::new();
+    stale.add(other.addr(), Source::LastKnown);
+    assert_eq!(
+        ep.connect(&pc.target(), &stale).await.err(),
+        Some(ConnectError::Unreachable)
+    );
+    // No candidates at all: unreachable at once.
+    assert_eq!(
+        ep.connect(&pc.target(), &CandidateSet::new()).await.err(),
+        Some(ConnectError::Unreachable)
+    );
+}
+
+#[tokio::test]
+async fn connect_race_reports_forgotten_over_unreachable() {
+    use pcphonic_transport::{CandidateSet, Source};
+
+    let phone = Identity::generate().unwrap();
+    let pc = start_pc(TrustList::default(), |_| {});
+    let (_hole, hole) = black_hole();
+    let mut c = CandidateSet::new();
+    c.add(hole, Source::Cable);
+    c.add(pc.addr(), Source::LastKnown);
+    let ep = phone_endpoint(&phone);
+    assert_eq!(
+        ep.connect(&pc.target(), &c).await.err(),
+        Some(ConnectError::Forgotten)
+    );
+}
+
+#[tokio::test]
+async fn pair_races_the_qr_addresses() {
+    let pc = start_pc(TrustList::default(), |_| {});
+    let phone = Identity::generate().unwrap();
+    let mut info = pc.server.open_pairing(vec![lan()]);
+    // The first QR address leads nowhere (documentation range), the second is the PC.
+    info.addrs = vec![
+        "192.0.2.1".parse().unwrap(),
+        std::net::IpAddr::from([127, 0, 0, 1]),
+    ];
+    let ep = phone_endpoint(&phone);
+    let t0 = Instant::now();
+    let out = ep.pair(&info).await;
+    assert!(matches!(out, PairOutcome::Paired { .. }), "{out:?}");
+    assert!(
+        t0.elapsed() < Duration::from_millis(1_500),
+        "{:?}",
+        t0.elapsed()
+    );
+    assert!(pc.trust.is_trusted(&phone.fingerprint()));
+    // The token travelled once: the window is closed, and pairing again says so.
+    assert_eq!(ep.pair(&info).await, PairOutcome::Used);
+}

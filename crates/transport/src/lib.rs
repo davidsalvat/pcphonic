@@ -11,6 +11,11 @@
 //! - [`framing`]: the control stream's length-prefixed frames.
 //! - [`server`]: the PC's QUIC server (pairing, sessions, Mic arbitration, clock pings).
 //! - [`client`]: the phone's endpoint and session (pair, connect, clock pongs).
+//! - [`candidates`]: the addresses the phone tries for a PC, best source first.
+//! - [`race`]: happy eyeballs over those addresses (`PhoneEndpoint::connect` and `pair`).
+//! - [`reconnect`]: when the phone tries again (backoff with jitter, give up after 30 min).
+//! - [`probe`]: the broadcast discovery probe and the PC's responder.
+//! - `mdns` (feature `mdns`): the PC's mDNS advertisement.
 //! - [`clock`]: the local monotonic microsecond clock both sides stamp datagrams with.
 //! - [`legacy`]: the phase-1 plain UDP link and discovery (unencrypted; removed after phase 2).
 //!
@@ -21,6 +26,7 @@
 //! Nothing in this crate logs tokens, keys, fingerprints, addresses or names.
 
 pub mod addr;
+pub mod candidates;
 pub mod client;
 pub mod clock;
 pub mod config;
@@ -28,6 +34,11 @@ pub mod congestion;
 pub mod framing;
 pub mod identity;
 pub mod legacy;
+#[cfg(feature = "mdns")]
+pub mod mdns;
+pub mod probe;
+pub mod race;
+pub mod reconnect;
 pub mod server;
 pub mod socket;
 pub mod trust;
@@ -35,6 +46,7 @@ pub mod verify;
 pub mod window;
 
 pub use addr::is_private_source;
+pub use candidates::{CandidateSet, MAX_CANDIDATES, Source};
 pub use client::{
     ClientOptions, ConnectError, PairOutcome, PcTarget, PhoneEndpoint, PhoneEvent, PhoneSession,
     SendError,
@@ -47,6 +59,9 @@ pub use config::{
 pub use congestion::{FLOOR_WINDOW, FloorFactory};
 pub use framing::ControlStream;
 pub use identity::{Identity, fingerprint};
+pub use probe::{Prober, directed_broadcast, probe_interval, run_responder};
+pub use race::STAGGER;
+pub use reconnect::{Backoff, GIVE_UP_AFTER, Next};
 pub use server::{MIC_RESERVE_TIMEOUT, MicSink, Server, ServerEvent, ServerOptions};
 pub use socket::{bind_udp, make_endpoint};
 pub use trust::{MAX_PHONES, TrustError, TrustList, TrustState, TrustedPhone};
@@ -89,6 +104,10 @@ pub enum TransportError {
     /// Display omits the detail (see [`TransportError::StreamWrite`]).
     #[error("control stream read failed")]
     StreamRead(#[from] quinn::ReadError),
+    /// The mDNS advertisement could not start or change. No detail: `mdns-sd` messages can
+    /// quote names and addresses.
+    #[error("the local network announcement failed")]
+    Mdns,
 }
 
 impl From<serde_json::Error> for TransportError {

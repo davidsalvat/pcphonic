@@ -192,13 +192,27 @@ impl PhoneEndpoint {
 
     /// Pairs with the PC of a scanned QR at one of its addresses.
     pub async fn pair_addr(&self, info: &PairingInfo, addr: SocketAddr) -> PairOutcome {
-        let conn = match self
+        match self
             .handshake(info.cert_fingerprint, info.majors, addr)
             .await
         {
-            Ok(conn) => conn,
-            Err(e) => return pair_failure(e),
-        };
+            Ok(conn) => self.finish_pair(conn, info).await,
+            Err(e) => pair_failure(e),
+        }
+    }
+
+    /// Connects to a trusted PC at one address and starts the session.
+    pub async fn connect_addr(
+        &self,
+        pc: &PcTarget,
+        addr: SocketAddr,
+    ) -> Result<PhoneSession, ConnectError> {
+        let conn = self.handshake(pc.fp, pc.majors, addr).await?;
+        self.finish_connect(conn, pc).await
+    }
+
+    /// Sends the token over a connection to the genuine PC and reads its answer.
+    pub(crate) async fn finish_pair(&self, conn: Handshaken, info: &PairingInfo) -> PairOutcome {
         let answer = tokio::time::timeout(
             REPLY_TIMEOUT,
             pair_exchange(&conn.conn, self.hello(), info.token),
@@ -213,13 +227,12 @@ impl PhoneEndpoint {
         out
     }
 
-    /// Connects to a trusted PC at one address and starts the session.
-    pub async fn connect_addr(
+    /// Says `Hello` over a connection to the genuine PC and starts the session.
+    pub(crate) async fn finish_connect(
         &self,
+        conn: Handshaken,
         pc: &PcTarget,
-        addr: SocketAddr,
     ) -> Result<PhoneSession, ConnectError> {
-        let conn = self.handshake(pc.fp, pc.majors, addr).await?;
         let started =
             tokio::time::timeout(REPLY_TIMEOUT, open_control(&conn.conn, self.hello())).await;
         let fail = |e: ConnectError| {
@@ -250,7 +263,7 @@ impl PhoneEndpoint {
     }
 
     /// A TLS-authenticated connection to the PC pinned by `fp`.
-    async fn handshake(
+    pub(crate) async fn handshake(
         &self,
         fp: [u8; 32],
         pc_majors: Option<Majors>,
@@ -280,7 +293,7 @@ impl PhoneEndpoint {
 
 /// A connection whose TLS handshake finished on the phone's side. In TLS 1.3 the PC judges the
 /// phone's certificate after that, so a refusal can still arrive as the connection closing.
-struct Handshaken {
+pub(crate) struct Handshaken {
     conn: Connection,
     verified: Arc<AtomicBool>,
 }
@@ -324,7 +337,7 @@ fn classify(
 
 /// A connection failure while pairing. A refusal by the genuine PC means no pairing window is
 /// open any more: the code was used (or pairing was cancelled).
-fn pair_failure(e: ConnectError) -> PairOutcome {
+pub(crate) fn pair_failure(e: ConnectError) -> PairOutcome {
     match e {
         ConnectError::Forgotten => PairOutcome::Used,
         ConnectError::UpdatePc => PairOutcome::UpdatePc,

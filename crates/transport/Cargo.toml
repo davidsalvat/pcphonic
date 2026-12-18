@@ -24,6 +24,11 @@ quinn-proto.workspace = true
 tokio = { workspace = true, features = ["rt", "net", "time", "macros", "sync"] }
 bytes.workspace = true
 tracing.workspace = true
+mdns-sd = { workspace = true, optional = true }
+
+[features]
+# The PC advertises itself over mDNS (desktop). The phone browses with Android NsdManager instead.
+mdns = ["dep:mdns-sd"]
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }
