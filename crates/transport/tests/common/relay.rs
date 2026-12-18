@@ -12,8 +12,8 @@
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 use std::net::SocketAddr;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tokio::net::UdpSocket;
@@ -59,8 +59,29 @@ impl Counters {
     }
 }
 
+/// What happened to one phone → server packet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fate {
+    /// Dropped by the script (loss or blackhole).
+    Dropped,
+    /// Sent on to the server `scripted` after it reached the relay (the script's delay, jitter
+    /// or clump hold), and `late` after its scheduled release when the relay started sending it
+    /// (the relay's own timer error: tokio's timer is coarse on Windows).
+    Delivered { scripted: Duration, late: Duration },
+}
+
+/// One phone → server packet. Drops are logged when they happen and deliveries in release
+/// order, which is the order the server reads them on loopback.
+#[derive(Clone, Copy, Debug)]
+pub struct Logged {
+    pub len: usize,
+    pub fate: Fate,
+}
+
 pub struct Relay {
     addr: SocketAddr,
+    /// Every phone → server packet (spec §10.5: the scripted delay of each frame).
+    pub log: Arc<Mutex<Vec<Logged>>>,
     /// Phone → server.
     pub to_server: Arc<Counters>,
     /// Server → phone.
@@ -78,6 +99,7 @@ impl Relay {
         let to_server = Arc::new(Counters::default());
         let to_phone = Arc::new(Counters::default());
         let rebinds = Arc::new(AtomicU64::new(0));
+        let log = Arc::new(Mutex::new(Vec::new()));
         let started = Instant::now();
         let core = Core {
             script,
@@ -92,9 +114,11 @@ impl Relay {
             to_server: Arc::clone(&to_server),
             to_phone: Arc::clone(&to_phone),
             rebinds: Arc::clone(&rebinds),
+            log: Arc::clone(&log),
         };
         Relay {
             addr,
+            log,
             to_server,
             to_phone,
             rebinds,
@@ -111,6 +135,11 @@ impl Relay {
     /// How many times the source port towards the server changed.
     pub fn rebinds(&self) -> u64 {
         self.rebinds.load(Ordering::Relaxed)
+    }
+
+    /// When the relay started: time zero of the script.
+    pub fn started(&self) -> std::time::Instant {
+        self.started.into_std()
     }
 
     /// Time since the relay started (the script's clock).
@@ -137,8 +166,8 @@ enum Dir {
     ToPhone,
 }
 
-/// A packet waiting for release: `(release, seq, direction, bytes)`.
-type Queued = (Instant, u64, Dir, Vec<u8>);
+/// A packet waiting for release: `(release, seq, direction, bytes, arrival)`.
+type Queued = (Instant, u64, Dir, Vec<u8>, Instant);
 
 struct Core {
     script: Script,
@@ -149,12 +178,13 @@ struct Core {
     up: UdpSocket,
     /// The phone's address, from its latest packet.
     phone: Option<SocketAddr>,
-    /// `(release, seq, direction, bytes)`, earliest first.
+    /// `(release, seq, direction, bytes, arrival)`, earliest first.
     queue: BinaryHeap<Reverse<Queued>>,
     seq: u64,
     to_server: Arc<Counters>,
     to_phone: Arc<Counters>,
     rebinds: Arc<AtomicU64>,
+    log: Arc<Mutex<Vec<Logged>>>,
 }
 
 impl Core {
@@ -173,10 +203,14 @@ impl Core {
                     let Ok((n, from)) = r else { continue };
                     self.phone = Some(from);
                     self.admit(Dir::ToServer, &a[..n]);
+                    // A packet with no scripted delay leaves now, not at the next timer tick
+                    // (the timer is coarse on Windows).
+                    self.release().await;
                 }
                 r = self.up.recv_from(&mut b) => {
                     let Ok((n, _)) = r else { continue };
                     self.admit(Dir::ToPhone, &b[..n]);
+                    self.release().await;
                 }
                 () = tokio::time::sleep_until(next_release) => self.release().await,
                 () = tokio::time::sleep_until(rebind_at) => {
@@ -209,6 +243,12 @@ impl Core {
         let lost = self.uniform() < self.script.loss;
         let jitter_draw = self.uniform();
         if blackholed || lost {
+            if dir == Dir::ToServer {
+                self.log.lock().unwrap().push(Logged {
+                    len: bytes.len(),
+                    fate: Fate::Dropped,
+                });
+            }
             self.counters(dir)
                 .dropped_by_script
                 .fetch_add(1, Ordering::Relaxed);
@@ -227,16 +267,17 @@ impl Core {
         }
         self.seq += 1;
         self.queue
-            .push(Reverse((release, self.seq, dir, bytes.to_vec())));
+            .push(Reverse((release, self.seq, dir, bytes.to_vec(), now)));
     }
 
     /// Sends every packet whose time has come.
     async fn release(&mut self) {
         let now = Instant::now();
         while self.queue.peek().is_some_and(|Reverse(e)| e.0 <= now) {
-            let Some(Reverse((_, _, dir, bytes))) = self.queue.pop() else {
+            let Some(Reverse((release, _, dir, bytes, arrival))) = self.queue.pop() else {
                 break;
             };
+            let late = Instant::now().saturating_duration_since(release);
             let sent = match dir {
                 Dir::ToServer => self.up.send_to(&bytes, self.upstream).await.is_ok(),
                 Dir::ToPhone => match self.phone {
@@ -246,6 +287,15 @@ impl Core {
             };
             if sent {
                 self.counters(dir).delivered.fetch_add(1, Ordering::Relaxed);
+                if dir == Dir::ToServer {
+                    self.log.lock().unwrap().push(Logged {
+                        len: bytes.len(),
+                        fate: Fate::Delivered {
+                            scripted: release - arrival,
+                            late,
+                        },
+                    });
+                }
             }
         }
     }
