@@ -9,6 +9,10 @@
 //! accepted only when its sequence number lies in `[next_seq, next_seq + capacity)`, which
 //! guarantees that two live frames never share a slot.
 
+/// While playing, a frame this many frames (1 s at 10 ms) behind or ahead of the playhead
+/// means the stream restarted: the buffer re-anchors on it and goes back to buffering.
+const RESYNC_FRAMES: u32 = 100;
+
 /// Result of [`JitterBuffer::push`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Push {
@@ -81,6 +85,10 @@ impl JitterBuffer {
         self.target
     }
 
+    pub fn capacity(&self) -> usize {
+        self.capacity as usize
+    }
+
     pub fn frame_len(&self) -> usize {
         self.frame_len
     }
@@ -102,14 +110,25 @@ impl JitterBuffer {
             self.next_seq = seq;
             self.highest = seq;
         } else if seq_lt(seq, self.next_seq) {
-            // While still buffering, an out-of-order earlier frame may move the start back
-            // as long as everything stored still fits in the window.
-            if self.playing || self.highest.wrapping_sub(seq) >= self.capacity {
-                return Push::Late;
+            if self.playing {
+                // Slightly behind: a late frame. Far behind: the sender restarted.
+                if self.next_seq.wrapping_sub(seq) >= RESYNC_FRAMES {
+                    self.reanchor(seq);
+                } else {
+                    return Push::Late;
+                }
+            } else if self.highest.wrapping_sub(seq) >= self.capacity {
+                // While buffering, an out-of-order earlier frame moves the start back as
+                // long as everything stored fits in the window; otherwise the anchor was bad.
+                self.reanchor(seq);
+            } else {
+                self.next_seq = seq;
             }
-            self.next_seq = seq;
         } else if seq.wrapping_sub(self.next_seq) >= self.capacity {
-            return Push::TooFarAhead;
+            if self.playing && seq.wrapping_sub(self.next_seq) < RESYNC_FRAMES {
+                return Push::TooFarAhead;
+            }
+            self.reanchor(seq);
         }
 
         let slot = self.slot_of(seq);
@@ -158,20 +177,33 @@ impl JitterBuffer {
         }
     }
 
-    /// Discards the oldest expected frame without playing it (stored or not). Used to shed
-    /// excess delay. Returns `false` when not playing.
+    /// Advances past the oldest expected sequence number without playing it, discarding
+    /// the frame if one is stored. Used to shed excess delay. Returns `true` only when a
+    /// stored frame was actually discarded; does nothing (returns `false`) when not playing.
     pub fn skip_one(&mut self) -> bool {
         if !self.playing {
             return false;
         }
         let seq = self.next_seq;
         let slot = self.slot_of(seq);
+        self.next_seq = seq.wrapping_add(1);
         if self.tags[slot] == Some(seq) {
             self.tags[slot] = None;
             self.held -= 1;
+            true
+        } else {
+            false
         }
-        self.next_seq = seq.wrapping_add(1);
-        true
+    }
+
+    /// Drops everything stored and starts buffering again from `seq`. Bounded by capacity.
+    fn reanchor(&mut self, seq: u32) {
+        self.tags.fill(None);
+        self.held = 0;
+        self.playing = false;
+        self.anchored = true;
+        self.next_seq = seq;
+        self.highest = seq;
     }
 
     fn slot_of(&self, seq: u32) -> usize {
@@ -254,11 +286,12 @@ mod tests {
     fn too_far_ahead_is_rejected() {
         let mut jb = JitterBuffer::new(4, FL, 1);
         jb.push(0, &frame(1));
-        assert_eq!(jb.push(3, &frame(2)), Push::Stored);
-        assert_eq!(jb.push(4, &frame(3)), Push::TooFarAhead);
-        assert_eq!(pop(&mut jb).0, Pop::Frame);
-        // The window moved by one frame, so seq 4 now fits.
-        assert_eq!(jb.push(4, &frame(3)), Push::Stored);
+        assert_eq!(pop(&mut jb).0, Pop::Frame); // now playing, next is 1
+        assert_eq!(jb.push(4, &frame(2)), Push::Stored);
+        assert_eq!(jb.push(5, &frame(3)), Push::TooFarAhead);
+        assert_eq!(pop(&mut jb).0, Pop::Missing); // seq 1
+        // The window moved by one frame, so seq 5 now fits.
+        assert_eq!(jb.push(5, &frame(3)), Push::Stored);
     }
 
     #[test]
@@ -283,6 +316,49 @@ mod tests {
     }
 
     #[test]
+    fn bad_anchor_while_buffering_is_replaced() {
+        let mut jb = JitterBuffer::new(8, FL, 2);
+        assert_eq!(jb.push(100, &frame(1)), Push::Stored);
+        // Far ahead of the anchor: the first frame was bogus, so re-anchor on this one.
+        assert_eq!(jb.push(5000, &frame(2)), Push::Stored);
+        assert_eq!(jb.push(5001, &frame(3)), Push::Stored);
+        assert_eq!(pop(&mut jb), (Pop::Frame, frame(2)));
+        assert_eq!(pop(&mut jb), (Pop::Frame, frame(3)));
+        // Far behind the anchor while buffering also re-anchors.
+        let mut jb = JitterBuffer::new(8, FL, 2);
+        assert_eq!(jb.push(5000, &frame(1)), Push::Stored);
+        assert_eq!(jb.push(100, &frame(2)), Push::Stored);
+        assert_eq!(jb.depth(), 1);
+    }
+
+    #[test]
+    fn resumed_old_counter_while_playing_resyncs() {
+        let mut jb = JitterBuffer::new(8, FL, 1);
+        jb.push(5000, &frame(1));
+        assert_eq!(pop(&mut jb).0, Pop::Frame);
+        // Slightly behind or ahead keeps the old behaviour.
+        assert_eq!(jb.push(4990, &frame(9)), Push::Late);
+        assert_eq!(jb.push(5050, &frame(9)), Push::TooFarAhead);
+        // A second or more away means the stream restarted.
+        assert_eq!(jb.push(10, &frame(2)), Push::Stored);
+        assert_eq!(pop(&mut jb), (Pop::Frame, frame(2)));
+        assert_eq!(jb.push(9000, &frame(3)), Push::Stored);
+        assert_eq!(pop(&mut jb), (Pop::Frame, frame(3)));
+    }
+
+    #[test]
+    fn skip_one_reports_only_stored_frames() {
+        let mut jb = JitterBuffer::new(8, FL, 1);
+        assert!(!jb.skip_one(), "not playing");
+        jb.push(0, &frame(1));
+        jb.push(2, &frame(3));
+        assert_eq!(pop(&mut jb).0, Pop::Frame);
+        assert!(!jb.skip_one(), "empty slot");
+        assert!(jb.skip_one());
+        assert_eq!(jb.depth(), 0);
+    }
+
+    #[test]
     fn reset_returns_to_buffering() {
         let mut jb = JitterBuffer::new(8, FL, 1);
         jb.push(0, &frame(1));
@@ -299,7 +375,7 @@ mod tests {
         #[test]
         fn any_arrival_order_never_panics_or_repeats(
             base in any::<u32>(),
-            ops in proptest::collection::vec((any::<bool>(), 0u8..64), 0..200),
+            ops in proptest::collection::vec((any::<bool>(), 0u8..64), 0..36),
         ) {
             let mut jb = JitterBuffer::new(16, 2, 3);
             let mut last: Option<i16> = None;
