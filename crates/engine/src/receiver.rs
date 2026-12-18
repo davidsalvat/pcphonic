@@ -7,7 +7,9 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use pcphonic_dsp::{JitterBuffer, Playout, Push};
+use pcphonic_proto::datagram as quic;
 use pcphonic_proto::wire::{MAX_FRAME_SAMPLES, Packet, SAMPLE_RATE, decode, encode, pcm_samples};
+use pcphonic_proto::{CODEC_PCM_I16LE, Datagram, ModuleOpen};
 use pcphonic_sync::{ClockSync, DriftEstimator, Sample};
 use rtrb::{Consumer, Producer, RingBuffer};
 
@@ -33,6 +35,15 @@ pub struct ReceiverConfig {
     pub capacity_frames: usize,
     /// Output samples between drift corrections (1 000 corrects up to 1 000 ppm).
     pub correction_interval: u32,
+}
+
+/// Header fields of an audio frame, from either wire format.
+#[derive(Debug, Clone, Copy)]
+struct FrameMeta {
+    seq: u32,
+    capture_time_us: u64,
+    send_time_us: u64,
+    samples: u16,
 }
 
 /// What a datagram turned out to be.
@@ -67,6 +78,7 @@ pub fn receiver(cfg: ReceiverConfig) -> (NetSide, AudioSide, Arc<Stats>) {
         generation: 0,
         marker_pending: false,
         span: None,
+        stream_open: false,
     };
     let audio = AudioSide {
         consumer,
@@ -94,6 +106,8 @@ pub struct NetSide {
     marker_pending: bool,
     /// `(first, highest)` sequence numbers of the current stream, for `Stats::stream_frames`.
     span: Option<(u32, u32)>,
+    /// A phase-2 Mic stream was accepted by [`NetSide::start_stream`]; its frames may play.
+    stream_open: bool,
 }
 
 impl NetSide {
@@ -111,58 +125,131 @@ impl NetSide {
                     self.stats.ignored.fetch_add(1, Ordering::Relaxed);
                     return NetEvent::Ignored;
                 }
-                self.stats.received.fetch_add(1, Ordering::Relaxed);
-                self.track_span(header.seq);
-                if self.marker_pending {
-                    self.flush_marker();
-                }
-                if self.marker_pending {
-                    self.stats.ring_full.fetch_add(1, Ordering::Relaxed);
-                    return NetEvent::Ignored;
-                }
-                let mut frame = Frame::empty();
-                frame.seq = header.seq;
-                frame.capture_time_us = header.capture_time_us;
-                frame.send_time_us = header.send_time_us;
-                frame.arrival_time_us = arrival_us;
-                frame.len = header.samples;
-                for (dst, s) in frame.samples.iter_mut().zip(pcm_samples(pcm_le)) {
-                    *dst = s;
-                }
-                if self.producer.push(frame).is_err() {
-                    self.stats.ring_full.fetch_add(1, Ordering::Relaxed);
-                    return NetEvent::Ignored;
-                }
-                NetEvent::Audio
+                let meta = FrameMeta {
+                    seq: header.seq,
+                    capture_time_us: header.capture_time_us,
+                    send_time_us: header.send_time_us,
+                    samples: header.samples,
+                };
+                self.queue_audio(meta, pcm_le, arrival_us)
             }
             Packet::Hello { session_id, .. } => NetEvent::Hello { session_id },
-            Packet::Pong { t0, t1, t2, .. } => {
-                let sample = Sample {
-                    t0: t0 as i64,
-                    t1: t1 as i64,
-                    t2: t2 as i64,
-                    t3: arrival_us as i64,
-                };
-                self.clock.push(sample);
-                if sample.round_trip() >= 0 {
-                    self.drift.push(sample.t3, sample.offset());
-                }
-                if let Some((offset, _)) = self.clock.estimate() {
-                    self.stats.offset.set(offset);
-                }
-                NetEvent::Pong
-            }
+            Packet::Pong { t0, t1, t2, .. } => self.absorb_pong(t0, t1, t2, arrival_us),
             Packet::Stop { session_id } => NetEvent::Stop { session_id },
             Packet::Reply { .. } | Packet::Ping { .. } => NetEvent::Ignored,
         }
     }
 
-    /// Encodes a clock-sync ping stamped `now_us` (PC clock) into `out`; returns its length
-    /// (0 if `out` is too small).
+    /// Classifies and absorbs one phase-2 QUIC datagram received at `arrival_us` (PC clock):
+    /// a Mic frame of the stream accepted by [`NetSide::start_stream`] is queued exactly like a
+    /// phase-1 audio frame (PCM only, `frame_len` samples); a ClockPong feeds the clock sync.
+    /// Anything malformed, unknown, of another codec or frame length, or arriving while no
+    /// stream is accepted, is counted in `Stats::ignored`. Never allocates.
+    pub fn on_quic_datagram(&mut self, buf: &[u8], arrival_us: u64) -> NetEvent {
+        match quic::decode(buf) {
+            Ok(Datagram::MicFrame { header, payload }) => {
+                if !self.stream_open
+                    || header.codec != CODEC_PCM_I16LE
+                    || usize::from(header.samples) != self.frame_len
+                {
+                    self.stats.ignored.fetch_add(1, Ordering::Relaxed);
+                    return NetEvent::Ignored;
+                }
+                let meta = FrameMeta {
+                    seq: header.seq,
+                    capture_time_us: header.capture_time_us,
+                    send_time_us: header.send_time_us,
+                    samples: header.samples,
+                };
+                self.queue_audio(meta, payload, arrival_us)
+            }
+            Ok(Datagram::ClockPong { t0, t1, t2, .. }) => self.absorb_pong(t0, t1, t2, arrival_us),
+            // The PC's own kind, never expected from a phone: not malformed, just irrelevant.
+            Ok(Datagram::ClockPing { .. }) => NetEvent::Ignored,
+            Err(_) => {
+                self.stats.ignored.fetch_add(1, Ordering::Relaxed);
+                NetEvent::Ignored
+            }
+        }
+    }
+
+    /// A phone opened the Mic with these parameters (`ModuleOpen`). Accepted only for 48 kHz
+    /// and `frame_len` samples per frame: then a new session starts (as
+    /// [`NetSide::new_session`]) and `true` is returned. Otherwise `false`, and the stream's
+    /// frames are ignored until an acceptable open.
+    pub fn start_stream(&mut self, open: &ModuleOpen) -> bool {
+        self.stream_open = open.sample_rate == SAMPLE_RATE
+            && usize::from(open.samples_per_frame) == self.frame_len;
+        if self.stream_open {
+            self.reset();
+        }
+        self.stream_open
+    }
+
+    /// Encodes a phase-1 clock-sync ping stamped `now_us` (PC clock) into `out`; returns its
+    /// length (0 if `out` is too small).
     pub fn make_ping(&mut self, now_us: u64, out: &mut [u8]) -> usize {
+        let id = self.next_ping_id();
+        encode(&Packet::Ping { id, t0: now_us }, out).unwrap_or(0)
+    }
+
+    /// Encodes a phase-2 ClockPing datagram stamped `now_us` (PC clock) into `out`; returns its
+    /// length (0 if `out` is too small).
+    pub fn make_quic_ping(&mut self, now_us: u64, out: &mut [u8]) -> usize {
+        let id = self.next_ping_id();
+        quic::encode_clock_ping(id, now_us, out).unwrap_or(0)
+    }
+
+    fn next_ping_id(&mut self) -> u32 {
         let id = self.next_ping_id;
         self.next_ping_id = self.next_ping_id.wrapping_add(1);
-        encode(&Packet::Ping { id, t0: now_us }, out).unwrap_or(0)
+        id
+    }
+
+    /// Queues one audio frame (`pcm_le` already checked to hold `meta.samples` samples).
+    fn queue_audio(&mut self, meta: FrameMeta, pcm_le: &[u8], arrival_us: u64) -> NetEvent {
+        self.stats.received.fetch_add(1, Ordering::Relaxed);
+        self.track_span(meta.seq);
+        if self.marker_pending {
+            self.flush_marker();
+        }
+        if self.marker_pending {
+            self.stats.ring_full.fetch_add(1, Ordering::Relaxed);
+            return NetEvent::Ignored;
+        }
+        let mut frame = Frame::empty();
+        frame.seq = meta.seq;
+        frame.capture_time_us = meta.capture_time_us;
+        frame.send_time_us = meta.send_time_us;
+        frame.arrival_time_us = arrival_us;
+        frame.len = meta.samples;
+        for (dst, s) in frame.samples.iter_mut().zip(pcm_samples(pcm_le)) {
+            *dst = s;
+        }
+        if self.producer.push(frame).is_err() {
+            self.stats.ring_full.fetch_add(1, Ordering::Relaxed);
+            return NetEvent::Ignored;
+        }
+        NetEvent::Audio
+    }
+
+    /// One clock-sync exchange: PC sent at `t0`, phone received at `t1` and answered at `t2`,
+    /// PC received at `arrival_us`.
+    fn absorb_pong(&mut self, t0: u64, t1: u64, t2: u64, arrival_us: u64) -> NetEvent {
+        let sample = Sample {
+            t0: t0 as i64,
+            t1: t1 as i64,
+            t2: t2 as i64,
+            t3: arrival_us as i64,
+        };
+        self.clock.push(sample);
+        if sample.round_trip() >= 0 {
+            self.drift.push(sample.t3, sample.offset());
+        }
+        if let Some((offset, _)) = self.clock.estimate() {
+            self.stats.offset.set(offset);
+        }
+        NetEvent::Pong
     }
 
     /// Best clock offset (phone minus PC, us) and the round trip of the sample it came from.
@@ -753,5 +840,160 @@ mod tests {
         let (off, _) = net.clock_offset_us().unwrap();
         assert!((off - 5_000_000).abs() < 100, "{off}");
         assert_eq!(stats.offset.get(), Some(off));
+    }
+
+    // ---- Phase 2: QUIC datagrams (spec §4.4, §4.8) ----
+
+    use pcphonic_proto::datagram::{MicHeader, encode_clock_ping, encode_clock_pong, encode_mic};
+    use pcphonic_proto::{CODEC_PCM_I16LE, Datagram, ModuleId, ModuleOpen};
+
+    fn mic_open(sample_rate: u32, samples_per_frame: u16) -> ModuleOpen {
+        ModuleOpen {
+            module: ModuleId::Mic as u8,
+            sample_rate,
+            samples_per_frame,
+            codec: CODEC_PCM_I16LE,
+        }
+    }
+
+    fn mic_frame(seq: u32, value: i16) -> Vec<u8> {
+        let h = MicHeader {
+            seq,
+            capture_time_us: u64::from(seq) * 10_000,
+            send_time_us: u64::from(seq) * 10_000 + 100,
+            codec: CODEC_PCM_I16LE,
+            samples: FL as u16,
+        };
+        let mut out = vec![0u8; 1500];
+        let n = encode_mic(&h, &[value; FL], &mut out).unwrap();
+        out.truncate(n);
+        out
+    }
+
+    #[test]
+    fn quic_mic_frame_queues_like_phase1_audio() {
+        let (mut net, mut audio_side, stats) = receiver(cfg());
+        assert!(net.start_stream(&mic_open(SAMPLE_RATE, FL as u16)));
+        let mut t = 1_000_000;
+        let mut out = vec![0i16; FL];
+        for seq in 0..20 {
+            assert_eq!(
+                net.on_quic_datagram(&mic_frame(seq, 333), t),
+                NetEvent::Audio
+            );
+            audio_side.fill(&mut out, t, 20_000);
+            t += 10_000;
+        }
+        assert!(out.iter().all(|&s| s == 333), "QUIC audio plays");
+        assert_eq!(stats.received.load(Ordering::Relaxed), 20);
+        assert_eq!(stats.stream_frames.load(Ordering::Relaxed), 20);
+        assert_eq!(stats.ignored.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn start_stream_rejects_wrong_rate_or_frame_len() {
+        let (mut net, _audio, stats) = receiver(cfg());
+        assert!(!net.start_stream(&mic_open(44_100, FL as u16)));
+        assert!(!net.start_stream(&mic_open(SAMPLE_RATE, 960)));
+        // Frames of a refused stream are not played.
+        assert_eq!(net.on_quic_datagram(&mic_frame(0, 1), 0), NetEvent::Ignored);
+        assert_eq!(stats.received.load(Ordering::Relaxed), 0);
+        assert_eq!(stats.ignored.load(Ordering::Relaxed), 1);
+        // A valid open starts the stream.
+        assert!(net.start_stream(&mic_open(SAMPLE_RATE, FL as u16)));
+        assert_eq!(net.on_quic_datagram(&mic_frame(0, 1), 0), NetEvent::Audio);
+        // A later refused open stops it again.
+        assert!(!net.start_stream(&mic_open(SAMPLE_RATE, 240)));
+        assert_eq!(net.on_quic_datagram(&mic_frame(1, 1), 0), NetEvent::Ignored);
+    }
+
+    #[test]
+    fn start_stream_is_a_new_session() {
+        let (mut net, _audio, stats) = receiver(cfg());
+        assert!(net.start_stream(&mic_open(SAMPLE_RATE, FL as u16)));
+        for seq in 0..5 {
+            net.on_quic_datagram(&mic_frame(seq, 1), 0);
+        }
+        for k in 0..20u64 {
+            pong_quic(&mut net, 5_000_000, k * 100_000);
+        }
+        assert_eq!(stats.stream_frames.load(Ordering::Relaxed), 5);
+        assert!(net.clock_offset_us().is_some());
+        assert!(net.start_stream(&mic_open(SAMPLE_RATE, FL as u16)));
+        assert_eq!(stats.stream_frames.load(Ordering::Relaxed), 0);
+        assert_eq!(
+            net.clock_offset_us(),
+            None,
+            "another stream, maybe another phone"
+        );
+    }
+
+    fn pong_quic(net: &mut NetSide, phone_ahead_us: u64, t0: u64) {
+        let mut buf = [0u8; 64];
+        let n = encode_clock_pong(
+            0,
+            t0,
+            t0 + phone_ahead_us + 2_000,
+            t0 + phone_ahead_us + 2_050,
+            &mut buf,
+        )
+        .unwrap();
+        assert_eq!(net.on_quic_datagram(&buf[..n], t0 + 4_050), NetEvent::Pong);
+    }
+
+    #[test]
+    fn quic_pong_feeds_clock_offset() {
+        let (mut net, _audio, stats) = receiver(cfg());
+        let mut buf = [0u8; 64];
+        let n = net.make_quic_ping(1_000, &mut buf);
+        assert_eq!(
+            pcphonic_proto::datagram::decode(&buf[..n]),
+            Ok(Datagram::ClockPing { id: 0, t0: 1_000 })
+        );
+        let n = net.make_quic_ping(2_000, &mut buf);
+        assert_eq!(
+            pcphonic_proto::datagram::decode(&buf[..n]),
+            Ok(Datagram::ClockPing { id: 1, t0: 2_000 })
+        );
+        assert_eq!(net.make_quic_ping(3_000, &mut [0u8; 4]), 0, "too small");
+        // Phone clock = PC + 5 s, symmetric 2 ms legs.
+        let mut pong = [0u8; 64];
+        let n = encode_clock_pong(0, 1_000, 5_003_000, 5_003_050, &mut pong).unwrap();
+        assert_eq!(net.on_quic_datagram(&pong[..n], 5_050), NetEvent::Pong);
+        let (off, _) = net.clock_offset_us().unwrap();
+        assert!((off - 5_000_000).abs() < 100, "{off}");
+        assert_eq!(stats.offset.get(), Some(off));
+        assert_eq!(stats.ignored.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn non_pcm_codec_is_ignored_and_counted() {
+        let (mut net, _audio, stats) = receiver(cfg());
+        assert!(net.start_stream(&mic_open(SAMPLE_RATE, FL as u16)));
+        let mut dg = mic_frame(0, 1);
+        // Codec byte (module, kind, seq, capture, send = 2 + 4 + 8 + 8): another codec.
+        dg[22] = 7;
+        assert_eq!(net.on_quic_datagram(&dg, 0), NetEvent::Ignored);
+        // PCM with the wrong frame length for the session.
+        let h = MicHeader {
+            seq: 1,
+            capture_time_us: 0,
+            send_time_us: 0,
+            codec: CODEC_PCM_I16LE,
+            samples: 240,
+        };
+        let mut short = vec![0u8; 1500];
+        let n = encode_mic(&h, &[0; 240], &mut short).unwrap();
+        assert_eq!(net.on_quic_datagram(&short[..n], 0), NetEvent::Ignored);
+        // Malformed and unknown datagrams.
+        assert_eq!(net.on_quic_datagram(&[1], 0), NetEvent::Ignored);
+        assert_eq!(net.on_quic_datagram(&[9, 9, 0, 0], 0), NetEvent::Ignored);
+        assert_eq!(stats.ignored.load(Ordering::Relaxed), 4);
+        assert_eq!(stats.received.load(Ordering::Relaxed), 0);
+        // A ClockPing is the PC's own kind: dropped, not counted as malformed.
+        let mut ping = [0u8; 64];
+        let n = encode_clock_ping(1, 2, &mut ping).unwrap();
+        assert_eq!(net.on_quic_datagram(&ping[..n], 0), NetEvent::Ignored);
+        assert_eq!(stats.ignored.load(Ordering::Relaxed), 4);
     }
 }
