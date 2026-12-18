@@ -5,14 +5,16 @@
     <string name="start">Start</string>
     <string name="stop">Stop</string>
     <string name="retry">Try again</string>
+    <string name="continue_">Continue</string>
     <string name="stopped">Ready to start</string>
     <string name="searching">Looking for your computer…</string>
     <string name="connected">Connected to the computer</string>
-    <string name="failed">Something went wrong. Tap Start to try again.</string>
+    <string name="failed">Something didn\'t work. Tap Start to try again.</string>
     <string name="mic_reason">To send your voice to the computer.</string>
     <string name="mic_denied">Without microphone access we can\'t send your voice.</string>
     <string name="notif_reason">So you can see and stop the connection from the top bar.</string>
     <string name="local_network_reason">To find your computer on your wifi.</string>
+    <string name="local_network_denied">Without this permission we can\'t find your computer.</string>
     <string name="notif_channel">Connection to the computer</string>
     <string name="notif_title">Sending your voice to the computer</string>
 

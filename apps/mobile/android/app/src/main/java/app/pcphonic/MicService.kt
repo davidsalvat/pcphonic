@@ -13,14 +13,20 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.TimeUnit
+import uniffi.pcphonic_mobile.EngineState
 
 /**
  * Foreground service (type `microphone`) that owns the engine, so the voice keeps going with the
  * screen off. Start: notification, low-latency Wifi lock, then the Rust engine. Stop (button or
- * the notification's action): engine, Wifi lock, service.
+ * the notification's action): engine, Wifi lock, service. If the engine breaks on its own (the
+ * microphone disappears), the service notices within half a second and ends the same way.
  *
  * Started only from [MainActivity] once the microphone permission is granted.
  */
@@ -28,10 +34,26 @@ class MicService : Service() {
 
     private val main = Handler(Looper.getMainLooper())
     private var wifiLock: WifiManager.WifiLock? = null
+    private var watcher: ScheduledExecutorService? = null
+
+    /** The latest start request; stopping with an older id is ignored (a newer Start won). */
+    private var latestStartId = 0
+
+    @Volatile
+    private var stoppingAfterFailure = false
+
+    override fun onCreate() {
+        super.onCreate()
+        running = true
+        watcher = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "pcphonic-watch") }.also {
+            it.scheduleWithFixedDelay(::checkEngine, WATCH_MS, WATCH_MS, TimeUnit.MILLISECONDS)
+        }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        latestStartId = startId
         if (intent?.action == ACTION_STOP) {
             Engine.stop { main.post { releaseAndStopSelf(startId) } }
             return START_NOT_STICKY
@@ -57,8 +79,25 @@ class MicService : Service() {
         if (Engine.phase == Engine.Phase.Running || Engine.phase == Engine.Phase.Starting) {
             Engine.stop()
         }
+        watcher?.shutdownNow()
+        watcher = null
         releaseWifiLock()
+        running = false
         super.onDestroy()
+    }
+
+    /** On the watcher thread: a broken engine releases the microphone, the Wifi lock and the service. */
+    private fun checkEngine() {
+        if (stoppingAfterFailure || Engine.phase != Engine.Phase.Running) return
+        if (Engine.stats().state != EngineState.FAILED) return
+        stoppingAfterFailure = true
+        Log.w(TAG, "engine failed; stopping the service")
+        Engine.stop(failed = true) {
+            main.post {
+                stoppingAfterFailure = false
+                releaseAndStopSelf(latestStartId)
+            }
+        }
     }
 
     /** Ends the service unless a newer start request arrived meanwhile (quick Stop, then Start). */
@@ -118,6 +157,14 @@ class MicService : Service() {
     }
 
     companion object {
+        private const val TAG = "pcphonic"
+        private const val WATCH_MS = 500L
+
+        /** Whether the service is alive (the screen keeps Stop available meanwhile). */
+        @Volatile
+        var running = false
+            private set
+
         private const val CHANNEL_ID = "connection"
         private const val NOTIFICATION_ID = 1
         private const val ACTION_STOP = "app.pcphonic.STOP"

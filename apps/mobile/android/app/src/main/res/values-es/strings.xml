@@ -4,14 +4,16 @@
     <string name="start">Empezar</string>
     <string name="stop">Parar</string>
     <string name="retry">Intentar otra vez</string>
+    <string name="continue_">Seguir</string>
     <string name="stopped">Listo para empezar</string>
     <string name="searching">Buscando tu ordenador…</string>
     <string name="connected">Conectado al ordenador</string>
-    <string name="failed">Algo ha fallado. Toca Empezar para intentarlo otra vez.</string>
+    <string name="failed">Algo no ha ido bien. Toca Empezar para intentarlo otra vez.</string>
     <string name="mic_reason">Para enviar tu voz al ordenador.</string>
     <string name="mic_denied">Sin permiso del micrófono no podemos enviar tu voz.</string>
     <string name="notif_reason">Para que puedas ver y parar la conexión desde la barra de arriba.</string>
     <string name="local_network_reason">Para encontrar tu ordenador en tu wifi.</string>
+    <string name="local_network_denied">Sin este permiso no podemos encontrar tu ordenador.</string>
     <string name="notif_channel">Conexión con el ordenador</string>
     <string name="notif_title">Enviando tu voz al ordenador</string>
 

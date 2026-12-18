@@ -6,6 +6,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 import uniffi.pcphonic_mobile.EngineConfig
 import uniffi.pcphonic_mobile.EngineException
+import uniffi.pcphonic_mobile.EngineState
 import uniffi.pcphonic_mobile.EngineStats
 import uniffi.pcphonic_mobile.InputPreset
 import uniffi.pcphonic_mobile.start as engineStart
@@ -28,7 +29,7 @@ object Engine {
     private const val FRAME_MS: UByte = 10u
 
     /** What the Kotlin side is doing with the engine, on top of what `stats()` reports. */
-    enum class Phase { Idle, Starting, Running, StartFailed }
+    enum class Phase { Idle, Starting, Running, Failed }
 
     private val worker: ExecutorService =
         Executors.newSingleThreadExecutor { r -> Thread(r, "pcphonic-engine") }
@@ -59,25 +60,38 @@ object Engine {
                 true
             } catch (e: EngineException.AlreadyRunning) {
                 true
-            } catch (e: EngineException) {
-                // Only the error kind: the message could carry system details we do not log.
-                Log.w(TAG, "engine start failed: ${e.javaClass.simpleName}")
+            } catch (t: Throwable) {
+                // Engine errors, or the native library itself failing (e.g. it cannot load). Only the
+                // kind is logged: the message could carry system details we do not log.
+                Log.w(TAG, "engine start failed: ${t.javaClass.simpleName}")
                 false
             }
-            if (requests.get() == request) phase = if (ok) Phase.Running else Phase.StartFailed
+            if (requests.get() == request) phase = if (ok) Phase.Running else Phase.Failed
             onDone(ok)
         }
     }
 
-    /** Stops the engine (harmless when not running) on the background thread, then runs [onDone] there. */
-    fun stop(onDone: () -> Unit = {}) {
+    /**
+     * Stops the engine (harmless when not running) on the background thread, then runs [onDone]
+     * there. [failed]: the engine broke on its own, so the screen keeps showing that.
+     */
+    fun stop(failed: Boolean = false, onDone: () -> Unit = {}) {
         val request = requests.incrementAndGet()
         worker.execute {
-            engineStop()
-            if (requests.get() == request) phase = Phase.Idle
+            try {
+                engineStop()
+            } catch (t: Throwable) {
+                Log.w(TAG, "engine stop failed: ${t.javaClass.simpleName}")
+            }
+            if (requests.get() == request) phase = if (failed) Phase.Failed else Phase.Idle
             onDone()
         }
     }
 
-    fun stats(): EngineStats = engineStats()
+    /** Current state and counters; reports Stopped if the native library is not usable. */
+    fun stats(): EngineStats = try {
+        engineStats()
+    } catch (t: Throwable) {
+        EngineStats(EngineState.STOPPED, 0uL, 0uL, false, 0u, 0uL)
+    }
 }

@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -48,7 +49,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -64,49 +68,59 @@ import uniffi.pcphonic_mobile.EngineState
 import uniffi.pcphonic_mobile.EngineStats
 import uniffi.pcphonic_mobile.InputPreset
 
+
 /**
  * The only screen: one big Start/Stop button and one status line.
  *
- * Permissions are asked only after the user taps Start, one at a time, each right after its
- * one-line reason appears on the status line: microphone (required), notifications (Android 13+,
- * first session only, a "no" does not block) and local network (Android 17+, right before the
- * first search). Nothing is asked when the app opens.
+ * Permissions are asked only after the user taps Start, one at a time, and always in two steps:
+ * first the one-line reason on the status line with a "Continue" button, then (on that tap) the
+ * system dialog. Microphone (required), notifications (Android 13+, first session only, a "no"
+ * does not block) and local network (Android 17+, right before the first search). Nothing is
+ * asked when the app opens.
  *
  * Long press on the status line opens the developer menu (input preset, frame size, counters).
  */
 class MainActivity : ComponentActivity() {
 
     /** A permission sentence shown on the status line instead of the connection state. */
-    private enum class Notice { MicReason, MicDenied, NotifReason, LocalNetworkReason, LocalNetworkDenied }
+    @SuppressLint("InlinedApi") // Constant strings; each is only requested on the Android version that has it.
+    private enum class Notice(val permission: String?) {
+        MicReason(Manifest.permission.RECORD_AUDIO),
+        MicDenied(null),
+
+        NotifReason(Manifest.permission.POST_NOTIFICATIONS),
+
+        LocalNetworkReason(Manifest.permission.ACCESS_LOCAL_NETWORK),
+        LocalNetworkDenied(null),
+    }
 
     private var notice by mutableStateOf<Notice?>(null)
 
     private val prefs by lazy { getSharedPreferences("pcphonic", MODE_PRIVATE) }
 
+    /** When the last system dialog was launched, to tell "no dialog was shown at all". */
+    private var launchedAt = 0L
+
     private val askMic = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) {
-            notice = null
-            continueWithNotifications()
-        } else {
-            notice = Notice.MicDenied
-        }
+        recordResult(Manifest.permission.RECORD_AUDIO, granted)
+        if (granted) continueWithNotifications() else notice = Notice.MicDenied
     }
 
     private val askNotifications =
-        registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                recordResult(Manifest.permission.POST_NOTIFICATIONS, granted)
+            }
             // Either way: without notifications the voice still works, only the top-bar entry is lost.
-            notice = null
             continueWithLocalNetwork()
         }
 
     private val askLocalNetwork =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-            if (granted) {
-                notice = null
-                MicService.start(this)
-            } else {
-                notice = Notice.LocalNetworkDenied
+            if (Build.VERSION.SDK_INT >= ANDROID_17) {
+                recordResult(Manifest.permission.ACCESS_LOCAL_NETWORK, granted)
             }
+            if (granted) startService() else notice = Notice.LocalNetworkDenied
         }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -117,80 +131,107 @@ class MainActivity : ComponentActivity() {
                 Screen(
                     notice = notice,
                     onStart = ::onStartTapped,
+                    onContinue = ::onContinueTapped,
                     onStop = { MicService.stop(this) },
                 )
             }
         }
     }
 
+    /** Start (or "Try again"): walks the permissions; each missing one first shows its reason. */
     private fun onStartTapped() {
         notice = null
         if (isGranted(Manifest.permission.RECORD_AUDIO)) {
             continueWithNotifications()
         } else {
             notice = Notice.MicReason
-            request(Manifest.permission.RECORD_AUDIO, askMic)
         }
     }
 
-    @SuppressLint("InlinedApi") // A constant string; only used on Android 13+.
     private fun continueWithNotifications() {
-        val permission = Manifest.permission.POST_NOTIFICATIONS
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            !isGranted(permission) && !wasAsked(permission)
+            !isGranted(Manifest.permission.POST_NOTIFICATIONS) &&
+            !prefs.getBoolean(NOTIF_ASKED, false)
         ) {
             notice = Notice.NotifReason
-            request(permission, askNotifications)
         } else {
             continueWithLocalNetwork()
         }
     }
 
-    @SuppressLint("InlinedApi") // A constant string; only used on Android 17+.
     private fun continueWithLocalNetwork() {
         // Android 17 (API 37) blocks the local network for apps targeting it until this is granted.
-        val permission = Manifest.permission.ACCESS_LOCAL_NETWORK
-        if (Build.VERSION.SDK_INT >= ANDROID_17 && !isGranted(permission)) {
+        if (Build.VERSION.SDK_INT >= ANDROID_17 && !isGranted(Notice.LocalNetworkReason.permission!!)) {
             notice = Notice.LocalNetworkReason
-            request(permission, askLocalNetwork)
         } else {
-            MicService.start(this)
+            startService()
         }
     }
 
-    /**
-     * Shows the system dialog, or, when the user already said "don't ask again" (the system
-     * would answer "no" without showing anything), opens this app's settings page instead.
-     */
-    private fun request(
-        permission: String,
-        launcher: androidx.activity.result.ActivityResultLauncher<String>,
-    ) {
-        if (wasAsked(permission) && !shouldShowRequestPermissionRationale(permission) &&
-            permission != Manifest.permission.POST_NOTIFICATIONS
-        ) {
-            startActivity(
-                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)),
-            )
+    private fun startService() {
+        notice = null
+        MicService.start(this)
+    }
+
+    /** "Continue" under a reason line: now the system dialog, or this app's settings page. */
+    private fun onContinueTapped() {
+        val current = notice ?: return
+        val permission = current.permission ?: return
+        val launcher = when (current) {
+            Notice.MicReason -> askMic
+            Notice.NotifReason -> askNotifications
+            Notice.LocalNetworkReason -> askLocalNetwork
+            else -> return
+        }
+        if (current == Notice.NotifReason) prefs.edit { putBoolean(NOTIF_ASKED, true) }
+        if (prefs.getBoolean(blockedKey(permission), false)) {
+            // The system would answer "no" without showing anything: send the user where it can be changed.
+            if (current == Notice.NotifReason) {
+                continueWithLocalNetwork()
+            } else {
+                startActivity(
+                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)),
+                )
+            }
             return
         }
-        prefs.edit { putBoolean("asked:$permission", true) }
+        prefs.edit { putBoolean(rationaleKey(permission), shouldShowRequestPermissionRationale(permission)) }
+        launchedAt = SystemClock.elapsedRealtime()
         launcher.launch(permission)
     }
 
-    private fun wasAsked(permission: String) = prefs.getBoolean("asked:$permission", false)
+    /**
+     * Remembers whether the system will no longer show the dialog for [permission]. Decided here,
+     * from the answer: a dismissed dialog (back, tap outside) leaves the rationale flag unchanged,
+     * so it never counts. Blocked means a denial that turned the rationale flag off ("don't ask
+     * again", or the second "no" on Android 11+), or a denial so fast that no dialog was shown.
+     */
+    private fun recordResult(permission: String, granted: Boolean) {
+        val rationaleBefore = prefs.getBoolean(rationaleKey(permission), false)
+        val noDialog = launchedAt != 0L && SystemClock.elapsedRealtime() - launchedAt < NO_DIALOG_MS
+        val blocked = !granted && !shouldShowRequestPermissionRationale(permission) && (rationaleBefore || noDialog)
+        prefs.edit { putBoolean(blockedKey(permission), blocked) }
+    }
 
     private fun isGranted(permission: String) =
         ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
 
     private companion object {
         const val ANDROID_17 = 37
+        const val NOTIF_ASKED = "asked:notifications"
+
+        /** An answer faster than this means the system said "no" without showing a dialog. */
+        const val NO_DIALOG_MS = 250L
+
+        fun blockedKey(permission: String) = "blocked:$permission"
+        fun rationaleKey(permission: String) = "rationale:$permission"
     }
 
-    /** What the screen shows, derived from a notice or the engine. */
+    /** What the screen shows, derived from a notice, the service and the engine. */
     @Composable
-    private fun Screen(notice: Notice?, onStart: () -> Unit, onStop: () -> Unit) {
+    private fun Screen(notice: Notice?, onStart: () -> Unit, onContinue: () -> Unit, onStop: () -> Unit) {
         var phase by remember { mutableStateOf(Engine.phase) }
+        var serviceRunning by remember { mutableStateOf(MicService.running) }
         var stats by remember { mutableStateOf<EngineStats?>(null) }
         var devMenu by remember { mutableStateOf(false) }
 
@@ -200,6 +241,7 @@ class MainActivity : ComponentActivity() {
             lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
                 while (true) {
                     phase = Engine.phase
+                    serviceRunning = MicService.running
                     stats = withContext(Dispatchers.Default) { Engine.stats() }
                     delay(250)
                 }
@@ -207,18 +249,19 @@ class MainActivity : ComponentActivity() {
         }
 
         val state = stats?.state ?: EngineState.STOPPED
-        val active = phase == Engine.Phase.Starting ||
-            (phase == Engine.Phase.Running && (state == EngineState.SEARCHING || state == EngineState.STREAMING))
+        // Stop stays available for as long as the service (and its notification) is alive.
+        val active = serviceRunning || phase == Engine.Phase.Starting
 
         val status = when (notice) {
             Notice.MicReason -> R.string.mic_reason
             Notice.MicDenied -> R.string.mic_denied
             Notice.NotifReason -> R.string.notif_reason
-            Notice.LocalNetworkReason, Notice.LocalNetworkDenied -> R.string.local_network_reason
+            Notice.LocalNetworkReason -> R.string.local_network_reason
+            Notice.LocalNetworkDenied -> R.string.local_network_denied
             null -> when (phase) {
                 Engine.Phase.Idle -> R.string.stopped
                 Engine.Phase.Starting -> R.string.searching
-                Engine.Phase.StartFailed -> R.string.failed
+                Engine.Phase.Failed -> R.string.failed
                 Engine.Phase.Running -> when (state) {
                     EngineState.SEARCHING -> R.string.searching
                     EngineState.STREAMING -> R.string.connected
@@ -227,7 +270,11 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
-        val denied = notice == Notice.MicDenied || notice == Notice.LocalNetworkDenied
+        val (label, onClick) = when (notice) {
+            Notice.MicReason, Notice.NotifReason, Notice.LocalNetworkReason -> R.string.continue_ to onContinue
+            Notice.MicDenied, Notice.LocalNetworkDenied -> R.string.retry to onStart
+            null -> if (active) R.string.stop to onStop else R.string.start to onStart
+        }
 
         Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
             Column(
@@ -236,15 +283,10 @@ class MainActivity : ComponentActivity() {
                 verticalArrangement = Arrangement.Center,
             ) {
                 Button(
-                    onClick = if (active && !denied) onStop else onStart,
+                    onClick = onClick,
                     modifier = Modifier.size(200.dp),
                     shape = CircleShape,
                 ) {
-                    val label = when {
-                        denied -> R.string.retry
-                        active -> R.string.stop
-                        else -> R.string.start
-                    }
                     Text(stringResource(label), fontSize = 26.sp, textAlign = TextAlign.Center)
                 }
                 Spacer(Modifier.height(32.dp))
@@ -254,6 +296,8 @@ class MainActivity : ComponentActivity() {
                     textAlign = TextAlign.Center,
                     modifier = Modifier
                         .fillMaxWidth()
+                        // Announced by screen readers as soon as it changes (e.g. a permission reason).
+                        .semantics { liveRegion = LiveRegionMode.Polite }
                         .pointerInput(Unit) { detectTapGestures(onLongPress = { devMenu = true }) },
                 )
             }
@@ -261,6 +305,7 @@ class MainActivity : ComponentActivity() {
 
         if (devMenu) DeveloperMenu(stats, onClose = { devMenu = false })
     }
+
 
     /** The "Advanced" view: technical text and numbers are allowed only here. */
     @Composable
