@@ -59,6 +59,14 @@ Planned (see `docs/DESIGN.md` §9): `crates/transport`, `apps/desktop`, `apps/mo
 General methodology (plans, TDD, systematic debugging, verifying before calling something done):
 the **Superpowers** plugin, if installed.
 
+## MCP servers (`.mcp.json`)
+
+- **context7**: look up current documentation for Tauri 2, quinn, cpal, oboe, etc. before using their API; they change often.
+- **mobile-mcp**: screenshots and taps on the phone or emulator to test the Android app. Requires USB debugging on the
+  development phone (never on a user's phone). Don't use it for anything outside the PCphonic app.
+
+Versions are pinned: when updating them, review the package changelog.
+
 ## Conventions
 
 - Stable Rust, edition 2024. `clippy -D warnings` in CI. No `unwrap()` outside tests (workspace lint).
