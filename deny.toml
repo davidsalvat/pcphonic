@@ -10,3 +10,7 @@ yanked = "deny"
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
+
+[licenses.private]
+# Our crates are not published on crates.io: do not require a license for them.
+ignore = true

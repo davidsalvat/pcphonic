@@ -4,6 +4,7 @@ description = "Shared state: hybrid logical clock and clock synchronization"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+publish = false
 
 [dependencies]
 
