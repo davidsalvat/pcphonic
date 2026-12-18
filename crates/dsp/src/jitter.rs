@@ -235,11 +235,18 @@ impl JitterBuffer {
 
     /// The next frame to play, if it is already stored (and playback has started).
     pub fn peek_next(&self) -> Option<&[i16]> {
-        if !self.playing {
+        self.peek(0)
+    }
+
+    /// The stored frame `ahead` frames after the next one to play, if it is stored (and
+    /// playback has started).
+    pub fn peek(&self, ahead: u32) -> Option<&[i16]> {
+        if !self.playing || ahead >= self.capacity {
             return None;
         }
-        let slot = self.slot_of(self.next_seq);
-        (self.tags[slot] == Some(self.next_seq))
+        let seq = self.next_seq.wrapping_add(ahead);
+        let slot = self.slot_of(seq);
+        (self.tags[slot] == Some(seq))
             .then(|| &self.slots[slot * self.frame_len..(slot + 1) * self.frame_len])
     }
 
@@ -574,6 +581,9 @@ mod tests {
         assert_eq!(jb.peek_next(), None, "seq 1 is missing");
         assert_eq!(pop(&mut jb).0, Pop::Missing);
         assert_eq!(jb.peek_next(), Some(&frame(3)[..]));
+        jb.push(4, &frame(5));
+        assert_eq!(jb.peek(1), None, "seq 3 not stored");
+        assert_eq!(jb.peek(2), Some(&frame(5)[..]));
     }
     #[test]
     fn reset_returns_to_buffering() {

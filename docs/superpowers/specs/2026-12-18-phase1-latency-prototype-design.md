@@ -177,6 +177,9 @@ Unknown kinds and versions are ignored (counted, not fatal).
 > and the peak above target + 1. The target remains the start depth and shedding limit. The drain is now 2 % (one
 > sample per 50, 20 ms/s), and frames quieter than −40 dBFS are skipped whole while the excess exceeds 2 frames.
 > Simulated device-like clumps (11 frames every 100–110 ms, 300 s): no silence, trough ≤ 1 frame, flat mean depth.
+> Quiet-frame skipping was then made speaker-relative: a frame is skipped only inside a pause (the frame just
+> played, it and the next are all quiet), where quiet means ≥ 25 dB under a 5 s peak-hold of the speech level or
+> under −55 dBFS, so a weak microphone's voice (e.g. peaks at −45 dBFS) is never cut.
 
 ### 5.5 Logs and privacy
 

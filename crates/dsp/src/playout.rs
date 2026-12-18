@@ -21,9 +21,9 @@
 //! clump, and drains while more than a frame above that and the peak exceeds the target.
 //! Steering the mean to a peak-sized target would keep half a clump of needless delay.
 //! When the spread leaves the window the target falls back and the excess is drained at
-//! 2 % (one sample per `correction_interval / FAST_DRAIN_DIV`), and pauses are skipped whole
-//! (see `QUIET_PEAK`), never silenced. A steady regular stream never leaves the base
-//! target, so it behaves exactly as without adaptation.
+//! 2 % (one sample per `correction_interval / FAST_DRAIN_DIV`), and frames inside a pause
+//! are skipped whole (see `QUIET_BELOW_LEVEL`), never silenced. A steady regular stream
+//! never leaves the base target, so it behaves exactly as without adaptation.
 //!
 //! Real-time contract: `push` and `fill` allocate nothing, take no locks, log nothing and do
 //! no I/O. `fill`'s work is bounded by `out.len()` plus at most `capacity` skipped frames;
@@ -71,7 +71,7 @@ const SPREAD_HEADROOM_FRAMES: usize = 1;
 /// removing 20 ms of delay per second without silence. Dropping single samples is a crude
 /// resampling: 2 % raises the pitch by about a third of a semitone for the few seconds a
 /// drain lasts, below what listeners notice on speech without a reference, and it never
-/// cuts. Pauses go much faster (see [`QUIET_PEAK`]).
+/// cuts. Pauses go much faster (see [`QUIET_BELOW_LEVEL`]).
 const FAST_DRAIN_DIV: u32 = 20;
 
 /// While adapting, corrections steer the buffer's trough (the lowest depth over the last
@@ -84,10 +84,22 @@ const LOW_WATER_FRAMES: f32 = 1.0;
 const WATER_BLOCK_FRAMES: usize = 10;
 const WATER_BLOCKS: usize = 5;
 
-/// A frame whose peak stays below this (-40 dBFS) is a pause: while the excess delay is
-/// more than two frames, such frames are skipped whole. Joining two near-silent frames is
-/// inaudible and removes 10 ms at once.
-const QUIET_PEAK: i16 = 328;
+/// While the excess delay is more than two frames, a frame inside a pause is skipped whole:
+/// joining two near-silent frames is inaudible and removes 10 ms at once. A frame is quiet
+/// when its peak is at least 25 dB under the recent speech level (a peak-hold of played
+/// frames decaying with a 5 s time constant), or under the -55 dBFS floor. Relative, so a
+/// weak microphone's voice is never taken for a pause; 25 dB keeps soft consonants.
+const QUIET_BELOW_LEVEL: f32 = 0.056; // -25 dB
+/// Peaks at or under this (-55 dBFS) are always quiet; nothing louder is quiet while the
+/// speech level is unknown or very low.
+const QUIET_FLOOR: f32 = 58.0;
+/// Per-frame decay of the speech level: exp(-1 / 500), a 5 s time constant at 10 ms frames.
+const SPEECH_LEVEL_DECAY: f32 = 0.998;
+
+/// Largest absolute sample of a frame.
+fn frame_peak(frame: &[i16]) -> f32 {
+    f32::from(frame.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0))
+}
 
 /// Lowest and highest depth (samples) over the last [`WATER_BLOCKS`] blocks of output.
 /// Fixed array: no allocation; O([`WATER_BLOCKS`]) per query or shift, O(1) per sample.
@@ -171,6 +183,9 @@ pub struct FillReport {
     pub frames_underrun: u32,
     /// Output samples that were silence because the buffer was still filling (not drift or loss).
     pub samples_silent: u32,
+    /// Whole frames skipped inside a pause while draining excess delay (not silence: the
+    /// pause just gets 10 ms shorter). Their samples are also in `samples_dropped`.
+    pub frames_skipped_quiet: u32,
 }
 
 #[derive(Debug)]
@@ -199,6 +214,10 @@ pub struct Playout {
     last_resyncs: u32,
     /// Trough and peak of the depth, steered while adapting.
     water: DepthRange,
+    /// Peak-hold of played frame peaks (decaying), the reference for what counts as quiet.
+    speech_level: f32,
+    /// The frame just played was quiet (a pause may be under way).
+    last_quiet: bool,
     /// Set by `fill`: the target is raised or the excess is still draining.
     adapting: bool,
 }
@@ -225,6 +244,8 @@ impl Playout {
             last_resyncs,
             water: DepthRange::new(frame_len),
             adapting: false,
+            speech_level: 0.0,
+            last_quiet: false,
             jitter,
         }
     }
@@ -260,6 +281,8 @@ impl Playout {
 
     /// Back to the initial state for a new session: empty buffer, base target, no history.
     pub fn reset(&mut self) {
+        self.speech_level = 0.0;
+        self.last_quiet = false;
         self.jitter.reset();
         self.spread.reset();
         self.jitter.set_target(self.base);
@@ -359,9 +382,10 @@ impl Playout {
     }
 
     /// While draining a clear excess (trough and peak both two frames above where they
-    /// settle), skips the next stored frame whole if it is a pause. Returns `true` if it did.
+    /// settle), skips the next stored frame whole if it lies inside a pause: the frame just
+    /// played, it and the one after it are all quiet. Returns `true` if it did.
     fn skip_quiet_frame(&mut self) -> bool {
-        if !self.adapting {
+        if !self.adapting || !self.last_quiet {
             return false;
         }
         let fl = self.current.len() as f32;
@@ -372,16 +396,26 @@ impl Playout {
         if (low as f32) <= LOW_WATER_FRAMES * fl + 2.0 * fl || (high as f32) <= target + 2.0 * fl {
             return false;
         }
-        let quiet = self.jitter.peek_next().is_some_and(|f| {
-            f.iter()
-                .all(|s| s.unsigned_abs() <= QUIET_PEAK.unsigned_abs())
-        });
-        if quiet && self.jitter.skip_one() {
+        let threshold = (self.speech_level * QUIET_BELOW_LEVEL).max(QUIET_FLOOR);
+        let quiet = |f: Option<&[i16]>| f.is_some_and(|f| frame_peak(f) <= threshold);
+        if quiet(self.jitter.peek(0)) && quiet(self.jitter.peek(1)) && self.jitter.skip_one() {
             self.water.shift(-(self.current.len() as i64));
-            self.smoothed -= fl;
+            self.smoothed = (self.smoothed - fl).max(0.0);
             return true;
         }
         false
+    }
+
+    /// Follows the speech level and whether the frame just popped was quiet.
+    fn note_played(&mut self, pop: Pop) {
+        if pop != Pop::Frame {
+            // Concealment silence says nothing about the speaker.
+            self.last_quiet = false;
+            return;
+        }
+        let peak = frame_peak(&self.current);
+        self.speech_level = (self.speech_level * SPEECH_LEVEL_DECAY).max(peak);
+        self.last_quiet = peak <= (self.speech_level * QUIET_BELOW_LEVEL).max(QUIET_FLOOR);
     }
 
     /// Target from the arrival spread: base plus the spread the base does not absorb.
@@ -431,17 +465,21 @@ impl Playout {
         self.shed_excess(report);
         if self.skip_quiet_frame() {
             report.samples_dropped += self.current.len() as u32;
+            report.frames_skipped_quiet += 1;
         }
-        match self.jitter.pop_into(&mut self.current) {
+        let pop = self.jitter.pop_into(&mut self.current);
+        match pop {
             Pop::Frame => report.frames_played += 1,
             Pop::Missing => report.frames_missing += 1,
             Pop::Underrun => report.frames_underrun += 1,
             Pop::Buffering => {
                 self.smoothed_ready = false;
                 self.water.clear();
+                self.last_quiet = false;
                 return false;
             }
         }
+        self.note_played(pop);
         self.pos = 0;
         if !self.smoothed_ready {
             // Start from the sawtooth mean of the depth just observed.
@@ -485,9 +523,10 @@ mod tests {
     const FL: usize = 480;
 
     /// Frame whose samples are a ramp starting at `seq * FL`, so playback order is checkable.
+    /// Lifted by 2 000 so no frame looks like a pause (a ramp is not speech).
     fn ramp(seq: u32) -> Vec<i16> {
         (0..FL)
-            .map(|i| ((seq as usize * FL + i) % 30000) as i16)
+            .map(|i| (2_000 + (seq as usize * FL + i) % 30_000) as i16)
             .collect()
     }
 
@@ -815,6 +854,7 @@ mod tests {
         silence: u32,
         shed: u32,
         repeated: u32,
+        skipped: u32,
         target: usize,
         depth: usize,
     }
@@ -867,6 +907,7 @@ mod tests {
                 silence: r.frames_missing + r.frames_underrun + r.frames_shed + silent_after_start,
                 shed: r.frames_shed,
                 repeated: r.samples_duplicated,
+                skipped: r.frames_skipped_quiet,
                 target: p.target_frames(),
                 depth: p.jitter_mut().depth(),
             });
@@ -1096,6 +1137,62 @@ mod tests {
             "depth {:?}",
             calm_trace[450..].iter().map(|t| t.depth).max()
         );
+    }
+
+    /// Voice from a weak microphone: peaks at -45 dBFS (184), with the sequence number in
+    /// the samples so every frame differs.
+    fn weak_voice(seq: u32) -> Vec<i16> {
+        (0..FL)
+            .map(|i| {
+                if i % 2 == 0 {
+                    184
+                } else {
+                    -((seq % 150) as i16)
+                }
+            })
+            .collect()
+    }
+
+    /// The same weak voice with 200 ms pauses at the noise floor (-76 dBFS).
+    fn weak_speech(seq: u32) -> Vec<i16> {
+        if (seq / 20) % 2 == 0 {
+            weak_voice(seq)
+        } else {
+            vec![5; FL]
+        }
+    }
+
+    fn skipped(trace: &[Period]) -> u32 {
+        trace.iter().map(|t| t.skipped).sum()
+    }
+
+    #[test]
+    fn weak_voice_is_never_skipped_while_draining() {
+        let mut p = desktop();
+        simulate_content(&mut p, 0..2_000, clumped, weak_voice);
+        let calm_trace = simulate_content(&mut p, 2_000..3_000, calm, weak_voice);
+        assert_eq!(skipped(&calm_trace), 0, "a quiet voice is still voice");
+        assert_eq!(silence(&calm_trace), 0);
+    }
+
+    #[test]
+    fn pauses_of_weak_speech_are_still_skipped() {
+        let mut p = desktop();
+        simulate_content(&mut p, 0..2_000, clumped, weak_speech);
+        let calm_trace = simulate_content(&mut p, 2_000..3_000, calm, weak_speech);
+        assert!(skipped(&calm_trace) > 0, "pauses drain the excess");
+        assert_eq!(silence(&calm_trace), 0);
+        assert!(calm_trace[450..].iter().all(|t| t.depth <= 3));
+    }
+
+    #[test]
+    fn a_single_quiet_frame_inside_speech_is_not_skipped() {
+        // Loud voice with one near-silent frame every 7 (a stop consonant): never a pause.
+        let content = |seq: u32| if seq % 7 == 3 { vec![5; FL] } else { ramp(seq) };
+        let mut p = desktop();
+        simulate_content(&mut p, 0..2_000, clumped, content);
+        let calm_trace = simulate_content(&mut p, 2_000..3_000, calm, content);
+        assert_eq!(skipped(&calm_trace), 0);
     }
     #[test]
     fn reset_returns_to_the_base_target() {
