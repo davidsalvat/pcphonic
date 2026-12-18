@@ -546,6 +546,8 @@ struct Estimators {
     base: Counters,
     audio_drift: Drift,
     buffer_drift: Drift,
+    /// `Stats::stream_frames` at the last audio-drift point, to see the stream restart.
+    last_stream_frames: u64,
 }
 
 impl Estimators {
@@ -555,7 +557,24 @@ impl Estimators {
             base: now,
             audio_drift: Drift::new(),
             buffer_drift: Drift::new(),
+            last_stream_frames: 0,
         }
+    }
+
+    /// Adds a point of the phone's audio clock against the PC: the audio the phone produced
+    /// (its sequence numbers, `stream_frames`) minus PC time. Loss, late frames and underruns
+    /// do not distort it. A stream that restarts (count falls back) starts the estimate over.
+    fn push_audio(&mut self, now_us: u64, stream_frames: u64) {
+        if stream_frames < self.last_stream_frames {
+            self.audio_drift = Drift::new();
+        }
+        self.last_stream_frames = stream_frames;
+        if stream_frames == 0 {
+            return;
+        }
+        let produced_us = clock::frames_us(stream_frames * FRAME_LEN as u64, SAMPLE_RATE);
+        self.audio_drift
+            .push(now_us, produced_us as i64 - now_us as i64);
     }
 
     /// Starts over if the session changed; returns whether it did.
@@ -569,6 +588,7 @@ impl Estimators {
             base: now,
             audio_drift: Drift::new(),
             buffer_drift: Drift::new(),
+            last_stream_frames: 0,
         };
         true
     }
@@ -609,11 +629,7 @@ fn stats_loop(
             && now_us.saturating_sub(last_audio) < SILENT_PHONE_US;
         let depth = stats.depth_frames.load(Ordering::Relaxed);
         if connected && now.received > est.base.received {
-            // Phone audio clock vs PC: samples produced (received + lost) minus PC time.
-            let produced = (now.received + now.lost) - (est.base.received + est.base.lost);
-            let produced_us = clock::frames_us(produced * FRAME_LEN as u64, SAMPLE_RATE);
-            est.audio_drift
-                .push(now_us, produced_us as i64 - now_us as i64);
+            est.push_audio(now_us, stats.stream_frames.load(Ordering::Relaxed));
             // Phone audio clock vs VB-CABLE: buffer growth plus samples dropped minus repeated.
             let surplus = (depth * FRAME_LEN as u64
                 + (now.samples_dropped - est.base.samples_dropped))
@@ -775,6 +791,37 @@ mod tests {
         assert_eq!(est.audio_drift.ppm(), None, "drift does not span the gap");
         assert_eq!(est.buffer_drift.ppm(), None);
         assert_eq!(est.base.received, 500, "base moves to now");
+    }
+
+    #[test]
+    fn audio_drift_comes_from_frames_produced_not_received_or_lost() {
+        let (_net, _audio, stats) = receiver(ReceiverConfig {
+            frame_len: FRAME_LEN,
+            target_frames: 1,
+            capacity_frames: 16,
+            correction_interval: CORRECTION_INTERVAL,
+        });
+        let shared = NetShared::new();
+        let mut est = Estimators::new(&shared, Counters::read(&stats));
+        // The phone runs 300 ppm fast: 100.03 frames per PC second. Every other second a
+        // wifi stall makes the PC count losses, late frames and underruns, none of which
+        // changes how much audio the phone produced.
+        let t0 = 5_000_000u64;
+        for s in 0..120u64 {
+            let now_us = t0 + s * 1_000_000;
+            let produced = (s as f64 * 100.0 * (1.0 + 300e-6)) as u64 + 1;
+            if s % 2 == 1 {
+                stats.lost.fetch_add(45, Ordering::Relaxed);
+                stats.late.fetch_add(65, Ordering::Relaxed);
+            }
+            est.push_audio(now_us, produced);
+        }
+        let ppm = est.audio_drift.ppm().unwrap();
+        assert!((ppm - 300.0).abs() < 10.0, "{ppm}");
+
+        // The stream restarts (its frame count falls back): the estimate starts over.
+        est.push_audio(t0 + 200_000_000, 1);
+        assert_eq!(est.audio_drift.ppm(), None);
     }
 
     #[test]

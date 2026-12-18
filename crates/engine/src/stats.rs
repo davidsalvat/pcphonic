@@ -173,6 +173,10 @@ pub struct Stats {
     pub offset: SharedOffset,
     /// Times a playing stream jumped and the jitter buffer had to re-anchor.
     pub resyncs: AtomicU64,
+    /// Frames the phone has produced in the current stream, from its sequence numbers (highest
+    /// seen minus first, plus one), so loss, lateness and underruns do not change it. 0 before
+    /// the first frame; it falls back when the stream restarts (new session or counter jump).
+    pub stream_frames: AtomicU64,
 }
 
 impl Stats {

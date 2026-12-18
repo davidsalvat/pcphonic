@@ -16,6 +16,12 @@ use crate::stats::Stats;
 
 const CLOCK_WINDOW: usize = 64;
 const DRIFT_WINDOW: usize = 256;
+/// A sequence number this many frames (1 s) behind the highest one means the phone restarted
+/// its counter.
+const RESTART_BEHIND_FRAMES: u32 = 100;
+/// A forward jump longer than this (3 s, when a silent phone already ends the session) is a
+/// restart too, not frames lost in transit.
+const RESTART_AHEAD_FRAMES: u32 = 300;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReceiverConfig {
@@ -60,6 +66,7 @@ pub fn receiver(cfg: ReceiverConfig) -> (NetSide, AudioSide, Arc<Stats>) {
         next_ping_id: 0,
         generation: 0,
         marker_pending: false,
+        span: None,
     };
     let audio = AudioSide {
         consumer,
@@ -85,6 +92,8 @@ pub struct NetSide {
     generation: u32,
     /// A session marker could not be queued yet (ring full); audio is held back until it is.
     marker_pending: bool,
+    /// `(first, highest)` sequence numbers of the current stream, for `Stats::stream_frames`.
+    span: Option<(u32, u32)>,
 }
 
 impl NetSide {
@@ -103,6 +112,7 @@ impl NetSide {
                     return NetEvent::Ignored;
                 }
                 self.stats.received.fetch_add(1, Ordering::Relaxed);
+                self.track_span(header.seq);
                 if self.marker_pending {
                     self.flush_marker();
                 }
@@ -182,12 +192,36 @@ impl NetSide {
     }
 
     fn reset(&mut self) {
+        self.span = None;
+        self.stats.stream_frames.store(0, Ordering::Relaxed);
         self.generation = self.generation.wrapping_add(1);
         self.marker_pending = true;
         self.flush_marker();
         self.clock = ClockSync::new(CLOCK_WINDOW);
         self.drift = DriftEstimator::new(DRIFT_WINDOW);
         self.stats.offset.clear();
+    }
+
+    /// Follows the highest sequence number of the stream so the phone's audio clock can be
+    /// measured from what it produced, whatever was lost or late on the way.
+    fn track_span(&mut self, seq: u32) {
+        let (first, highest) = match self.span {
+            None => (seq, seq),
+            Some((first, highest)) => {
+                let ahead = seq.wrapping_sub(highest);
+                if (1..=RESTART_AHEAD_FRAMES).contains(&ahead) {
+                    (first, seq)
+                } else if highest.wrapping_sub(seq) < RESTART_BEHIND_FRAMES {
+                    // A duplicate, or a reordered or late frame: nothing new was produced.
+                    return;
+                } else {
+                    (seq, seq)
+                }
+            }
+        };
+        self.span = Some((first, highest));
+        let frames = u64::from(highest.wrapping_sub(first)) + 1;
+        self.stats.stream_frames.store(frames, Ordering::Relaxed);
     }
 
     fn flush_marker(&mut self) {
@@ -401,6 +435,40 @@ mod tests {
             lost_before,
             "jump is not a loss"
         );
+    }
+
+    #[test]
+    fn stream_frames_follow_the_highest_sequence_number() {
+        let (mut net, _audio, stats) = receiver(cfg());
+        let frames = || stats.stream_frames.load(Ordering::Relaxed);
+        assert_eq!(frames(), 0);
+        // Wraps around u32; a loss (gap), reordering and a late duplicate do not change it.
+        let base = u32::MAX - 2;
+        for k in [0u32, 1, 3, 2, 2, 5, 4] {
+            net.on_datagram(&audio(base.wrapping_add(k), 1), 0);
+        }
+        assert_eq!(frames(), 6);
+        // Up to 3 s of frames lost in transit still count as produced.
+        net.on_datagram(&audio(base.wrapping_add(305), 1), 0);
+        assert_eq!(frames(), 306);
+        // The counter jumps back (the phone app restarted): a new stream.
+        net.on_datagram(&audio(base.wrapping_sub(1_000), 1), 0);
+        assert_eq!(frames(), 1);
+        net.on_datagram(&audio(10, 1), 0);
+        assert_eq!(frames(), 1, "far ahead of the new stream: restart again");
+        assert_eq!(frames(), 1);
+        net.on_datagram(&audio(11, 1), 0);
+        assert_eq!(frames(), 2);
+        // A forward jump longer than a phone can be silent without ending the session too.
+        net.on_datagram(&audio(1_000_000, 1), 0);
+        assert_eq!(frames(), 1);
+        // A session change starts over.
+        net.new_session(3);
+        assert_eq!(frames(), 0);
+        net.on_datagram(&audio(500, 1), 0);
+        assert_eq!(frames(), 1);
+        net.end_session();
+        assert_eq!(frames(), 0);
     }
 
     #[test]
