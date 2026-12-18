@@ -26,6 +26,14 @@ getrandom = "0.4"
 zeroize = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# Phase-2 QUIC transport (crates/transport): rustls with ring and the tokio runtime only. Not the
+# default features: `platform-verifier` would pull the OS/webpki CA stores, which pinned
+# certificates never use (and whose CA bundle licence is not on our allow list).
+quinn = { version = "0.11.12", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
+# Only for `RttEstimator`, which quinn does not re-export but `congestion::Controller` names.
+quinn-proto = { version = "0.11.18", default-features = false }
+tokio = { version = "1", default-features = false }
+bytes = "1"
 uniffi = "0.33"
 # Phone only (android target): AAudio bindings, logcat output and the monotonic clock.
 ndk = { version = "0.9", features = ["audio", "api-level-28"] }

@@ -1,6 +1,6 @@
 [package]
 name = "pcphonic-transport"
-description = "Identities, pinned TLS verifiers, pairing window, trust list and the phase-1 UDP link"
+description = "Identities, pinned TLS, QUIC endpoints, pairing window, trust list and the phase-1 UDP link"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,7 +9,7 @@ publish = false
 
 [dependencies]
 pcphonic-proto = { path = "../proto" }
-socket2.workspace = true
+socket2 = { workspace = true, features = ["all"] }
 thiserror.workspace = true
 rustls.workspace = true
 rcgen.workspace = true
@@ -19,6 +19,13 @@ getrandom.workspace = true
 zeroize.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+quinn.workspace = true
+quinn-proto.workspace = true
+tokio = { workspace = true, features = ["rt", "net", "time", "macros", "sync"] }
+bytes.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }
 
 [lints]
 workspace = true

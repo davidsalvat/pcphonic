@@ -1,9 +1,14 @@
-//! Transport: the phase-2 security primitives and the phase-1 UDP link.
+//! Transport: the phase-2 QUIC connection, its security primitives and the phase-1 UDP link.
 //!
 //! - [`identity`]: a device's self-signed certificate and key, and certificate fingerprints.
 //! - [`verify`]: rustls verifiers that pin certificates by fingerprint (no CA, no names, no dates).
 //! - [`window`]: the pairing window and its single-use, rotating token.
 //! - [`trust`]: the PC's list of trusted phones and the shared state the verifier reads.
+//! - [`config`]: QUIC/TLS settings for both roles (TLS 1.3 only, no 0-RTT, no resumption).
+//! - [`congestion`]: Cubic with a 64 KiB window floor, so voice is never throttled.
+//! - [`socket`]: the dual-stack UDP socket and the quinn endpoint on it.
+//! - [`addr`]: which source addresses may connect (private, link-local, loopback).
+//! - [`framing`]: the control stream's length-prefixed frames.
 //! - [`legacy`]: the phase-1 plain UDP link and discovery (unencrypted; removed after phase 2).
 //!
 //! # Security
@@ -12,13 +17,26 @@
 //! in constant time. Keys and tokens are zeroized on drop and never appear in `Debug` output.
 //! Nothing in this crate logs tokens, keys, fingerprints, addresses or names.
 
+pub mod addr;
+pub mod config;
+pub mod congestion;
+pub mod framing;
 pub mod identity;
 pub mod legacy;
+pub mod socket;
 pub mod trust;
 pub mod verify;
 pub mod window;
 
+pub use addr::is_private_source;
+pub use config::{
+    Congestion, SERVER_NAME, client_config, client_config_for, server_config, server_config_for,
+    transport_config,
+};
+pub use congestion::{FLOOR_WINDOW, FloorFactory};
+pub use framing::ControlStream;
 pub use identity::{Identity, fingerprint};
+pub use socket::{bind_udp, make_endpoint};
 pub use trust::{MAX_PHONES, TrustError, TrustList, TrustState, TrustedPhone};
 pub use verify::{PinnedClients, PinnedServer};
 pub use window::{MAX_FAILURES, PairingWindow, TokenCheck, WindowClosed, WindowTiming};
@@ -40,6 +58,22 @@ pub enum TransportError {
     /// `source`): `serde_json` messages can quote the offending value, e.g. a device name.
     #[error("malformed JSON (line {}, column {})", .0.line(), .0.column())]
     Json(serde_json::Error),
+    /// The TLS configuration cannot carry QUIC (no TLS 1.3 initial cipher suite).
+    #[error("the secure connection settings are unusable")]
+    QuicConfig,
+    /// A malformed control frame: the session should close with a protocol error.
+    #[error("control message error: {0}")]
+    Control(#[from] pcphonic_proto::ControlError),
+    /// The peer finished the control stream in the middle of a frame.
+    #[error("the control stream ended mid-message")]
+    ControlTruncated,
+    /// Our sending half of the control stream is already finished or reset.
+    #[error("the control stream is closed")]
+    ControlClosed,
+    #[error("control stream write failed: {0}")]
+    StreamWrite(#[from] quinn::WriteError),
+    #[error("control stream read failed: {0}")]
+    StreamRead(#[from] quinn::ReadError),
 }
 
 impl From<serde_json::Error> for TransportError {
