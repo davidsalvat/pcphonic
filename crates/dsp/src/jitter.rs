@@ -31,9 +31,15 @@ pub enum Push {
 pub enum Pop {
     /// The next frame was copied into the output.
     Frame,
-    /// The expected frame did not arrive in time. The output is silence, and the sequence
-    /// number is skipped so the gap is reported exactly once.
+    /// The expected frame is lost: a newer frame is already held (a gap), or the stream has
+    /// been in underrun longer than the window allows. The output is silence, and the
+    /// sequence number is skipped so the gap is reported exactly once.
     Missing,
+    /// Nothing is held at all: the stream is merely late (a wifi stall). The output is
+    /// silence and the sequence number is NOT skipped, so the late frame still plays when it
+    /// arrives; the delay grows by one frame, which drift correction or shedding removes.
+    /// Skipping here would put the playhead ahead of every arriving frame (a `Late` storm).
+    Underrun,
     /// Still filling up to the target depth. The output is silence.
     Buffering,
 }
@@ -61,6 +67,11 @@ pub struct JitterBuffer {
     rejected: u32,
     /// Times a playing stream was re-anchored because it jumped (restart, long stall).
     resyncs: u32,
+    /// Consecutive [`Pop::Underrun`]s since a frame last played.
+    waited: u32,
+    /// Most consecutive underruns before the playhead gives up and skips: the stall's frames
+    /// plus the target depth must still fit in the window when they finally arrive.
+    max_wait: u32,
 }
 
 impl JitterBuffer {
@@ -68,12 +79,15 @@ impl JitterBuffer {
     pub fn new(capacity_frames: usize, frame_len: usize, target_frames: usize) -> Self {
         let capacity_frames = capacity_frames.max(1);
         let frame_len = frame_len.max(1);
+        let target = target_frames.clamp(1, capacity_frames);
+        // Two frames of slack for jitter on top of the target.
+        let max_wait = capacity_frames.saturating_sub(target + 2);
         Self {
             slots: vec![0; capacity_frames * frame_len],
             tags: vec![None; capacity_frames],
             capacity: u32::try_from(capacity_frames).unwrap_or(u32::MAX),
             frame_len,
-            target: target_frames.clamp(1, capacity_frames),
+            target,
             next_seq: 0,
             highest: 0,
             held: 0,
@@ -82,6 +96,8 @@ impl JitterBuffer {
             stray: None,
             rejected: 0,
             resyncs: 0,
+            waited: 0,
+            max_wait: u32::try_from(max_wait).unwrap_or(u32::MAX),
         }
     }
 
@@ -116,6 +132,7 @@ impl JitterBuffer {
         self.playing = false;
         self.stray = None;
         self.rejected = 0;
+        self.waited = 0;
     }
 
     /// Stores a frame. `samples.len()` must equal `frame_len`; a mismatch trips a
@@ -184,16 +201,22 @@ impl JitterBuffer {
         }
         let seq = self.next_seq;
         let slot = self.slot_of(seq);
-        self.next_seq = seq.wrapping_add(1);
         if self.tags[slot] == Some(seq) {
+            self.next_seq = seq.wrapping_add(1);
             let src = &self.slots[slot * self.frame_len..(slot + 1) * self.frame_len];
             let n = src.len().min(out.len());
             out[..n].copy_from_slice(&src[..n]);
             out[n..].fill(0);
             self.tags[slot] = None;
             self.held -= 1;
+            self.waited = 0;
             Pop::Frame
+        } else if self.held == 0 && self.waited < self.max_wait {
+            out.fill(0);
+            self.waited += 1;
+            Pop::Underrun
         } else {
+            self.next_seq = seq.wrapping_add(1);
             out.fill(0);
             Pop::Missing
         }
@@ -252,6 +275,7 @@ impl JitterBuffer {
         self.playing = false;
         self.stray = None;
         self.rejected = 0;
+        self.waited = 0;
         self.anchored = true;
         self.next_seq = seq;
         self.highest = seq;
@@ -313,6 +337,52 @@ mod tests {
         assert_eq!(pop(&mut jb), (Pop::Frame, frame(1)));
         assert_eq!(pop(&mut jb), (Pop::Missing, [0; FL]));
         assert_eq!(pop(&mut jb), (Pop::Frame, frame(3)));
+    }
+
+    #[test]
+    fn underrun_waits_instead_of_skipping() {
+        let mut jb = JitterBuffer::new(8, FL, 1);
+        jb.push(0, &frame(1));
+        assert_eq!(pop(&mut jb), (Pop::Frame, frame(1)));
+        // Nothing newer is held: the stream is late, not lost. Silence, and seq 1 stays next.
+        assert_eq!(pop(&mut jb), (Pop::Underrun, [0; FL]));
+        assert_eq!(pop(&mut jb), (Pop::Underrun, [0; FL]));
+        assert_eq!(jb.push(1, &frame(2)), Push::Stored);
+        assert_eq!(jb.push(2, &frame(3)), Push::Stored);
+        assert_eq!(pop(&mut jb), (Pop::Frame, frame(2)));
+        assert_eq!(pop(&mut jb), (Pop::Frame, frame(3)));
+    }
+
+    #[test]
+    fn gap_after_underrun_is_missing_once() {
+        let mut jb = JitterBuffer::new(8, FL, 1);
+        jb.push(0, &frame(1));
+        assert_eq!(pop(&mut jb).0, Pop::Frame);
+        assert_eq!(pop(&mut jb).0, Pop::Underrun);
+        // Seq 1 never comes but seq 2 does: a real loss, skipped once.
+        assert_eq!(jb.push(2, &frame(3)), Push::Stored);
+        assert_eq!(pop(&mut jb), (Pop::Missing, [0; FL]));
+        assert_eq!(pop(&mut jb), (Pop::Frame, frame(3)));
+        assert_eq!(jb.push(1, &frame(2)), Push::Late);
+    }
+
+    #[test]
+    fn long_underrun_gives_up_waiting() {
+        // Capacity 8, target 1: waits at most 8 - 1 - 2 = 5 periods, then advances.
+        let mut jb = JitterBuffer::new(8, FL, 1);
+        jb.push(0, &frame(1));
+        assert_eq!(pop(&mut jb).0, Pop::Frame);
+        for _ in 0..5 {
+            assert_eq!(pop(&mut jb).0, Pop::Underrun);
+        }
+        assert_eq!(pop(&mut jb).0, Pop::Missing); // seq 1 given up
+        assert_eq!(pop(&mut jb).0, Pop::Missing); // seq 2 given up
+        assert_eq!(jb.push(2, &frame(3)), Push::Late);
+        // The stream comes back: everything after the playhead fits in the window again.
+        assert_eq!(jb.push(3, &frame(4)), Push::Stored);
+        assert_eq!(pop(&mut jb), (Pop::Frame, frame(4)));
+        // A frame played: the next underrun waits again.
+        assert_eq!(pop(&mut jb).0, Pop::Underrun);
     }
 
     #[test]
@@ -416,7 +486,7 @@ mod tests {
                 jb.push(seq, &frame(1));
             }
             // The sender restarts its counter by `jump`; one frame per period from there,
-            // and the playhead keeps advancing at stream rate (Missing every period).
+            // and the playhead waits a few periods (underrun), then advances at stream rate.
             let mut sender = (i64::from(seq) + jump) as u32;
             let mut recovered_after = None;
             for period in 0..(RESYNC_FRAMES + 2) {

@@ -148,12 +148,14 @@ pub struct Stats {
 
     /// Valid audio datagrams received.
     pub received: AtomicU64,
-    /// Frames that were due but never arrived.
+    /// Frames given up on: a newer frame had already arrived, or the stream stalled for longer
+    /// than the buffer can wait. A frame that is merely late (underrun) is not counted here.
     pub lost: AtomicU64,
     /// Frames that arrived after their turn.
     pub late: AtomicU64,
     pub duplicate: AtomicU64,
-    /// Dropouts: frames played as silence (lost) plus frames shed to recover from a burst.
+    /// Dropouts: frames played as silence (lost or waiting for a late stream) plus frames
+    /// shed to recover from a burst.
     pub silence_frames: AtomicU64,
     /// Single samples removed by drift correction.
     pub samples_dropped: AtomicU64,

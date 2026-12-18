@@ -46,6 +46,9 @@ pub struct FillReport {
     pub samples_duplicated: u32,
     /// Whole stored frames discarded to recover from a burst or stall.
     pub frames_shed: u32,
+    /// Frames played as silence because nothing had arrived yet (the stream is late, not
+    /// lost): the playhead waits instead of skipping, so the delay grows by one frame.
+    pub frames_underrun: u32,
     /// Output samples that were silence because the buffer was still filling (not drift or loss).
     pub samples_silent: u32,
 }
@@ -88,7 +91,8 @@ impl Playout {
         self.jitter.depth() * self.current.len() + (self.current.len() - self.pos)
     }
 
-    /// Fills `out` completely: audio when available, silence while buffering or missing.
+    /// Fills `out` completely: audio when available, silence while buffering, missing or in
+    /// underrun.
     pub fn fill(&mut self, out: &mut [i16]) -> FillReport {
         let mut report = FillReport::default();
         let fl = self.current.len() as f32;
@@ -143,6 +147,7 @@ impl Playout {
         match self.jitter.pop_into(&mut self.current) {
             Pop::Frame => report.frames_played += 1,
             Pop::Missing => report.frames_missing += 1,
+            Pop::Underrun => report.frames_underrun += 1,
             Pop::Buffering => {
                 self.smoothed_ready = false;
                 return false;
@@ -366,6 +371,82 @@ mod tests {
         assert!((44..=48).contains(&dup), "dup {dup}");
     }
 
+    /// Exactly 100 frames/s with one 40 ms arrival stall: frames 50..54 are delayed and land
+    /// together with frame 54; none is lost. Returns (late, missing, underrun, shed, played,
+    /// periods with silence after the stall, final depth).
+    fn run_stall_40ms(target: usize) -> (u32, u32, u32, u32, u32, u32, usize) {
+        let mut p = playout(target, 1000);
+        let mut out = vec![0i16; FL];
+        let (mut late, mut missing, mut underrun, mut shed, mut played) = (0, 0, 0, 0, 0);
+        let mut silent_after = 0;
+        let mut last_played: Option<i16> = None;
+        for period in 0..1_000u32 {
+            let arrivals: Vec<u32> = match period {
+                50..=53 => Vec::new(),
+                54 => (50..=54).collect(),
+                _ => vec![period],
+            };
+            for seq in arrivals {
+                match p.jitter_mut().push(seq, &ramp(seq)) {
+                    Push::Stored => {}
+                    Push::Late => late += 1,
+                    other => panic!("seq {seq}: {other:?}"),
+                }
+            }
+            let r = p.fill(&mut out);
+            missing += r.frames_missing;
+            underrun += r.frames_underrun;
+            shed += r.frames_shed;
+            played += r.frames_played;
+            if period > 60 && (r.frames_underrun > 0 || r.frames_missing > 0) {
+                silent_after += 1;
+            }
+            if r.frames_played > 0 && r.frames_underrun == 0 {
+                // Ramps only increase within the stream (modulo 30 000), so a frame played
+                // twice or out of order shows as a step back that is not a wrap.
+                if let Some(prev) = last_played
+                    && out[0] < prev
+                {
+                    assert!(
+                        prev - out[0] > 20_000,
+                        "order broken: {prev} then {}",
+                        out[0]
+                    );
+                }
+                last_played = Some(out[FL - 1]);
+            }
+        }
+        let depth = p.jitter_mut().depth();
+        (late, missing, underrun, shed, played, silent_after, depth)
+    }
+
+    #[test]
+    fn stall_of_40ms_without_loss_causes_no_late_or_lost_frames() {
+        for target in [2, 4] {
+            let (late, missing, underrun, shed, played, silent_after, depth) =
+                run_stall_40ms(target);
+            assert_eq!(late, 0, "target {target}: late frames after the stall");
+            assert_eq!(missing, 0, "target {target}: nothing was lost");
+            // Silence only while frames were held back (at most the 4 delayed periods).
+            assert!(
+                (1..=4).contains(&underrun),
+                "target {target}: underrun {underrun}"
+            );
+            assert_eq!(silent_after, 0, "target {target}: silence after the stall");
+            // Every frame is played or shed (the stall's extra delay), none twice.
+            let held = depth as u32;
+            assert_eq!(
+                played + shed + held,
+                1_000,
+                "target {target}: played {played} shed {shed} held {held}"
+            );
+            assert!(
+                depth.abs_diff(target) <= 1,
+                "target {target}: depth {depth} back near target"
+            );
+        }
+    }
+
     #[test]
     fn stall_then_burst_recovers() {
         let target = 3;
@@ -378,34 +459,48 @@ mod tests {
             seq_in += 1;
             p.fill(&mut out);
         }
-        // 300 ms stall: output keeps running, nothing arrives.
-        let mut missing = 0;
+        // 300 ms stall: output keeps running, nothing arrives. The playhead first waits
+        // (underrun: the delay grows) and gives up only once the window would overflow
+        // (capacity 16 - target 3 - 2 = 11 periods); the frames it gave up on are lost.
+        let (mut silent, mut underrun, mut missing) = (0, 0, 0);
         for _ in 0..30 {
-            missing += p.fill(&mut out).frames_missing;
+            let r = p.fill(&mut out);
+            silent += r.frames_missing + r.frames_underrun;
+            underrun += r.frames_underrun;
+            missing += r.frames_missing;
         }
         assert!(
-            missing >= 27,
-            "expected silence during the stall, got {missing}"
+            silent >= 27,
+            "expected silence during the stall, got {silent}"
         );
+        assert_eq!(underrun, 11, "bounded wait");
         // Burst: the 30 delayed frames plus the ones sent meanwhile arrive at once.
-        let mut late = 0;
+        let (mut late, mut too_far) = (0, 0);
         let burst_end = seq_in + 30 + 10;
         while seq_in < burst_end {
-            if p.jitter_mut().push(seq_in, &ramp(seq_in)) == Push::Late {
-                late += 1;
+            match p.jitter_mut().push(seq_in, &ramp(seq_in)) {
+                Push::Late => late += 1,
+                Push::TooFarAhead => too_far += 1,
+                _ => {}
             }
             seq_in += 1;
         }
-        assert!(late >= 27, "old frames must be reported Late, got {late}");
+        // Only the frames given up on are late; the waited-for ones fill the window.
+        assert_eq!(late, missing, "late {late} missing {missing}");
+        // Only the frames sent beyond the stall itself can overflow the window.
+        assert!(too_far <= 10, "too far {too_far}");
         // Resume normal pace (one frame in, one out) and check the delay converges.
-        let (mut shed, mut drift) = (0, 0);
+        let (mut shed, mut drift, mut late_after) = (0, 0, 0);
         for _ in 0..100 {
-            p.jitter_mut().push(seq_in, &ramp(seq_in));
+            if p.jitter_mut().push(seq_in, &ramp(seq_in)) == Push::Late {
+                late_after += 1;
+            }
             seq_in += 1;
             let r = p.fill(&mut out);
             shed += r.frames_shed;
             drift += r.samples_dropped;
         }
+        assert_eq!(late_after, 0, "no late storm after the burst");
         let depth = p.jitter_mut().depth();
         assert!(
             depth.abs_diff(target) <= 1,

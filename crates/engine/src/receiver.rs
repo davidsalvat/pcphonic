@@ -236,11 +236,14 @@ impl AudioSide {
             .fetch_add(u64::from(report.frames_missing), Ordering::Relaxed);
         s.frames_shed
             .fetch_add(u64::from(report.frames_shed), Ordering::Relaxed);
+        // An underrun (the stream is late, nothing lost) is a dropout but not a loss.
         s.silence_frames.fetch_add(
-            u64::from(report.frames_missing) + u64::from(report.frames_shed),
+            u64::from(report.frames_missing)
+                + u64::from(report.frames_shed)
+                + u64::from(report.frames_underrun),
             Ordering::Relaxed,
         );
-        if report.frames_played + report.frames_missing > 0 {
+        if report.frames_played + report.frames_missing + report.frames_underrun > 0 {
             self.has_played = true;
         }
         if report.samples_silent > 0 {
@@ -398,6 +401,35 @@ mod tests {
             lost_before,
             "jump is not a loss"
         );
+    }
+
+    #[test]
+    fn arrival_stall_is_a_dropout_not_a_loss_or_late_storm() {
+        let (mut net, mut audio_side, stats) = receiver(cfg());
+        let mut t = 1_000_000;
+        let mut out = vec![0i16; FL];
+        for period in 0..300u32 {
+            // Frames 100..=103 are held up 40 ms by the network and land with frame 104.
+            let arrivals: Vec<u32> = match period {
+                100..=103 => Vec::new(),
+                104 => (100..=104).collect(),
+                _ => vec![period],
+            };
+            for seq in arrivals {
+                assert_eq!(net.on_datagram(&audio(seq, 111), t), NetEvent::Audio);
+            }
+            audio_side.fill(&mut out, t, 20_000);
+            t += 10_000;
+        }
+        assert_eq!(stats.received.load(Ordering::Relaxed), 300);
+        assert_eq!(stats.lost.load(Ordering::Relaxed), 0, "nothing was lost");
+        assert_eq!(stats.late.load(Ordering::Relaxed), 0, "no late storm");
+        let silent = stats.silence_frames.load(Ordering::Relaxed);
+        assert!(
+            (1..=4).contains(&silent),
+            "the stall is a dropout: {silent}"
+        );
+        assert!(out.iter().all(|&s| s == 111), "still playing");
     }
 
     #[test]
