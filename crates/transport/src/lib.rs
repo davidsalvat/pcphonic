@@ -70,9 +70,12 @@ pub enum TransportError {
     /// Our sending half of the control stream is already finished or reset.
     #[error("the control stream is closed")]
     ControlClosed,
-    #[error("control stream write failed: {0}")]
+    /// Display omits the detail: a connection-closed reason is text chosen by the peer. The
+    /// inner error stays reachable as `source()` for code that needs to classify it.
+    #[error("control stream write failed")]
     StreamWrite(#[from] quinn::WriteError),
-    #[error("control stream read failed: {0}")]
+    /// Display omits the detail (see [`TransportError::StreamWrite`]).
+    #[error("control stream read failed")]
     StreamRead(#[from] quinn::ReadError),
 }
 

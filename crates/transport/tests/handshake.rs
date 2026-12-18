@@ -464,3 +464,42 @@ async fn transport_settings_reach_the_connection() {
         .unwrap();
     assert_eq!(&got[..], b"\x01\x00hi");
 }
+
+/// `recv` dropped while waiting (as in a `select!` or a timeout) must not lose or invent bytes.
+#[tokio::test]
+async fn control_stream_recv_is_cancel_safe() {
+    let p = setup(true, Congestion::Floor);
+    let (client, server, _) = connected(&p, Congestion::Floor).await;
+    let (mut send, _recv) = client.open_bi().await.unwrap();
+    let mut first = Vec::new();
+    encode_frame(&ControlMsg::Bye(ByeReason::UserStopped), &mut first).unwrap();
+    send.write_all(&first).await.unwrap();
+
+    let (pc_send, pc_recv) = server.accept_bi().await.unwrap();
+    let mut pc = ControlStream::new(pc_send, pc_recv);
+    assert_eq!(
+        pc.recv().await.unwrap(),
+        Some(ControlMsg::Bye(ByeReason::UserStopped))
+    );
+    // Nothing in flight: cancel several waiting receives.
+    for _ in 0..3 {
+        let waited = tokio::time::timeout(Duration::from_millis(20), pc.recv()).await;
+        assert!(waited.is_err(), "recv returned with nothing sent");
+    }
+    // Half a frame arrives, the receive is cancelled, then the rest and more frames.
+    let mut frames = Vec::new();
+    for m in all_messages() {
+        encode_frame(&m, &mut frames).unwrap();
+    }
+    let (head, tail) = frames.split_at(5);
+    send.write_all(head).await.unwrap();
+    let waited = tokio::time::timeout(Duration::from_millis(50), pc.recv()).await;
+    assert!(waited.is_err(), "a partial frame was returned");
+    send.write_all(tail).await.unwrap();
+    send.finish().unwrap();
+    for want in all_messages() {
+        assert_eq!(pc.recv().await.unwrap(), Some(want));
+    }
+    assert_eq!(pc.recv().await.unwrap(), None);
+    assert_eq!(pc.unknown_count(), 0);
+}

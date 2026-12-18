@@ -34,6 +34,9 @@ impl ControlStream {
     }
 
     /// Sends one message.
+    ///
+    /// Not cancel-safe: a dropped future may leave part of a frame on the stream, after which
+    /// the stream is unusable. Do not race it against other futures; close the connection instead.
     pub async fn send(&mut self, msg: &ControlMsg) -> Result<(), TransportError> {
         let mut frame = Vec::with_capacity(64);
         encode_frame(msg, &mut frame)?;
@@ -44,6 +47,9 @@ impl ControlStream {
     /// The next known message; `None` once the peer finished the stream cleanly between frames.
     /// A stream that ends mid-frame is [`TransportError::ControlTruncated`]; a malformed frame
     /// is [`TransportError::Control`] (the session should close with a protocol error).
+    ///
+    /// Cancel-safe: dropping the future (in `select!`, a timeout) loses no bytes; the next call
+    /// resumes where this one stopped.
     pub async fn recv(&mut self) -> Result<Option<ControlMsg>, TransportError> {
         loop {
             match decode_frame(&self.buf)? {
@@ -79,21 +85,14 @@ impl ControlStream {
             // Unreachable with a correct decoder; never grow past the bound regardless.
             return Err(ControlError::TooLong.into());
         }
-        self.buf.resize(start + room, 0);
-        let read = self.recv.read(&mut self.buf[start..]).await;
-        match read {
-            Ok(Some(n)) => {
-                self.buf.truncate(start + n);
+        // `read_chunk` is cancel-safe and `buf` is only touched once it returns: a dropped `recv`
+        // leaves the buffer exactly as it was (no placeholder bytes across the await).
+        match self.recv.read_chunk(room, true).await? {
+            Some(chunk) => {
+                self.buf.extend_from_slice(&chunk.bytes);
                 Ok(true)
             }
-            Ok(None) => {
-                self.buf.truncate(start);
-                Ok(false)
-            }
-            Err(e) => {
-                self.buf.truncate(start);
-                Err(e.into())
-            }
+            None => Ok(false),
         }
     }
 
