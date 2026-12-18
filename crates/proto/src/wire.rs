@@ -305,6 +305,7 @@ pub fn pcm_samples(pcm_le: &[u8]) -> impl Iterator<Item = i16> + '_ {
         .chunks_exact(2)
         .map(|c| i16::from_le_bytes([c[0], c[1]]))
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
