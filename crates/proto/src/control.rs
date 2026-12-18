@@ -17,7 +17,7 @@
 //! | 2 | `PairRequest` | 1: token `[16]` |
 //! | 3 | `PairResult` | 1: code `u8`; 2: PC name (≤ 64, optional) |
 //! | 4 | `ModuleOpen` | 1: module `u8`; 2: sample rate `u32`; 3: samples per frame `u16`; 4: codec `u8` |
-//! | 5 | `ModuleState` | 1: module `u8`; 2: state `u8` |
+//! | 5 | `ModuleState` | 1: module `u8`; 2: state `u8`. PC → phone; phone → PC only as `{Mic, Closed}` = "I stop streaming the Mic" |
 //! | 6 | `Bye` | 1: reason `u8` |
 //! | 7 | `Addresses` | 1: port `u16`; 2 (repeated): address, tag `4` + 4 bytes or `6` + 16 bytes |
 

@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 use pcphonic_proto::datagram::encode_clock_ping;
 use pcphonic_proto::{Majors, ModuleOpen, SUPPORTED_MAJORS};
 use pcphonic_transport::{
-    ClientOptions, Clock, Congestion, Identity, MicSink, ServerEvent, ServerOptions, TrustList,
-    TrustState, TrustedPhone, WindowTiming, monotonic_clock,
+    ClientOptions, Clock, Congestion, Identity, MIC_RESERVE_TIMEOUT, MicSink, ServerEvent,
+    ServerOptions, TrustList, TrustState, TrustedPhone, WindowTiming, monotonic_clock,
 };
 
 /// What a [`TestSink`] has seen.
@@ -97,6 +97,7 @@ pub fn server_options(pc: &Identity, trust: Arc<TrustState>) -> ServerOptions {
         clock: monotonic_clock(),
         majors: Majors::new(SUPPORTED_MAJORS).unwrap(),
         window_timing: WindowTiming::DEFAULT,
+        mic_reserve_timeout: MIC_RESERVE_TIMEOUT,
     }
 }
 

@@ -598,6 +598,15 @@ async fn clock_ping_pong_round_trip() {
     // Fast rate for the first 5 s: several pings within half a second.
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert!(pc.sink.get(|r| r.pings.len()) >= 3);
+    // Only pongs to the sink's own pings reach it (the PC's liveness pings sent before the
+    // stream started are answered too, and must be filtered out).
+    pc.sink.get(|r| {
+        for (d, _) in &r.datagrams {
+            if let Ok(Datagram::ClockPong { id, .. }) = decode(d) {
+                assert!(r.pings.contains(&id), "foreign pong {id}");
+            }
+        }
+    });
 }
 
 #[tokio::test]
@@ -712,4 +721,163 @@ async fn rebind_keeps_the_session_streaming() {
     ep.rebind().unwrap();
     s.send_mic(mic_frame(2)).unwrap();
     assert!(eventually(SHORT, || sink_seqs(&pc.sink).contains(&2)).await);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Review fixes: revocation race, liveness of idle phones, Mic reservation deadline
+// ---------------------------------------------------------------------------------------------
+
+/// A raw phone connection whose TLS is done but which has not said `Hello` yet.
+async fn raw_connection(pc: &Pc, phone: &Identity) -> (quinn::Endpoint, quinn::Connection) {
+    let (cfg, _) = client_config(
+        phone,
+        pc.id.fingerprint(),
+        pcphonic_transport::Congestion::Floor,
+    )
+    .unwrap();
+    let ep =
+        pcphonic_transport::make_endpoint(std::net::UdpSocket::bind("127.0.0.1:0").unwrap(), None)
+            .unwrap();
+    let conn = ep
+        .connect_with(cfg, pc.addr(), SERVER_NAME)
+        .unwrap()
+        .await
+        .unwrap();
+    (ep, conn)
+}
+
+#[tokio::test]
+async fn forgotten_between_tls_and_hello_gets_bye_forgotten() {
+    let phone = Identity::generate().unwrap();
+    let pc = start_pc(trusted(&[&phone]), |_| {});
+    let (_ep, conn) = raw_connection(&pc, &phone).await;
+    // Let the PC finish its side of TLS (it judges the phone's certificate after the phone is
+    // done), then forget the phone before its session is registered.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    pc.server.reload_trust(TrustList::default());
+    let (send, recv) = conn.open_bi().await.unwrap();
+    let mut ctl = ControlStream::new(send, recv);
+    ctl.send(&ControlMsg::Hello(Hello {
+        minor: 0,
+        app_version: "0.2.0".into(),
+        name: "x".into(),
+        modules: 0b11,
+    }))
+    .await
+    .unwrap();
+    let got = tokio::time::timeout(Duration::from_millis(1_500), ctl.recv())
+        .await
+        .expect("no answer within 1.5 s")
+        .unwrap();
+    assert_eq!(got, Some(ControlMsg::Bye(ByeReason::Forgotten)));
+}
+
+#[tokio::test]
+async fn busy_phone_keeps_hearing_the_pc() {
+    let a = Identity::generate().unwrap();
+    let b = Identity::generate().unwrap();
+    let pc = start_pc(trusted(&[&a, &b]), |_| {});
+    let (_ea, mut sa) = connect(&pc, &a).await;
+    let (_eb, mut sb) = connect(&pc, &b).await;
+    sa.open_mic(mic_open()).await.unwrap();
+    expect_mic(&mut sa, ModState::Open).await;
+    sb.open_mic(mic_open()).await.unwrap();
+    expect_mic(&mut sb, ModState::Busy).await;
+    // Over 3 s the waiting phone never goes 1.5 s without hearing the PC.
+    let mut last = sb.last_heard_us();
+    let mut last_change = Instant::now();
+    let end = Instant::now() + Duration::from_secs(3);
+    let mut changes = 0;
+    while Instant::now() < end {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let now = sb.last_heard_us();
+        if now != last {
+            last = now;
+            last_change = Instant::now();
+            changes += 1;
+        }
+        assert!(
+            last_change.elapsed() < Duration::from_millis(1_500),
+            "silent for {:?}",
+            last_change.elapsed()
+        );
+    }
+    assert!(changes >= 2, "{changes} changes");
+    // Their pongs never reach the sink (only the streaming phone's do).
+    assert_eq!(pc.sink.get(|r| r.started.len()), 1);
+}
+
+fn short_reserve(o: &mut pcphonic_transport::ServerOptions) {
+    o.mic_reserve_timeout = Duration::from_millis(300);
+}
+
+#[tokio::test]
+async fn reserved_mic_passes_on_when_the_waiter_does_not_open() {
+    let a = Identity::generate().unwrap();
+    let b = Identity::generate().unwrap();
+    let c = Identity::generate().unwrap();
+    let pc = start_pc(trusted(&[&a, &b, &c]), short_reserve);
+    let (_ea, mut sa) = connect(&pc, &a).await;
+    let (_eb, mut sb) = connect(&pc, &b).await;
+    let (_ec, mut sc) = connect(&pc, &c).await;
+    sa.open_mic(mic_open()).await.unwrap();
+    expect_mic(&mut sa, ModState::Open).await;
+    sb.open_mic(mic_open()).await.unwrap();
+    expect_mic(&mut sb, ModState::Busy).await;
+    sc.open_mic(mic_open()).await.unwrap();
+    expect_mic(&mut sc, ModState::Busy).await;
+
+    sa.close_mic().await;
+    expect_mic(&mut sb, ModState::Open).await;
+    // B never opens: after the deadline it is Busy again and C is offered the Mic.
+    expect_mic(&mut sb, ModState::Busy).await;
+    expect_mic(&mut sc, ModState::Open).await;
+    sc.open_mic(mic_open()).await.unwrap();
+    expect_mic(&mut sc, ModState::Open).await;
+    assert!(eventually(SHORT, || pc.sink.get(|r| r.started.len() == 2)).await);
+    // C owns it now: B stays waiting.
+    expect_no_mic_change(&mut sb, Duration::from_millis(500)).await;
+}
+
+#[tokio::test]
+async fn reserved_mic_becomes_free_with_no_other_waiter() {
+    let a = Identity::generate().unwrap();
+    let b = Identity::generate().unwrap();
+    let pc = start_pc(trusted(&[&a, &b]), short_reserve);
+    let (_ea, mut sa) = connect(&pc, &a).await;
+    let (_eb, mut sb) = connect(&pc, &b).await;
+    sa.open_mic(mic_open()).await.unwrap();
+    expect_mic(&mut sa, ModState::Open).await;
+    sb.open_mic(mic_open()).await.unwrap();
+    expect_mic(&mut sb, ModState::Busy).await;
+    sa.close_mic().await;
+    expect_mic(&mut sb, ModState::Open).await;
+    expect_mic(&mut sb, ModState::Busy).await;
+    // Free: whoever asks first gets it.
+    sa.open_mic(mic_open()).await.unwrap();
+    expect_mic(&mut sa, ModState::Open).await;
+    // A late open from B competes normally.
+    sb.open_mic(mic_open()).await.unwrap();
+    expect_mic(&mut sb, ModState::Busy).await;
+}
+
+#[tokio::test]
+async fn reservation_kept_when_the_waiter_opens_in_time() {
+    let a = Identity::generate().unwrap();
+    let b = Identity::generate().unwrap();
+    let pc = start_pc(trusted(&[&a, &b]), short_reserve);
+    let (_ea, mut sa) = connect(&pc, &a).await;
+    let (_eb, mut sb) = connect(&pc, &b).await;
+    sa.open_mic(mic_open()).await.unwrap();
+    expect_mic(&mut sa, ModState::Open).await;
+    sb.open_mic(mic_open()).await.unwrap();
+    expect_mic(&mut sb, ModState::Busy).await;
+    sa.close_mic().await;
+    expect_mic(&mut sb, ModState::Open).await;
+    sb.open_mic(mic_open()).await.unwrap();
+    expect_mic(&mut sb, ModState::Open).await;
+    // Past the deadline nothing changes.
+    expect_no_mic_change(&mut sb, Duration::from_millis(600)).await;
+    sb.send_mic(mic_frame(3)).unwrap();
+    assert!(eventually(SHORT, || sink_seqs(&pc.sink).contains(&3)).await);
 }

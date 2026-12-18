@@ -261,7 +261,7 @@ message rejected (session closed with a protocol error). Decoding never allocate
 | 2 | `PairRequest` | 1: token `[16]` | phone → PC |
 | 3 | `PairResult` | 1: code `u8` (0 ok, 1 expired, 2 wrong or used, 3 window closed); 2: PC name (on ok) | PC → phone |
 | 4 | `ModuleOpen` | 1: module `u8`; 2: sample rate `u32`; 3: samples per frame `u16`; 4: codec `u8` (0 = PCM i16 LE) | phone → PC |
-| 5 | `ModuleState` | 1: module; 2: state `u8` (0 open, 1 busy, 2 closed, 3 unsupported) | PC → phone |
+| 5 | `ModuleState` | 1: module; 2: state `u8` (0 open, 1 busy, 2 closed, 3 unsupported) | PC → phone; phone → PC only as `{Mic, closed}`: the phone stops streaming and frees the Mic |
 | 6 | `Bye` | 1: reason `u8` (0 user stopped, 1 PC stopping, 2 forgotten, 3 replaced, 4 update needed) | both |
 | 7 | `Addresses` | 1: port `u16`; 2 (repeated): address `tag+bytes` | PC → phone, after Hello and when they change |
 

@@ -47,7 +47,7 @@ pub use config::{
 pub use congestion::{FLOOR_WINDOW, FloorFactory};
 pub use framing::ControlStream;
 pub use identity::{Identity, fingerprint};
-pub use server::{MicSink, Server, ServerEvent, ServerOptions};
+pub use server::{MIC_RESERVE_TIMEOUT, MicSink, Server, ServerEvent, ServerOptions};
 pub use socket::{bind_udp, make_endpoint};
 pub use trust::{MAX_PHONES, TrustError, TrustList, TrustState, TrustedPhone};
 pub use verify::{PinnedClients, PinnedServer};

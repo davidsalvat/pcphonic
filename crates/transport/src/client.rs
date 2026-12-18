@@ -142,7 +142,9 @@ pub type SendError = quinn::SendDatagramError;
 #[derive(Clone, PartialEq, Eq)]
 pub enum PhoneEvent {
     /// `ModuleState` for the Mic: `Open` (stream, or start streaming now), `Busy` (another
-    /// phone has it; stay connected and wait for `Open`), …
+    /// phone has it; stay connected and wait for `Open`), …. `Open` may arrive twice on a
+    /// handover (the offer, then the answer to `ModuleOpen`): treat it as idempotent. An offer
+    /// not taken up within the PC's reservation deadline is followed by `Busy` again.
     MicState(ModState),
     /// The PC's current port and LAN addresses (non-LAN ones are dropped): update the record.
     Addresses { port: u16, addrs: Vec<IpAddr> },
