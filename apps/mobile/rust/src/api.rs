@@ -1,7 +1,9 @@
 //! The API Kotlin sees (through UniFFI): `start`, `stop`, `stats`.
 //!
-//! One global engine lives in a `Mutex<Option<Engine>>` that only these three functions touch;
-//! the audio callback never does. Counters are relaxed atomics.
+//! One global engine lives in a `Mutex<Option<Engine>>` that only these three functions touch,
+//! each for a moment; `start`/`stop` additionally serialise on a separate lifecycle lock so the
+//! slow parts (opening the microphone, joining threads) never block `stats`. The audio callback
+//! touches neither. Counters are relaxed atomics.
 
 use std::collections::hash_map::RandomState;
 use std::hash::BuildHasher;
@@ -154,11 +156,20 @@ impl Engine {
     }
 }
 
+/// The running engine. Held only for a moment (to read stats, store or take the engine), never
+/// while the microphone opens or the threads shut down, so `stats()` never waits on those.
 static ENGINE: Mutex<Option<Engine>> = Mutex::new(None);
+/// Serialises `start` and `stop` (which may take up to half a second to join the threads) so a
+/// quick stop-then-start never runs two microphones at once. `stats` never takes it.
+static LIFECYCLE: Mutex<()> = Mutex::new(());
 
 fn engine() -> MutexGuard<'static, Option<Engine>> {
     // A panic while holding the lock leaves a consistent `Option`; keep going.
     ENGINE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn lifecycle() -> MutexGuard<'static, ()> {
+    LIFECYCLE.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Samples per frame for `frame_ms` (only 10 ms in phase 1).
@@ -212,15 +223,19 @@ pub fn start(config: EngineConfig) -> Result<(), EngineError> {
 fn start_with(config: EngineConfig, discovery_target: SocketAddr) -> Result<(), EngineError> {
     init_logging();
     let frame_len = frame_len(config.frame_ms)?;
-    let mut slot = engine();
-    if let Some(running) = slot.as_ref() {
-        if running.state() != EngineState::Failed {
-            return Err(EngineError::AlreadyRunning);
+    let _lifecycle = lifecycle();
+    let failed = {
+        let mut slot = engine();
+        match slot.as_ref() {
+            Some(running) if running.state() != EngineState::Failed => {
+                return Err(EngineError::AlreadyRunning);
+            }
+            _ => slot.take(),
         }
-        // A failed engine is torn down so the user can simply try again.
-        if let Some(failed) = slot.take() {
-            failed.shutdown();
-        }
+    };
+    // A failed engine is torn down (outside the engine lock) so the user can simply try again.
+    if let Some(failed) = failed {
+        failed.shutdown();
     }
 
     let net = |e: &dyn std::fmt::Display| EngineError::Network(e.to_string());
@@ -262,6 +277,7 @@ fn start_with(config: EngineConfig, discovery_target: SocketAddr) -> Result<(), 
         session_id,
         device_name: truncate_name(&config.device_name, MAX_DEVICE_NAME).to_owned(),
         discovery_target,
+        peer_timeout: session::PEER_TIMEOUT,
     };
     let recv_shared = Arc::clone(&shared);
     let recv_thread = match thread::Builder::new()
@@ -282,7 +298,7 @@ fn start_with(config: EngineConfig, discovery_target: SocketAddr) -> Result<(), 
         preset = ?config.input_preset,
         "engine started"
     );
-    *slot = Some(Engine {
+    *engine() = Some(Engine {
         shared,
         counters,
         info,
@@ -296,11 +312,14 @@ fn start_with(config: EngineConfig, discovery_target: SocketAddr) -> Result<(), 
 }
 
 /// Stops streaming, tells the computer (best effort) and closes the microphone.
-/// Does nothing when not running. May take up to half a second (one discovery round).
+/// Does nothing when not running. May take up to half a second (one discovery round), during
+/// which `stats()` already reports `Stopped` without waiting.
 #[uniffi::export]
 pub fn stop() {
-    let mut slot = engine();
-    if let Some(e) = slot.take() {
+    let _lifecycle = lifecycle();
+    // Take the engine out and release the engine lock before the slow part.
+    let running = engine().take();
+    if let Some(e) = running {
         e.shutdown();
     }
 }
@@ -368,7 +387,9 @@ mod tests {
 
     #[test]
     fn start_twice_is_already_running() {
-        let target = nowhere();
+        // A computer that never answers: discovery rounds run their full 500 ms.
+        let silent = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let target = silent.local_addr().unwrap();
         start_with(config(10), target).unwrap();
         assert!(matches!(
             start_with(config(10), target),
@@ -380,6 +401,18 @@ mod tests {
         // Stopping twice is harmless, and the engine can start again.
         stop();
         start_with(config(10), target).unwrap();
-        stop();
+        // stats() never waits for a stop in progress (which can take a discovery round).
+        let stopper = std::thread::spawn(stop);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let t = std::time::Instant::now();
+        let _ = stats();
+        assert!(
+            t.elapsed() < std::time::Duration::from_millis(50),
+            "{:?}",
+            t.elapsed()
+        );
+        stopper.join().unwrap();
+        assert_eq!(stats().state, EngineState::Stopped);
+        drop(silent);
     }
 }

@@ -13,7 +13,7 @@
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use pcphonic_engine::SendSide;
 use pcphonic_proto::Packet;
@@ -29,6 +29,8 @@ pub const HELLO_EVERY: Duration = Duration::from_millis(500);
 pub const RECV_TIMEOUT: Duration = Duration::from_millis(100);
 /// Longest the send thread sleeps without being woken by the microphone callback.
 pub const SEND_PARK: Duration = Duration::from_millis(20);
+/// Production liveness timeout: the computer pings at 2/s, so 3 s is six missed pings.
+pub const PEER_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// The computer's address, shared lock-free between the two network threads.
 ///
@@ -83,16 +85,22 @@ pub struct SessionConfig {
     pub device_name: String,
     /// Where hellos go: the LAN broadcast address on the default port in production.
     pub discovery_target: SocketAddr,
+    /// No ping from the computer for this long while streaming: back to searching.
+    pub peer_timeout: Duration,
 }
 
 /// Receive thread body. Returns when `shared.stop` is set.
 ///
 /// Stop latency: at most one discovery round (500 ms) while searching, 100 ms once connected.
+/// Liveness: the computer pings at least twice a second, so no ping from it for
+/// `cfg.peer_timeout` means it is gone (closed without `Stop`, or out of reach) and discovery
+/// starts again.
 pub fn run_receiver(link: &UdpLink, cfg: &SessionConfig, shared: &Shared) {
     let mut buf = [0u8; MAX_DATAGRAM];
     let mut out = [0u8; MAX_DATAGRAM];
+    let mut last_ping = Instant::now();
     while !shared.stop.load(Ordering::Relaxed) {
-        if shared.peer.get().is_none() {
+        let Some(peer) = shared.peer.get() else {
             // One round = one hello, then up to HELLO_EVERY waiting for the reply.
             match find_pc_at(
                 link,
@@ -104,6 +112,7 @@ pub fn run_receiver(link: &UdpLink, cfg: &SessionConfig, shared: &Shared) {
             ) {
                 Ok(Some(SocketAddr::V4(pc))) => {
                     shared.peer.set(pc);
+                    last_ping = Instant::now();
                     info!("computer found");
                 }
                 // Phase 1 is IPv4 only; nobody answered this round.
@@ -115,11 +124,16 @@ pub fn run_receiver(link: &UdpLink, cfg: &SessionConfig, shared: &Shared) {
                 }
             }
             continue;
-        }
+        };
         match link.recv(&mut buf, RECV_TIMEOUT) {
             Ok(Some((n, from))) => {
                 let received_us = clock::now_us();
-                on_datagram(link, cfg, shared, &buf[..n], from, received_us, &mut out);
+                // Only the discovered computer may ping or stop this session.
+                if from == peer
+                    && on_datagram(link, cfg, shared, &buf[..n], from, received_us, &mut out)
+                {
+                    last_ping = Instant::now();
+                }
             }
             Ok(None) => {}
             Err(e) => {
@@ -127,10 +141,14 @@ pub fn run_receiver(link: &UdpLink, cfg: &SessionConfig, shared: &Shared) {
                 thread::sleep(RECV_TIMEOUT);
             }
         }
+        if shared.peer.get().is_some() && last_ping.elapsed() >= cfg.peer_timeout {
+            shared.peer.clear();
+            info!("the computer stopped answering; searching again");
+        }
     }
 }
 
-/// Handles one datagram received while connected.
+/// Handles one datagram from the computer while connected. Returns `true` for a ping.
 fn on_datagram(
     link: &UdpLink,
     cfg: &SessionConfig,
@@ -139,7 +157,7 @@ fn on_datagram(
     from: SocketAddr,
     received_us: u64,
     out: &mut [u8],
-) {
+) -> bool {
     match decode(datagram) {
         Ok(Packet::Ping { id, t0 }) => {
             let pong = Packet::Pong {
@@ -156,13 +174,15 @@ fn on_datagram(
                 }
                 Err(e) => warn!("cannot encode a clock-sync pong: {e}"),
             }
+            true
         }
         Ok(Packet::Stop { session_id }) if session_id == cfg.session_id => {
             shared.peer.clear();
             info!("the computer stopped; searching again");
+            false
         }
         // Late discovery replies, stops for other sessions, garbage: ignored.
-        _ => {}
+        _ => false,
     }
 }
 
@@ -197,7 +217,6 @@ mod tests {
     use pcphonic_engine::sender;
     use pcphonic_transport::reply_to_hello;
     use std::sync::Arc;
-    use std::time::Instant;
 
     fn loopback(link: &UdpLink) -> SocketAddr {
         ([127, 0, 0, 1], link.local_port().unwrap()).into()
@@ -226,6 +245,7 @@ mod tests {
     fn connected_phone(
         shared: &Arc<Shared>,
         session_id: u64,
+        peer_timeout: Duration,
     ) -> (UdpLink, SocketAddr, thread::JoinHandle<()>) {
         let pc = UdpLink::bind(0).unwrap();
         let phone = UdpLink::bind(0).unwrap();
@@ -233,6 +253,7 @@ mod tests {
             session_id,
             device_name: "Test phone".into(),
             discovery_target: loopback(&pc),
+            peer_timeout,
         };
         let s = Arc::clone(shared);
         let h = thread::spawn(move || run_receiver(&phone, &cfg, &s));
@@ -269,7 +290,7 @@ mod tests {
     #[test]
     fn session_answers_ping_with_pong() {
         let shared = Arc::new(Shared::default());
-        let (pc, phone_addr, h) = connected_phone(&shared, 77);
+        let (pc, phone_addr, h) = connected_phone(&shared, 77, PEER_TIMEOUT);
 
         let mut out = [0u8; MAX_DATAGRAM];
         let n = encode(&Packet::Ping { id: 5, t0: 123 }, &mut out).unwrap();
@@ -292,9 +313,49 @@ mod tests {
     }
 
     #[test]
+    fn ping_from_a_stranger_is_not_answered() {
+        let shared = Arc::new(Shared::default());
+        let (_pc, phone_addr, h) = connected_phone(&shared, 55, PEER_TIMEOUT);
+        let stranger = UdpLink::bind(0).unwrap();
+        let mut out = [0u8; MAX_DATAGRAM];
+        let n = encode(&Packet::Ping { id: 1, t0: 1 }, &mut out).unwrap();
+        stranger.send_to(&out[..n], phone_addr).unwrap();
+        let mut buf = [0u8; MAX_DATAGRAM];
+        assert!(
+            stranger
+                .recv(&mut buf, Duration::from_millis(300))
+                .unwrap()
+                .is_none()
+        );
+        shared.stop.store(true, Ordering::Relaxed);
+        h.join().unwrap();
+    }
+
+    #[test]
+    fn silent_computer_sends_the_phone_back_to_searching() {
+        let shared = Arc::new(Shared::default());
+        let timeout = Duration::from_millis(400);
+        let (pc, phone_addr, h) = connected_phone(&shared, 66, timeout);
+        // Pings keep the session alive past the timeout.
+        let mut out = [0u8; MAX_DATAGRAM];
+        let n = encode(&Packet::Ping { id: 1, t0: 1 }, &mut out).unwrap();
+        for _ in 0..6 {
+            pc.send_to(&out[..n], phone_addr).unwrap();
+            thread::sleep(Duration::from_millis(100));
+        }
+        assert!(shared.peer.get().is_some());
+        // Then silence: back to searching, a new hello arrives.
+        let start = Instant::now();
+        assert!(wait_for(&pc, |d, _| matches!(decode(d), Ok(Packet::Hello { .. }))).is_some());
+        assert!(start.elapsed() >= Duration::from_millis(250));
+        shared.stop.store(true, Ordering::Relaxed);
+        h.join().unwrap();
+    }
+
+    #[test]
     fn stop_from_the_computer_returns_to_searching() {
         let shared = Arc::new(Shared::default());
-        let (pc, phone_addr, h) = connected_phone(&shared, 91);
+        let (pc, phone_addr, h) = connected_phone(&shared, 91, PEER_TIMEOUT);
         let mut out = [0u8; MAX_DATAGRAM];
         // A stop for another session is ignored.
         let n = encode(&Packet::Stop { session_id: 1 }, &mut out).unwrap();
@@ -302,7 +363,13 @@ mod tests {
         thread::sleep(Duration::from_millis(150));
         assert!(shared.peer.get().is_some());
 
+        // A stop with the right session from someone other than the computer is ignored too.
         let n = encode(&Packet::Stop { session_id: 91 }, &mut out).unwrap();
+        let stranger = UdpLink::bind(0).unwrap();
+        stranger.send_to(&out[..n], phone_addr).unwrap();
+        thread::sleep(Duration::from_millis(150));
+        assert!(shared.peer.get().is_some());
+
         pc.send_to(&out[..n], phone_addr).unwrap();
         // Searching again: a new hello arrives.
         assert!(wait_for(&pc, |d, _| matches!(decode(d), Ok(Packet::Hello { .. }))).is_some());

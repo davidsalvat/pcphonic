@@ -29,6 +29,8 @@ pub use host::{CaptureHandle, open};
 /// A mapped capture time later than this before "now" is treated as bogus and replaced by the
 /// fallback (real input latency is a few tens of milliseconds).
 const MAX_PLAUSIBLE_AGE_US: u64 = 500_000;
+/// A mapped capture time up to this far after "now" is clamped to now instead of rejected.
+const MAX_FUTURE_US: u64 = 2_000;
 
 /// What the audio system granted when the stream was opened.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -78,18 +80,33 @@ impl CallbackState {
 
     /// Handles one burst of mono samples.
     ///
+    /// `frames_read` is AAudio's `framesRead` read inside the callback: it already includes this
+    /// burst, so the burst starts at `frames_read - samples.len()` in the timestamp's position
+    /// domain (frames AAudio discarded without delivering, after an overflow or the MMAP
+    /// start-up catch-up, are counted there). When it is unavailable or smaller than the burst,
+    /// our own count of delivered frames is used instead.
     /// `timestamp` is AAudio's `(frame_position, time_ns)` on `CLOCK_MONOTONIC` when available;
     /// `now_us` is the phone monotonic clock at callback time. Returns `true` when at least one
     /// whole frame was queued (and the send thread was woken).
     pub fn on_burst(
         &mut self,
         samples: &[i16],
+        frames_read: Option<i64>,
         timestamp: Option<(i64, i64)>,
         now_us: u64,
     ) -> bool {
+        let burst = i64::try_from(samples.len()).unwrap_or(i64::MAX);
+        let first_frame = frames_read
+            .filter(|&r| r >= burst)
+            .map_or(self.next_frame, |r| r - burst);
         let first_us = timestamp
-            .and_then(|(pos, ns)| first_sample_time_us(pos, ns, self.next_frame))
-            .filter(|&t| t <= now_us && now_us - t <= MAX_PLAUSIBLE_AGE_US);
+            .and_then(|(pos, ns)| first_sample_time_us(pos, ns, first_frame))
+            // A mapped time slightly in the future is rounding/jitter between the two clocks
+            // reads: clamp it to now.
+            .filter(|&t| {
+                t <= now_us + MAX_FUTURE_US && now_us.saturating_sub(t) <= MAX_PLAUSIBLE_AGE_US
+            })
+            .map(|t| t.min(now_us));
         let first_us = match first_us {
             Some(t) => t,
             None => {
@@ -101,9 +118,8 @@ impl CallbackState {
             }
         };
         self.capture.push_samples(samples, first_us);
-        self.next_frame = self
-            .next_frame
-            .saturating_add(i64::try_from(samples.len()).unwrap_or(i64::MAX));
+        // Stay in AAudio's position domain for the fallback path.
+        self.next_frame = first_frame.saturating_add(burst);
         let total = self.pending + samples.len();
         self.pending = total % self.frame_len;
         let whole_frame = total >= self.frame_len;
@@ -236,7 +252,9 @@ mod android {
                     .timestamp(Clockid::Monotonic)
                     .ok()
                     .map(|t| (t.frame_position, t.time_nanoseconds));
-                state.on_burst(samples, ts, clock::now_us());
+                // framesRead already includes this burst on both the MMAP and legacy paths.
+                let frames_read = Some(stream.frames_read());
+                state.on_burst(samples, frames_read, ts, clock::now_us());
                 AudioCallbackResult::Continue
             }))
             .error_callback(Box::new(move |_stream, _error| {
@@ -350,12 +368,12 @@ mod tests {
         let (mut s, mut send, counters) = state(480);
         // Frame 0 was captured at 10.000 s; bursts of 240 samples (5 ms).
         let ts = Some((0i64, 10_000_000_000i64));
-        assert!(!s.on_burst(&[0; 240], ts, 10_020_000));
-        assert!(s.on_burst(&[0; 240], ts, 10_025_000));
+        assert!(!s.on_burst(&[0; 240], None, ts, 10_020_000));
+        assert!(s.on_burst(&[0; 240], None, ts, 10_025_000));
         // Later timestamp reported for a later frame position: same mapping.
         let ts2 = Some((480i64, 10_010_000_000i64));
-        assert!(!s.on_burst(&[0; 240], ts2, 10_030_000));
-        assert!(s.on_burst(&[0; 240], ts2, 10_035_000));
+        assert!(!s.on_burst(&[0; 240], None, ts2, 10_030_000));
+        assert!(s.on_burst(&[0; 240], None, ts2, 10_035_000));
         assert_eq!(capture_times(&mut send), vec![10_000_000, 10_010_000]);
         assert_eq!(counters.timestamp_fallbacks.load(Ordering::Relaxed), 0);
     }
@@ -363,7 +381,7 @@ mod tests {
     #[test]
     fn missing_timestamp_falls_back_to_callback_time_minus_burst() {
         let (mut s, mut send, counters) = state(480);
-        assert!(s.on_burst(&[0; 480], None, 5_000_000));
+        assert!(s.on_burst(&[0; 480], None, None, 5_000_000));
         assert_eq!(capture_times(&mut send), vec![5_000_000 - 10_000]);
         assert_eq!(counters.timestamp_fallbacks.load(Ordering::Relaxed), 1);
     }
@@ -372,9 +390,9 @@ mod tests {
     fn implausible_timestamp_falls_back() {
         let (mut s, mut send, counters) = state(480);
         // In the future relative to the callback.
-        assert!(s.on_burst(&[0; 480], Some((0, 9_000_000_000)), 5_000_000));
+        assert!(s.on_burst(&[0; 480], None, Some((0, 9_000_000_000)), 5_000_000));
         // Far in the past (2 s before the callback).
-        assert!(s.on_burst(&[0; 480], Some((480, 3_000_000_000)), 5_010_000));
+        assert!(s.on_burst(&[0; 480], None, Some((480, 3_000_000_000)), 5_010_000));
         assert_eq!(
             capture_times(&mut send),
             vec![5_000_000 - 10_000, 5_010_000 - 10_000]
@@ -393,10 +411,40 @@ mod tests {
             start.elapsed()
         });
         let mut s = CallbackState::new(cap, 480, waiter.thread().clone(), counters);
-        assert!(!s.on_burst(&[0; 100], None, 1_000_000));
-        assert!(s.on_burst(&[0; 380], None, 1_010_000));
+        assert!(!s.on_burst(&[0; 100], None, None, 1_000_000));
+        assert!(s.on_burst(&[0; 380], None, None, 1_010_000));
         let waited = waiter.join().unwrap();
         assert!(waited < std::time::Duration::from_secs(4), "{waited:?}");
+    }
+
+    /// AAudio discarded 960 frames before the first delivered burst (MMAP catch-up): the
+    /// position domain starts at 960, not 0. `frames_read` (which includes the burst) is used.
+    #[test]
+    fn frames_read_places_the_burst_in_aaudio_position_domain() {
+        let (mut s, mut send, counters) = state(480);
+        // Frame 960 was captured at 10.000 s.
+        let ts = Some((960i64, 10_000_000_000i64));
+        assert!(s.on_burst(&[0; 480], Some(960 + 480), ts, 10_030_000));
+        // Another overflow skipped 480 frames: next burst starts at 1920.
+        assert!(s.on_burst(&[0; 480], Some(1920 + 480), ts, 10_050_000));
+        // No usable frames_read: our counter continues from the last AAudio position (2400).
+        assert!(s.on_burst(&[0; 480], Some(10), ts, 10_060_000));
+        assert_eq!(
+            capture_times(&mut send),
+            vec![10_000_000, 10_020_000, 10_030_000]
+        );
+        assert_eq!(counters.timestamp_fallbacks.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn slightly_future_time_is_clamped_to_now() {
+        let (mut s, mut send, counters) = state(480);
+        // Maps to 5.001 s while the callback reads 5.000 s: clamped, not a fallback.
+        assert!(s.on_burst(&[0; 480], Some(480), Some((0, 5_001_000_000)), 5_000_000));
+        // 3 ms in the future: rejected.
+        assert!(s.on_burst(&[0; 480], Some(960), Some((480, 5_013_000_000)), 5_010_000));
+        assert_eq!(capture_times(&mut send), vec![5_000_000, 5_000_000]);
+        assert_eq!(counters.timestamp_fallbacks.load(Ordering::Relaxed), 1);
     }
 
     #[test]
