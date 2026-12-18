@@ -8,18 +8,22 @@
 //! average before being compared with the target. The sawtooth's mean sits half a frame
 //! below its peak, which the comparison compensates for.
 //!
-//! **Adaptive target.** The target starts at the configured (base) depth. Every stored frame
-//! feeds an [`ArrivalSpread`] estimate (how much later than the earliest frames the latest
-//! ones arrive over the last 3 s); the target becomes
-//! `clamp(round(spread / frame) + 1, base, max)`, so a regular stream keeps the base
-//! target and wifi that delivers audio in clumps raises it within the clump that shows it.
-//! A raised target does not add delay by itself: the underrun wait (the playhead waits for a
-//! late stream instead of skipping) adds exactly what the late frames needed, and the raised
-//! target stops shedding from throwing that delay away again. When the spread leaves the
-//! window the target falls back and the excess is drained by dropping one sample every
-//! `correction_interval / FAST_DRAIN_DIV` samples (1 % faster playback, no silence) instead
-//! of shedding whole frames. A steady regular stream never leaves the base target, so it
-//! behaves exactly as without adaptation.
+//! **Adaptive target.** The target starts at the configured (base) depth. Every frame feeds
+//! an [`ArrivalSpread`] estimate (how much later than the earliest frames the latest ones
+//! arrive over the last 3 s); the target becomes `clamp(round(spread / frame) + 1, base, max)`,
+//! so a regular stream keeps the base target and wifi that delivers audio in clumps raises
+//! it within the clump that shows it. The raised target is the depth a clump brings (the
+//! *peak*): it sets the start depth and the shedding limit, and suspends shedding.
+//!
+//! While adapting, the steady delay is set by the buffer's *trough* instead of its mean: a
+//! `DepthRange` keeps the lowest and highest depth of the last 500 ms, repeats (at the
+//! drift-correction rate) only while less than `LOW_WATER_FRAMES` is in hand before a
+//! clump, and drains while more than a frame above that and the peak exceeds the target.
+//! Steering the mean to a peak-sized target would keep half a clump of needless delay.
+//! When the spread leaves the window the target falls back and the excess is drained at
+//! 2 % (one sample per `correction_interval / FAST_DRAIN_DIV`), and pauses are skipped whole
+//! (see `QUIET_PEAK`), never silenced. A steady regular stream never leaves the base
+//! target, so it behaves exactly as without adaptation.
 //!
 //! Real-time contract: `push` and `fill` allocate nothing, take no locks, log nothing and do
 //! no I/O. `fill`'s work is bounded by `out.len()` plus at most `capacity` skipped frames;
@@ -54,21 +58,99 @@ const SHED_EXCESS_FRAMES: f32 = 2.0;
 /// this are rarer than the delay they would cost.
 const MAX_TARGET_FRAMES: usize = 14;
 
-/// Frames of headroom between the arrival spread and the target. The controller keeps the low
-/// point of the depth sawtooth about one frame under the target (see [`REPEAT_MARGIN_DIV`]),
-/// so a target of `spread + 1` frames still has the latest frame in hand when it is due. By
-/// the same rule the base target already absorbs `base - 1` frames of spread: only spread
-/// beyond that raises the target, and a regular stream never does.
+/// Frames of headroom between the arrival spread and the target (the start depth and
+/// shedding limit while adapting). On the base target the mean-depth controller keeps the
+/// low point about one frame under the target (see [`REPEAT_MARGIN_DIV`]), so the base
+/// already absorbs `base - 1` frames of spread: only spread beyond that raises the target,
+/// and a regular stream never does. While adapting, the trough is steered separately (see
+/// [`LOW_WATER_FRAMES`]), so this headroom costs no steady delay.
 const SPREAD_HEADROOM_FRAMES: usize = 1;
 
 /// While adapting, excess delay is drained `FAST_DRAIN_DIV` times faster than drift
-/// correction: one sample every 100 at the usual interval of 1 000, i.e. playback 1 % fast,
-/// removing 10 ms of delay per second without silence.
-const FAST_DRAIN_DIV: u32 = 10;
+/// correction: one sample every 50 at the usual interval of 1 000, i.e. playback 2 % fast,
+/// removing 20 ms of delay per second without silence. Dropping single samples is a crude
+/// resampling: 2 % raises the pitch by about a third of a semitone for the few seconds a
+/// drain lasts, below what listeners notice on speech without a reference, and it never
+/// cuts. Pauses go much faster (see [`QUIET_PEAK`]).
+const FAST_DRAIN_DIV: u32 = 20;
 
-/// Fast draining applies only when the smoothed depth is more than this many frames above
-/// target; closer than that, normal drift correction finishes the job.
-const FAST_DRAIN_BAND_FRAMES: f32 = 1.0;
+/// While adapting, corrections steer the buffer's trough (the lowest depth over the last
+/// [`WATER_BLOCKS`] blocks, i.e. what is still in hand just before a clump lands) to this
+/// many frames. The target, sized from the arrival spread, is the *peak* a clump brings, so
+/// steering the mean to it would keep half a clump of needless delay.
+const LOW_WATER_FRAMES: f32 = 1.0;
+
+/// Depth-range blocks: 10 frames (100 ms) each, 5 of them (500 ms, several clump cycles).
+const WATER_BLOCK_FRAMES: usize = 10;
+const WATER_BLOCKS: usize = 5;
+
+/// A frame whose peak stays below this (-40 dBFS) is a pause: while the excess delay is
+/// more than two frames, such frames are skipped whole. Joining two near-silent frames is
+/// inaudible and removes 10 ms at once.
+const QUIET_PEAK: i16 = 328;
+
+/// Lowest and highest depth (samples) over the last [`WATER_BLOCKS`] blocks of output.
+/// Fixed array: no allocation; O([`WATER_BLOCKS`]) per query or shift, O(1) per sample.
+#[derive(Debug)]
+struct DepthRange {
+    blocks: [(i64, i64); WATER_BLOCKS],
+    /// Blocks filled since the last clear (the range is valid once all are).
+    filled: usize,
+    slot: usize,
+    /// Samples left in the current block.
+    left: usize,
+    block_len: usize,
+}
+
+impl DepthRange {
+    fn new(frame_len: usize) -> Self {
+        Self {
+            blocks: [(0, 0); WATER_BLOCKS],
+            filled: 0,
+            slot: 0,
+            left: 0,
+            block_len: WATER_BLOCK_FRAMES * frame_len,
+        }
+    }
+
+    fn clear(&mut self) {
+        self.filled = 0;
+        self.left = 0;
+    }
+
+    fn record(&mut self, depth: i64) {
+        if self.left == 0 {
+            self.slot = (self.slot + 1) % WATER_BLOCKS;
+            self.blocks[self.slot] = (depth, depth);
+            self.filled = (self.filled + 1).min(WATER_BLOCKS);
+            self.left = self.block_len;
+        } else {
+            let b = &mut self.blocks[self.slot];
+            b.0 = b.0.min(depth);
+            b.1 = b.1.max(depth);
+        }
+        self.left -= 1;
+    }
+
+    /// The whole window moved by `delta` samples (a drop, repeat or skipped frame).
+    fn shift(&mut self, delta: i64) {
+        for b in &mut self.blocks {
+            b.0 += delta;
+            b.1 += delta;
+        }
+    }
+
+    /// `(low, high)` once a full window has been seen.
+    fn range(&self) -> Option<(i64, i64)> {
+        (self.filled == WATER_BLOCKS).then(|| {
+            self.blocks
+                .iter()
+                .fold((i64::MAX, i64::MIN), |(lo, hi), b| {
+                    (lo.min(b.0), hi.max(b.1))
+                })
+        })
+    }
+}
 
 /// What one call to [`Playout::fill`] did.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -77,7 +159,8 @@ pub struct FillReport {
     pub frames_played: u32,
     /// Frames that did not arrive in time and were played as silence.
     pub frames_missing: u32,
-    /// Input samples skipped by the one-sample drift correction (to reduce delay).
+    /// Input samples skipped to reduce delay: one-sample drift correction and draining, plus
+    /// whole quiet frames skipped while draining.
     pub samples_dropped: u32,
     /// Output samples repeated by the one-sample drift correction (to increase delay).
     pub samples_duplicated: u32,
@@ -114,6 +197,10 @@ pub struct Playout {
     /// at the fast-drain rate, so the excess is drained instead of cut.
     limit: f32,
     last_resyncs: u32,
+    /// Trough and peak of the depth, steered while adapting.
+    water: DepthRange,
+    /// Set by `fill`: the target is raised or the excess is still draining.
+    adapting: bool,
 }
 
 impl Playout {
@@ -136,6 +223,8 @@ impl Playout {
             spread: ArrivalSpread::new(frame_len),
             limit: (base * frame_len) as f32,
             last_resyncs,
+            water: DepthRange::new(frame_len),
+            adapting: false,
             jitter,
         }
     }
@@ -176,6 +265,7 @@ impl Playout {
         self.jitter.set_target(self.base);
         self.limit = (self.base * self.current.len()) as f32;
         self.last_resyncs = self.jitter.resyncs();
+        self.water.clear();
     }
 
     /// Current delay in samples: stored frames plus the unread part of the current frame.
@@ -191,8 +281,8 @@ impl Playout {
         self.retarget();
         self.update_limit(out.len());
         let target = (self.jitter.target() * self.current.len()) as f32;
-        // Raised target, or still draining after it fell: excess delay goes fast.
-        let adapting = self.jitter.target() > self.base || self.limit > target;
+        // Raised target, or still draining after it fell: steer the trough, drain fast.
+        self.adapting = self.jitter.target() > self.base || self.limit > target;
         let mut i = 0;
         while i < out.len() {
             if !self.ensure_frame(&mut report) {
@@ -200,25 +290,25 @@ impl Playout {
                 report.samples_silent += (out.len() - i) as u32;
                 break;
             }
-            self.smoothed += (self.depth_samples() as f32 - self.smoothed) * SMOOTHING;
+            let depth = self.depth_samples();
+            self.smoothed += (depth as f32 - self.smoothed) * SMOOTHING;
+            self.water.record(depth as i64);
             self.since_correction += 1;
-            // The mean of the sawtooth is half a frame below its peak.
-            let error = self.smoothed + fl / 2.0 - target;
-            let mut drop_now = adapting
-                && self.since_correction >= self.drain_interval
-                && error > FAST_DRAIN_BAND_FRAMES * fl;
-            let mut repeat_now = false;
-            if drop_now {
-                self.since_correction = 0;
+            let (drop_now, repeat_now) = if self.adapting {
+                self.steer_trough(target)
             } else if self.since_correction >= self.correction_interval {
                 self.since_correction = 0;
-                drop_now = error > fl / 2.0;
-                repeat_now = error < -fl / REPEAT_MARGIN_DIV;
-            }
+                // The mean of the sawtooth is half a frame below its peak.
+                let error = self.smoothed + fl / 2.0 - target;
+                (error > fl / 2.0, error < -fl / REPEAT_MARGIN_DIV)
+            } else {
+                (false, false)
+            };
             if drop_now {
                 // Skip one input sample.
                 self.pos += 1;
                 report.samples_dropped += 1;
+                self.water.shift(-1);
                 if !self.ensure_frame(&mut report) {
                     out[i..].fill(0);
                     report.samples_silent += (out.len() - i) as u32;
@@ -229,12 +319,69 @@ impl Playout {
             if repeat_now {
                 // Emit this sample again on the next output slot.
                 report.samples_duplicated += 1;
+                self.water.shift(1);
             } else {
                 self.pos += 1;
             }
             i += 1;
         }
         report
+    }
+
+    /// Correction while adapting, from the depth's trough and peak over the last 500 ms (no
+    /// sawtooth ripple, so no drop/repeat alternation within a clump cycle). Returns
+    /// `(drop, repeat)`.
+    ///
+    /// - Repeat (drift-correction rate) while the trough is under [`LOW_WATER_FRAMES`]: less
+    ///   than a frame in hand when a clump is due.
+    /// - Drain fast while the trough is more than a frame above that *and* the peak is more
+    ///   than a frame above the target. The peak condition keeps, while the target is still
+    ///   raised, the delay a returning clump would need (calm after clumps: trough = peak).
+    /// - Otherwise nothing.
+    fn steer_trough(&mut self, target: f32) -> (bool, bool) {
+        let fl = self.current.len() as f32;
+        let Some((low, high)) = self.water.range() else {
+            return (false, false);
+        };
+        let low_water = LOW_WATER_FRAMES * fl;
+        if self.since_correction >= self.drain_interval
+            && low as f32 > low_water + fl
+            && high as f32 > target + fl
+        {
+            self.since_correction = 0;
+            return (true, false);
+        }
+        if self.since_correction >= self.correction_interval {
+            self.since_correction = 0;
+            return (false, (low as f32) < low_water);
+        }
+        (false, false)
+    }
+
+    /// While draining a clear excess (trough and peak both two frames above where they
+    /// settle), skips the next stored frame whole if it is a pause. Returns `true` if it did.
+    fn skip_quiet_frame(&mut self) -> bool {
+        if !self.adapting {
+            return false;
+        }
+        let fl = self.current.len() as f32;
+        let target = (self.jitter.target() * self.current.len()) as f32;
+        let Some((low, high)) = self.water.range() else {
+            return false;
+        };
+        if (low as f32) <= LOW_WATER_FRAMES * fl + 2.0 * fl || (high as f32) <= target + 2.0 * fl {
+            return false;
+        }
+        let quiet = self.jitter.peek_next().is_some_and(|f| {
+            f.iter()
+                .all(|s| s.unsigned_abs() <= QUIET_PEAK.unsigned_abs())
+        });
+        if quiet && self.jitter.skip_one() {
+            self.water.shift(-(self.current.len() as i64));
+            self.smoothed -= fl;
+            return true;
+        }
+        false
     }
 
     /// Target from the arrival spread: base plus the spread the base does not absorb.
@@ -282,12 +429,16 @@ impl Playout {
             return true;
         }
         self.shed_excess(report);
+        if self.skip_quiet_frame() {
+            report.samples_dropped += self.current.len() as u32;
+        }
         match self.jitter.pop_into(&mut self.current) {
             Pop::Frame => report.frames_played += 1,
             Pop::Missing => report.frames_missing += 1,
             Pop::Underrun => report.frames_underrun += 1,
             Pop::Buffering => {
                 self.smoothed_ready = false;
+                self.water.clear();
                 return false;
             }
         }
@@ -322,6 +473,8 @@ impl Playout {
             }
         }
         report.frames_shed += shed;
+        self.water
+            .shift(-i64::from(shed) * self.current.len() as i64);
         self.smoothed = (self.smoothed - fl * shed as f32).max(0.0);
     }
 }
@@ -661,6 +814,7 @@ mod tests {
         /// Frames of silence the listener heard (lost, waiting for a late stream, or shed).
         silence: u32,
         shed: u32,
+        repeated: u32,
         target: usize,
         depth: usize,
     }
@@ -679,7 +833,17 @@ mod tests {
     fn simulate_from(
         p: &mut Playout,
         periods: std::ops::Range<u32>,
+        arrivals: impl FnMut(u32) -> Vec<u32>,
+    ) -> Vec<Period> {
+        simulate_content(p, periods, arrivals, ramp)
+    }
+
+    /// Like [`simulate_from`], with frame `seq` carrying `content(seq)`.
+    fn simulate_content(
+        p: &mut Playout,
+        periods: std::ops::Range<u32>,
         mut arrivals: impl FnMut(u32) -> Vec<u32>,
+        content: impl Fn(u32) -> Vec<i16>,
     ) -> Vec<Period> {
         let mut out = vec![0i16; FL];
         let mut started = false;
@@ -687,7 +851,7 @@ mod tests {
         for period in periods {
             for seq in arrivals(period) {
                 assert_eq!(
-                    p.push(seq, &ramp(seq), u64::from(period) * FL as u64),
+                    p.push(seq, &content(seq), u64::from(period) * FL as u64),
                     Push::Stored,
                     "seq {seq}"
                 );
@@ -702,6 +866,7 @@ mod tests {
             trace.push(Period {
                 silence: r.frames_missing + r.frames_underrun + r.frames_shed + silent_after_start,
                 shed: r.frames_shed,
+                repeated: r.samples_duplicated,
                 target: p.target_frames(),
                 depth: p.jitter_mut().depth(),
             });
@@ -767,12 +932,12 @@ mod tests {
             "target {:?}",
             calm_trace[300].target
         );
-        // The extra delay is gone (depth within a frame of base) within 10 s (measured 8.5 s:
-        // the window, then about 8 frames drained at 10 ms per second).
+        // The extra delay is gone (depth within a frame of base) within 8 s even with no pause
+        // to skip: the 3 s hold, then about 9 frames drained at 20 ms per second.
         assert!(
-            calm_trace[1_000..].iter().all(|t| t.depth <= 3),
+            calm_trace[800..].iter().all(|t| t.depth <= 3),
             "depth {}",
-            calm_trace[1_000].depth
+            calm_trace[800].depth
         );
     }
 
@@ -789,9 +954,10 @@ mod tests {
         });
         let total = silence(&trace);
         // A switch to clumps after 5 s of calm finds part of the delay still there (3 s hold,
-        // then draining), so it costs about 2 frames (measured 10 in total); the old
-        // fixed target lost about 60 frames per second instead.
-        assert!(total <= 15, "silence {total}");
+        // then 2 s draining at 20 ms/s), so it costs about 4 frames (measured 21 in total).
+        // That is the price of removing the excess quickly once calm; the old fixed target
+        // lost about 60 frames per second instead.
+        assert!(total <= 25, "silence {total}");
         assert_eq!(trace.iter().map(|t| t.shed).sum::<u32>(), 0, "shed");
     }
 
@@ -861,6 +1027,76 @@ mod tests {
         assert_eq!(target_with_late_frames(6), 7);
     }
 
+    /// Clumps of about 11 frames every ~110 ms as on the device: everything sent so far lands
+    /// 10 or 11 periods after the previous clump (the frames inside a clump arrive 0..11
+    /// periods late).
+    fn device_clumps() -> impl FnMut(u32) -> Vec<u32> {
+        let mut rng = 777u32;
+        let mut next_release = 10u32;
+        let mut sent = 0u32;
+        move |k| {
+            if k != next_release {
+                return Vec::new();
+            }
+            rng = rng.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            next_release += 10 + (rng >> 16) % 2;
+            let arrivals = (sent..=k).collect();
+            sent = k + 1;
+            arrivals
+        }
+    }
+
+    #[test]
+    fn clumps_keep_only_a_frame_or_two_in_hand_and_do_not_creep() {
+        let mut p = desktop();
+        let trace = simulate(&mut p, 6_000, device_clumps());
+        assert_eq!(silence(&trace[100..]), 0, "no cuts once adapted");
+        assert_eq!(trace.iter().map(|t| t.shed).sum::<u32>(), 0, "shed");
+        // The buffer's trough (frames in hand just before a clump lands) is what delays every
+        // frame beyond the clump itself: at most 2 frames, from 30 s to 60 s.
+        let worst_trough = trace[3_000..]
+            .chunks(22)
+            .map(|c| c.iter().map(|t| t.depth).min().unwrap())
+            .max()
+            .unwrap();
+        assert!(worst_trough <= 2, "trough {worst_trough} frames");
+        // No creep: the mean depth of the last 10 s is not above that of 20..30 s.
+        let mean = |r: &[Period]| r.iter().map(|t| t.depth as f64).sum::<f64>() / r.len() as f64;
+        let (early, late) = (mean(&trace[2_000..3_000]), mean(&trace[5_000..6_000]));
+        assert!(
+            late <= early + 0.5,
+            "depth crept from {early:.2} to {late:.2}"
+        );
+        // Repeats are rare once settled (the old law repeated 48 samples every second).
+        let repeats: u32 = trace[5_000..].iter().map(|t| t.repeated).sum();
+        assert!(repeats <= 48, "{repeats} repeats in the last 10 s");
+    }
+
+    /// Speech-like content: 200 ms of voice, 200 ms of near silence (a pause).
+    fn speech(seq: u32) -> Vec<i16> {
+        if (seq / 20) % 2 == 0 {
+            ramp(seq)
+        } else {
+            vec![50; FL]
+        }
+    }
+
+    #[test]
+    fn pauses_after_clumps_remove_the_excess_quickly_without_silence() {
+        let mut p = desktop();
+        let clumpy = simulate_content(&mut p, 0..2_000, clumped, speech);
+        let calm_trace = simulate_content(&mut p, 2_000..3_000, calm, speech);
+        assert_eq!(silence(&clumpy[20..]), 0);
+        assert_eq!(silence(&calm_trace), 0, "no silence while draining");
+        // The 3 s hold keeps the delay in case clumps come back; after it, pauses are skipped
+        // a frame at a time: back to within a frame of base right as the hold ends (measured
+        // 2.8 s after calm; with voice only, 5.7 s).
+        assert!(
+            calm_trace[450..].iter().all(|t| t.depth <= 3),
+            "depth {:?}",
+            calm_trace[450..].iter().map(|t| t.depth).max()
+        );
+    }
     #[test]
     fn reset_returns_to_the_base_target() {
         let mut p = desktop();

@@ -61,7 +61,7 @@ impl ArrivalSpread {
     }
 
     /// Records that frame `seq`, accepted by the jitter buffer, arrived at `now` (samples, on
-    /// any steady clock). A lateness more than [`JUMP_FRAMES`] away means the stream
+    /// any steady clock). A lateness more than `JUMP_FRAMES` away means the stream
     /// restarted: the estimate starts over from this frame.
     pub fn observe(&mut self, seq: u32, now: u64) {
         let d = match self.lateness(seq, now) {

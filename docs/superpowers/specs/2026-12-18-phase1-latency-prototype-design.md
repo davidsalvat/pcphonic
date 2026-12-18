@@ -169,6 +169,14 @@ Unknown kinds and versions are ignored (counted, not fatal).
 > 100 ms clumps play without cuts at target 10 (~+30 ms mean depth); the delay returns to base within ~9 s of calm.
 > The per-second line, CSV (`target_frames`, last column) and JSON summary (`target_frames_mean`,
 > `target_frames_max`, `target_raised_seconds`) report it.
+>
+> Correction after the next device run: "a raised target adds no delay by itself" was wrong. The 1/1000 repeat
+> path steered the *mean* depth to the peak-sized target and kept about half a clump (~60–70 ms) of needless delay,
+> climbing at 1 ms/s. While adapting, corrections now steer the buffer's *trough* (lowest depth over the last
+> 500 ms): repeat only while less than 1 frame is in hand before a clump; drain while the trough is above 2 frames
+> and the peak above target + 1. The target remains the start depth and shedding limit. The drain is now 2 % (one
+> sample per 50, 20 ms/s), and frames quieter than −40 dBFS are skipped whole while the excess exceeds 2 frames.
+> Simulated device-like clumps (11 frames every 100–110 ms, 300 s): no silence, trough ≤ 1 frame, flat mean depth.
 
 ### 5.5 Logs and privacy
 

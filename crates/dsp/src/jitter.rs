@@ -233,6 +233,16 @@ impl JitterBuffer {
         }
     }
 
+    /// The next frame to play, if it is already stored (and playback has started).
+    pub fn peek_next(&self) -> Option<&[i16]> {
+        if !self.playing {
+            return None;
+        }
+        let slot = self.slot_of(self.next_seq);
+        (self.tags[slot] == Some(self.next_seq))
+            .then(|| &self.slots[slot * self.frame_len..(slot + 1) * self.frame_len])
+    }
+
     /// Advances past the oldest expected sequence number without playing it, discarding
     /// the frame if one is stored. Used to shed excess delay. Returns `true` only when a
     /// stored frame was actually discarded; does nothing (returns `false`) when not playing.
@@ -554,6 +564,17 @@ mod tests {
         assert_eq!(jb.depth(), 0);
     }
 
+    #[test]
+    fn peek_next_shows_the_next_stored_frame_only() {
+        let mut jb = JitterBuffer::new(8, FL, 1);
+        jb.push(0, &frame(1));
+        assert_eq!(jb.peek_next(), None, "not playing yet");
+        jb.push(2, &frame(3));
+        assert_eq!(pop(&mut jb).0, Pop::Frame);
+        assert_eq!(jb.peek_next(), None, "seq 1 is missing");
+        assert_eq!(pop(&mut jb).0, Pop::Missing);
+        assert_eq!(jb.peek_next(), Some(&frame(3)[..]));
+    }
     #[test]
     fn reset_returns_to_buffering() {
         let mut jb = JitterBuffer::new(8, FL, 1);
