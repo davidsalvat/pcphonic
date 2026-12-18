@@ -51,7 +51,7 @@ Planned (see `docs/DESIGN.md` §9): `ui/` (Tauri desktop UI), `tools/netsim`, `t
 - Android on the phone: `/dev-android`
 - New diagnostic check: `/new-diagnostic`
 - New feature (screen, gamepad…): `/new-module`
-- Measure delay: `/measure-latency` (once `tools/latency-rig` exists)
+- Measure delay: `/measure-latency` (phase 1: `pcphonic-desktop run` and `measure`; `tools/latency-rig` later)
 - Audio that sounds bad: `/debug-audio`
 - Prepare a new PC for development: `/setup-env`
 

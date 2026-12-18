@@ -26,7 +26,8 @@ The Tauri app (`cargo tauri dev`, `ui/`) arrives in a later phase; until then ig
    Guest networks and routers with client isolation block discovery whatever the firewall says.
    If nothing is heard from a phone for 15 s the binary prints a one-off hint saying this.
 4. Discord (or any app) uses "CABLE Output (VB-Audio Virtual Cable)" as its microphone.
-5. Stop with Ctrl+C: it tells the phone to stop, prints the session summary and writes `<out-dir>/<UTC timestamp>.csv`
-   (one row per second) and `.json` (config + summary). If the process cannot receive Ctrl+C
+5. Stop with Ctrl+C: it tells the phone to stop, prints the session summary and writes
+   `<out-dir>/<UTC timestamp>.csv` (one row per second) and `.json` (config + summary). If the
+   process cannot receive Ctrl+C
    (e.g. started from Git Bash in the background), the summary is lost but the CSV is complete.
 6. If the build fails, show the first full `rustc` error, not the end of the log.

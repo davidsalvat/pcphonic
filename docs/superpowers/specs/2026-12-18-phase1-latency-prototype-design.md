@@ -105,6 +105,8 @@ time of the first sample at the microphone as reported by AAudio's timestamp), `
 `sample_rate: u32`, `samples: u16`, then `samples` × `i16` PCM mono. 10 ms at 48 kHz = 480 samples = 960 bytes of
 payload, well under one wifi MTU.
 
+> Implementation note: phase 1 uses 10 ms frames only; 20 ms frames are deferred to Opus in phase 3.
+
 Clock ping/pong (kinds 3/4): `id: u32`, `t0`, `t1`, `t2` (`u64` µs) — exactly `crates/sync::clock::Sample`.
 The PC initiates 10 pings/s for the first 5 s, then 2/s.
 
@@ -123,6 +125,7 @@ Unknown kinds and versions are ignored (counted, not fatal).
   acquires `WifiManager.WifiLock` in `WIFI_MODE_FULL_LOW_LATENCY`, then calls the Rust engine `start(config)`.
 - `config`: input preset (`VoiceCommunication` or `Unprocessed`, switchable in a developer menu — risk in
   `DESIGN.md` §12), frame size (10 or 20 ms).
+  *Implementation note: phase 1 uses 10 ms only; 20 ms is deferred to Opus in phase 3.*
 - Rust engine: AAudio input stream, 48 kHz mono i16, `PerformanceMode::LowLatency`, requested `SharingMode::Exclusive`
   (falls back to shared; the granted mode is reported). Callback copies samples into preallocated frames in an SPSC
   ring together with the capture timestamp, nothing else. A send thread drains the ring, stamps `send_time_us` and
@@ -215,6 +218,8 @@ updates: the old text assumed the phase-4 setup with the phone speaker).
 
 Same room as the router, 5 GHz; then two rooms away. 10 ms and 20 ms frames. `VoiceCommunication` and `Unprocessed`.
 One 30-minute run with the screen off. Recorded in `docs/measurements/2026-12-phase1.md` with the raw files.
+
+> Implementation note: phase 1 uses 10 ms frames only; the 20 ms runs are deferred to Opus in phase 3.
 
 ## 7. Real-time rules applied
 
