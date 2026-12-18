@@ -130,7 +130,10 @@ impl MicSink for EngineSink {
 
     fn stream_ended(&mut self) {
         self.streaming = false;
-        end_phone_session(&mut self.net, &self.shared);
+        // The stream is over: a late frame of it must not play or mark the phone connected.
+        self.net.stop_stream();
+        self.shared.connected.store(false, Ordering::Relaxed);
+        self.shared.session.fetch_add(1, Ordering::Relaxed);
     }
 }
 
@@ -404,6 +407,11 @@ impl Control {
                 self.maybe_firewall_hint();
             }
             if now >= next_addrs {
+                // Handle a pending `PairingClosed` first, so a window that just closed by
+                // itself (e.g. too many wrong codes) is never re-opened by an address change.
+                while let Ok(e) = events.try_recv() {
+                    self.on_event(e);
+                }
                 next_addrs = now + ADDR_POLL;
                 self.poll_addresses();
             }
@@ -487,12 +495,15 @@ impl Control {
         if !last_seen_due(self.last_seen_written.get(fp).copied(), now) {
             return;
         }
-        self.last_seen_written.insert(*fp, now);
         let unix = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
         match phones::record_seen(&self.dir, fp, unix) {
-            Ok(list) => self.seen.note(&list),
+            Ok(list) => {
+                // Only after a good write: a failed one is retried at the next event.
+                self.last_seen_written.insert(*fp, now);
+                self.seen.note(&list);
+            }
             Err(e) => warn!("when the phone was last seen could not be saved: {e:#}"),
         }
     }
@@ -510,12 +521,13 @@ impl Control {
                 // retried next second, so a `forget` is never missed.
                 self.phones_mtime = mtime;
                 self.load_error_said = false;
-                let memory = self.trust.with_list(|l| l.clone());
-                let merged = self.seen.merge(&disk, &memory);
+                // Merged against the live list under the trust lock: a phone the server pairs
+                // at this very moment is seen by the merge and kept (never told it was
+                // forgotten).
+                let seen = &self.seen;
+                self.server
+                    .reload_trust_with(|memory| seen.merge(&disk, memory));
                 self.seen.note(&disk);
-                if merged != memory {
-                    self.server.reload_trust(merged);
-                }
             }
             Err(e) if !self.load_error_said => {
                 self.load_error_said = true;
@@ -587,6 +599,11 @@ impl Control {
 
     fn update_pairing(&mut self, ifs: &[NetIf]) {
         if !self.pairing_wanted {
+            return;
+        }
+        // The server closed the window by itself (pairing done or too many wrong codes) and its
+        // event is still on the way: never re-open it.
+        if self.pairing_open && !self.trust.window_open() {
             return;
         }
         let qr_addrs = netif::advertised_addrs(ifs, MAX_PAIRING_ADDRS);
@@ -663,6 +680,10 @@ mod tests {
         assert_eq!(shared.last_audio_us.load(Ordering::Relaxed), 1_010_000);
         s.stream_ended();
         assert_eq!(session(), 2);
+        assert!(!shared.connected.load(Ordering::Relaxed));
+        // A late frame of the ended stream neither plays nor marks the phone connected.
+        s.on_datagram(&frame(2), 1_020_000);
+        assert_eq!(stats.received.load(Ordering::Relaxed), 2);
         assert!(!shared.connected.load(Ordering::Relaxed));
     }
 

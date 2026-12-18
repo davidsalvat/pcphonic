@@ -42,9 +42,11 @@ windows = { version = "0.62", features = [
     "Win32_Security_Cryptography",
     "Win32_Foundation",
     "Win32_NetworkManagement_IpHelper",
+    # Ndis + WinSock: field types of MIB_IPINTERFACE_ROW (`cable protect`).
     "Win32_NetworkManagement_Ndis",
     "Win32_Networking_WinSock",
     "Win32_UI_Shell",
+    # Registry: SHELLEXECUTEINFOW (the elevated relaunch) is only defined with it.
     "Win32_System_Registry",
     "Win32_System_Threading",
 ] }

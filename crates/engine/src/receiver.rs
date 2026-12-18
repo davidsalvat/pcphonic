@@ -186,6 +186,15 @@ impl NetSide {
         self.stream_open
     }
 
+    /// The phone's Mic stream ended (it stopped or left): the session ends as
+    /// [`NetSide::end_session`], and any late frame of that stream is ignored until the next
+    /// accepted [`NetSide::start_stream`]. (A stream that only went silent keeps
+    /// `end_session`, so its audio can resume.)
+    pub fn stop_stream(&mut self) {
+        self.stream_open = false;
+        self.reset();
+    }
+
     /// Encodes a phase-1 clock-sync ping stamped `now_us` (PC clock) into `out`; returns its
     /// length (0 if `out` is too small).
     pub fn make_ping(&mut self, now_us: u64, out: &mut [u8]) -> usize {
@@ -995,5 +1004,23 @@ mod tests {
         let n = encode_clock_ping(1, 2, &mut ping).unwrap();
         assert_eq!(net.on_quic_datagram(&ping[..n], 0), NetEvent::Ignored);
         assert_eq!(stats.ignored.load(Ordering::Relaxed), 4);
+    }
+
+    #[test]
+    fn stopped_stream_ignores_late_frames_until_the_next_open() {
+        let (mut net, _audio, stats) = receiver(cfg());
+        assert!(net.start_stream(&mic_open(SAMPLE_RATE, FL as u16)));
+        assert_eq!(net.on_quic_datagram(&mic_frame(0, 1), 0), NetEvent::Audio);
+        net.stop_stream();
+        assert_eq!(net.on_quic_datagram(&mic_frame(1, 1), 0), NetEvent::Ignored);
+        assert_eq!(
+            stats.stream_frames.load(Ordering::Relaxed),
+            0,
+            "session ended"
+        );
+        // A silent stream that only ended its session (not the stream) still resumes.
+        assert!(net.start_stream(&mic_open(SAMPLE_RATE, FL as u16)));
+        net.end_session();
+        assert_eq!(net.on_quic_datagram(&mic_frame(2, 1), 0), NetEvent::Audio);
     }
 }

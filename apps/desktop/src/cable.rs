@@ -37,25 +37,29 @@ fn wide(s: &str) -> Vec<u16> {
 
 /// `cable protect` (with `elevated` set by the relaunched copy).
 pub fn protect(elevated: bool) -> anyhow::Result<()> {
+    if elevated {
+        // The elevated copy runs in its own console window, which closes when it exits: show
+        // the outcome, success or not, and wait before closing. (`apply` checks the cable.)
+        let result = apply();
+        if let Err(e) = &result {
+            println!("{e:#}");
+        }
+        win::pause_before_closing();
+        return result;
+    }
     if pick_tether(&netif::list()).is_none() {
         anyhow::bail!(NO_CABLE);
     }
-    if elevated || win::is_elevated() {
-        let result = apply();
-        if elevated {
-            // The elevated copy runs in its own console window, which closes when it exits.
-            win::pause_before_closing();
-        }
-        result
+    if win::is_elevated() {
+        return apply();
+    }
+    println!("Windows will ask for permission to change a network setting.");
+    let code = win::relaunch_elevated(ELEVATED_ARGS)?;
+    if code == 0 {
+        println!("Done: Windows will not use the phone's cable for this PC's internet.");
+        Ok(())
     } else {
-        println!("Windows will ask for permission to change a network setting.");
-        let code = win::relaunch_elevated(ELEVATED_ARGS)?;
-        if code == 0 {
-            println!("Done: Windows will not use the phone's cable for this PC's internet.");
-            Ok(())
-        } else {
-            anyhow::bail!("the setting could not be changed (see the window that opened)")
-        }
+        anyhow::bail!("the setting could not be changed (see the window that opened)")
     }
 }
 
