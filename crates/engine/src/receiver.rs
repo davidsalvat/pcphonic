@@ -268,6 +268,8 @@ impl AudioSide {
         let s = &self.stats;
         s.lost
             .fetch_add(u64::from(report.frames_missing), Ordering::Relaxed);
+        s.frames_skipped_quiet
+            .fetch_add(u64::from(report.frames_skipped_quiet), Ordering::Relaxed);
         s.frames_shed
             .fetch_add(u64::from(report.frames_shed), Ordering::Relaxed);
         // An underrun (the stream is late, nothing lost) is a dropout but not a loss.
@@ -544,6 +546,36 @@ mod tests {
         assert_eq!(target(), 2, "a new phone starts from the base target");
     }
 
+    #[test]
+    fn pauses_skipped_while_draining_are_counted_apart_from_silence() {
+        let (mut net, mut audio_side, stats) = receiver(ReceiverConfig {
+            capacity_frames: 32,
+            target_frames: 2,
+            ..cfg()
+        });
+        // 200 ms of voice, 200 ms of pause.
+        let value = |seq: u32| if (seq / 20) % 2 == 0 { 20_000 } else { 5 };
+        let mut t = 1_000_000;
+        let mut out = vec![0i16; FL];
+        for period in 0..3_000u32 {
+            // 20 s of clumps, then calm.
+            let arrivals: Vec<u32> = if period >= 2_000 {
+                vec![period]
+            } else if period % 10 == 9 {
+                (period - 9..=period).collect()
+            } else {
+                Vec::new()
+            };
+            for seq in arrivals {
+                assert_eq!(net.on_datagram(&audio(seq, value(seq)), t), NetEvent::Audio);
+            }
+            audio_side.fill(&mut out, t, 20_000);
+            t += 10_000;
+        }
+        let skipped = stats.frames_skipped_quiet.load(Ordering::Relaxed);
+        assert!(skipped > 0, "the excess drained through pauses");
+        assert_eq!(stats.frames_shed.load(Ordering::Relaxed), 0);
+    }
     #[test]
     fn frames_of_old_stream_queued_before_new_session_are_flushed() {
         let (mut net, mut audio_side, stats) = receiver(cfg());

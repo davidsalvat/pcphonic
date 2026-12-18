@@ -170,6 +170,9 @@ pub struct Stats {
     pub target_frames: AtomicU64,
     /// Whole frames discarded to recover from a burst.
     pub frames_shed: AtomicU64,
+    /// Whole frames skipped inside a pause to drain excess delay (not dropouts). Their samples
+    /// are also counted in `samples_dropped`.
+    pub frames_skipped_quiet: AtomicU64,
     /// Valid datagrams dropped because the ring to the audio thread was full.
     pub ring_full: AtomicU64,
     /// Clock offset between phone and PC, published by the network side for the audio side.

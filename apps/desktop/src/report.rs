@@ -38,6 +38,8 @@ pub struct Snapshot {
     pub clock_rtt_us: Option<i64>,
     /// Adaptive jitter-buffer target at the end of the interval, in frames.
     pub target_frames: u64,
+    /// Whole frames skipped inside pauses to drain excess delay (not dropouts).
+    pub frames_skipped_quiet: u64,
 }
 
 pub const CSV_HEADER: &str = "elapsed_s,connected,\
@@ -48,7 +50,7 @@ output_count,output_p50_us,output_p95_us,output_p99_us,output_max_us,\
 total_count,total_p50_us,total_p95_us,total_p99_us,total_max_us,\
 received,lost,late,duplicate,silence_frames,frames_shed,resyncs,samples_dropped,samples_duplicated,\
 ignored,ring_full,depth_frames,drift_clock_ppm,drift_audio_ppm,drift_buffer_ppm,clock_rtt_us,\
-target_frames";
+target_frames,frames_skipped_quiet";
 
 fn ms(us: u64) -> f64 {
     us as f64 / 1000.0
@@ -79,7 +81,7 @@ pub fn line(p: &Snapshot) -> String {
     format!(
         "[{t:>6.0}s] total p50 {:.1} p95 {:.1} p99 {:.1} max {:.1} ms | p50 cap {:.1} net {:.1} \
          jit {:.1} out {:.1} ms | recv {} lost {} ({:.2}%) late {} silence {} shed {} resync {} \
-         | corr -{}/+{} | depth {} target {} | drift clk {} audio {} buf {} ppm | sync rtt {rtt} ms",
+         | corr -{}/+{} skip {} | depth {} target {} | drift clk {} audio {} buf {} ppm | sync rtt {rtt} ms",
         ms(p.total.p50_us),
         ms(p.total.p95_us),
         ms(p.total.p99_us),
@@ -97,6 +99,7 @@ pub fn line(p: &Snapshot) -> String {
         p.resyncs,
         p.samples_dropped,
         p.samples_duplicated,
+        p.frames_skipped_quiet,
         p.depth_frames,
         p.target_frames,
         ppm(p.drift_clock_ppm),
@@ -148,6 +151,7 @@ pub fn csv_row(p: &Snapshot) -> String {
     cols.push(opt_f(p.drift_buffer_ppm));
     cols.push(p.clock_rtt_us.map_or_else(String::new, |v| v.to_string()));
     cols.push(p.target_frames.to_string());
+    cols.push(p.frames_skipped_quiet.to_string());
     cols.join(",")
 }
 
@@ -207,6 +211,8 @@ pub struct Summary {
     /// Seconds with a phone during which the target was above the configured base (the
     /// network was delivering audio in clumps).
     pub target_raised_seconds: f64,
+    /// Whole frames skipped inside pauses to drain excess delay.
+    pub frames_skipped_quiet: u64,
 }
 
 fn stage(rows: &[Snapshot], get: impl Fn(&Snapshot) -> Percentiles) -> StageSummary {
@@ -299,6 +305,7 @@ pub fn summarize(rows: &[Snapshot], process_seconds: f64, base_target: u64) -> S
         resyncs: sum(|r| r.resyncs),
         samples_dropped: sum(|r| r.samples_dropped),
         samples_duplicated: sum(|r| r.samples_duplicated),
+        frames_skipped_quiet: sum(|r| r.frames_skipped_quiet),
         ignored: sum(|r| r.ignored),
         ring_full: sum(|r| r.ring_full),
         drift_clock_ppm: last_known(|r| r.drift_clock_ppm),
@@ -357,7 +364,7 @@ pub fn summary_text(s: &Summary) -> String {
     );
     out += &format!(
         "  drift corrections: {} samples dropped, {} duplicated | drift clk {} audio {} buf {} ppm\n  \
-         buffer target: mean {:.1} frames, max {}, raised for {:.0} s",
+         buffer target: mean {:.1} frames, max {}, raised for {:.0} s, pauses shortened {} frames",
         s.samples_dropped,
         s.samples_duplicated,
         ppm(s.drift_clock_ppm),
@@ -365,7 +372,8 @@ pub fn summary_text(s: &Summary) -> String {
         ppm(s.drift_buffer_ppm),
         s.target_frames_mean,
         s.target_frames_max,
-        s.target_raised_seconds
+        s.target_raised_seconds,
+        s.frames_skipped_quiet
     );
     out
 }
@@ -523,14 +531,17 @@ mod tests {
     }
 
     #[test]
-    fn target_is_the_last_csv_column_and_in_the_line() {
+    fn target_and_skips_are_the_last_csv_columns_and_in_the_line() {
         let mut s = sample();
         s.target_frames = 11;
         assert!(
-            CSV_HEADER.ends_with(",clock_rtt_us,target_frames"),
+            CSV_HEADER.ends_with(",clock_rtt_us,target_frames,frames_skipped_quiet"),
             "{CSV_HEADER}"
         );
-        assert_eq!(csv_row(&s).rsplit(',').next(), Some("11"));
+        s.frames_skipped_quiet = 7;
+        assert_eq!(csv_row(&s).rsplit(',').nth(1), Some("11"));
+        assert_eq!(csv_row(&s).rsplit(',').next(), Some("7"));
+        assert!(line(&s).contains("skip 7"), "{}", line(&s));
         assert!(line(&s).contains("target 11"), "{}", line(&s));
     }
 
@@ -557,5 +568,23 @@ mod tests {
         let json = serde_json::to_value(&s).unwrap();
         assert!(json.get("target_frames_mean").is_some());
         assert!(json.get("target_raised_seconds").is_some());
+    }
+
+    #[test]
+    fn summary_counts_quiet_frames_skipped() {
+        let mut rows = Vec::new();
+        for k in 0..10u64 {
+            let mut r = sample();
+            r.elapsed_s = k as f64;
+            r.frames_skipped_quiet = 3;
+            rows.push(r);
+        }
+        let s = summarize(&rows, 10.0, 2);
+        assert_eq!(s.frames_skipped_quiet, 30);
+        assert!(
+            summary_text(&s).contains("pauses shortened 30"),
+            "{}",
+            summary_text(&s)
+        );
     }
 }
