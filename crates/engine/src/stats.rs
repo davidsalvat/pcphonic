@@ -1,6 +1,6 @@
 //! Lock-free latency histograms and counters, written from real-time callbacks and read elsewhere.
 
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 
 const BUCKETS: usize = 5_000;
 const BUCKET_US: u64 = 100;
@@ -103,6 +103,30 @@ impl Histogram {
     }
 }
 
+/// Clock offset (add to PC time to get phone time) in one atomic, so readers never see a torn
+/// value/valid pair. `i64::MIN` means unknown.
+#[derive(Debug)]
+pub struct SharedOffset(AtomicI64);
+
+impl Default for SharedOffset {
+    fn default() -> Self {
+        Self(AtomicI64::new(i64::MIN))
+    }
+}
+
+impl SharedOffset {
+    pub fn set(&self, offset_us: i64) {
+        self.0.store(offset_us.max(i64::MIN + 1), Ordering::Relaxed);
+    }
+
+    pub fn get(&self) -> Option<i64> {
+        match self.0.load(Ordering::Relaxed) {
+            i64::MIN => None,
+            v => Some(v),
+        }
+    }
+}
+
 /// Everything the receiver measures. Shared as `Arc<Stats>`; all access is relaxed atomics.
 #[derive(Debug, Default)]
 pub struct Stats {
@@ -138,9 +162,10 @@ pub struct Stats {
     pub frames_shed: AtomicU64,
     /// Valid datagrams dropped because the ring to the audio thread was full.
     pub ring_full: AtomicU64,
-    /// Clock offset (add to PC time to get phone time), valid when `offset_valid`.
-    pub offset_us: AtomicI64,
-    pub offset_valid: AtomicBool,
+    /// Clock offset between phone and PC, published by the network side for the audio side.
+    pub offset: SharedOffset,
+    /// Times a playing stream jumped and the jitter buffer had to re-anchor.
+    pub resyncs: AtomicU64,
 }
 
 impl Stats {

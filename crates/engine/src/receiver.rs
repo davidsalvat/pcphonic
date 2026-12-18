@@ -67,6 +67,9 @@ pub fn receiver(cfg: ReceiverConfig) -> (NetSide, AudioSide, Arc<Stats>) {
         stats: Arc::clone(&stats),
         frame_len,
         max_drain: capacity.max(4),
+        has_played: false,
+        silent_carry: 0,
+        last_resyncs: 0,
     };
     (net, audio, stats)
 }
@@ -135,8 +138,7 @@ impl NetSide {
                     self.drift.push(sample.t3, sample.offset());
                 }
                 if let Some((offset, _)) = self.clock.estimate() {
-                    self.stats.offset_us.store(offset, Ordering::Relaxed);
-                    self.stats.offset_valid.store(true, Ordering::Relaxed);
+                    self.stats.offset.set(offset);
                 }
                 NetEvent::Pong
             }
@@ -188,6 +190,11 @@ pub struct AudioSide {
     stats: Arc<Stats>,
     frame_len: usize,
     max_drain: usize,
+    /// Audio (or a concealed loss) has been played since the last session marker.
+    has_played: bool,
+    /// Samples of the silence frame already counted that later silent samples can still fill.
+    silent_carry: usize,
+    last_resyncs: u32,
 }
 
 impl AudioSide {
@@ -197,11 +204,7 @@ impl AudioSide {
     /// Real-time safe: no allocation, locks, logging or I/O; work is bounded by the ring size
     /// and `out.len()`.
     pub fn fill(&mut self, out: &mut [i16], device_time_us: u64, output_latency_us: u64) {
-        let offset = self
-            .stats
-            .offset_valid
-            .load(Ordering::Relaxed)
-            .then(|| self.stats.offset_us.load(Ordering::Relaxed));
+        let offset = self.stats.offset.get();
         for _ in 0..self.max_drain {
             let Ok(frame) = self.consumer.pop() else {
                 break;
@@ -221,6 +224,27 @@ impl AudioSide {
             u64::from(report.frames_missing) + u64::from(report.frames_shed),
             Ordering::Relaxed,
         );
+        if report.frames_played + report.frames_missing > 0 {
+            self.has_played = true;
+        }
+        if report.samples_silent > 0 {
+            if self.has_played {
+                // The stream dried up or re-anchored after playing: a dropout.
+                let silent = report.samples_silent as usize;
+                let fresh = silent.saturating_sub(self.silent_carry);
+                let frames = fresh.div_ceil(self.frame_len);
+                self.silent_carry =
+                    (self.silent_carry + frames * self.frame_len).saturating_sub(silent);
+                s.silence_frames.fetch_add(frames as u64, Ordering::Relaxed);
+            }
+        } else {
+            self.silent_carry = 0;
+        }
+        let resyncs = self.playout.jitter_mut().resyncs();
+        let new_resyncs = resyncs.wrapping_sub(self.last_resyncs);
+        self.last_resyncs = resyncs;
+        s.resyncs
+            .fetch_add(u64::from(new_resyncs), Ordering::Relaxed);
         s.samples_dropped
             .fetch_add(u64::from(report.samples_dropped), Ordering::Relaxed);
         s.samples_duplicated
@@ -232,6 +256,8 @@ impl AudioSide {
         if frame.len == 0 {
             // Session marker: forget the old stream.
             self.playout.jitter_mut().reset();
+            self.has_played = false;
+            self.silent_carry = 0;
             return;
         }
         // Playout starts after everything already queued.
@@ -244,12 +270,14 @@ impl AudioSide {
                 let send = frame.send_time_us as i64;
                 let arrival = frame.arrival_time_us as i64;
                 let play_start = device_time_us as i64 + queued_us;
-                let capture_to_send = send - capture;
-                let jitter_wait = play_start - arrival;
-                s.capture_to_send.record(capture_to_send.max(0) as u64);
-                s.jitter_wait.record(jitter_wait.max(0) as u64);
-                s.output.record(output_us);
+                // Every recorded frame has a complete breakdown, so nothing is recorded until
+                // the clock offset is known.
                 if let Some(off) = offset {
+                    let capture_to_send = send - capture;
+                    let jitter_wait = play_start - arrival;
+                    s.capture_to_send.record(capture_to_send.max(0) as u64);
+                    s.jitter_wait.record(jitter_wait.max(0) as u64);
+                    s.output.record(output_us);
                     let network = arrival - (send - off);
                     let total = play_start + output_us as i64 - (capture - off);
                     s.network.record(network.max(0) as u64);
@@ -380,6 +408,33 @@ mod tests {
     }
 
     #[test]
+    fn resync_while_playing_counts_a_dropout_and_a_resync() {
+        let (mut net, mut audio_side, stats) = receiver(cfg());
+        let mut t = 1_000_000;
+        let a: Vec<u32> = (100..140).collect();
+        run(&mut net, &mut audio_side, &a, 111, &mut t);
+        assert_eq!(
+            stats.silence_frames.load(Ordering::Relaxed),
+            0,
+            "start-up buffering is not a dropout"
+        );
+        assert_eq!(stats.resyncs.load(Ordering::Relaxed), 0);
+
+        // The stream jumps without a session marker: two consistent far frames re-anchor it.
+        let b: Vec<u32> = (5_000..5_030).collect();
+        let outs = run(&mut net, &mut audio_side, &b, 222, &mut t);
+        assert_eq!(stats.resyncs.load(Ordering::Relaxed), 1);
+        let silent = stats.silence_frames.load(Ordering::Relaxed);
+        let lost = stats.lost.load(Ordering::Relaxed);
+        assert!(
+            silent > lost,
+            "buffering silence after the jump is counted: silent {silent} lost {lost}"
+        );
+        assert!(silent <= lost + 6, "silent {silent} lost {lost}");
+        assert!(outs.last().unwrap().iter().all(|&s| s == 222));
+    }
+
+    #[test]
     fn malformed_and_foreign_datagrams_are_counted_not_queued() {
         let (mut net, _audio, stats) = receiver(cfg());
         assert_eq!(net.on_datagram(b"junk", 0), NetEvent::Ignored);
@@ -414,6 +469,6 @@ mod tests {
         assert_eq!(net.on_datagram(&pong[..n], 5_050), NetEvent::Pong);
         let (off, _) = net.clock_offset_us().unwrap();
         assert!((off - 5_000_000).abs() < 100, "{off}");
-        assert!(stats.offset_valid.load(Ordering::Relaxed));
+        assert_eq!(stats.offset.get(), Some(off));
     }
 }

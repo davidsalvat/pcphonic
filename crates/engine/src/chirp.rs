@@ -22,7 +22,7 @@ pub fn chirp(sample_rate: u32, f0_hz: f32, f1_hz: f32, duration_ms: u32) -> Vec<
 }
 
 /// Index in `recording` where `reference` starts: the peak of the normalized cross-correlation,
-/// if it reaches `threshold` (1.0 = perfect match, ignoring gain).
+/// if it reaches `threshold` (1.0 = perfect match, ignoring gain and polarity).
 pub fn detect(reference: &[f32], recording: &[f32], threshold: f32) -> Option<usize> {
     let m = reference.len();
     if m == 0 || recording.len() < m {
@@ -49,7 +49,7 @@ pub fn detect(reference: &[f32], recording: &[f32], threshold: f32) -> Option<us
             .zip(&recording[start..start + m])
             .map(|(&a, &b)| f64::from(a) * f64::from(b))
             .sum();
-        let ncc = dot / (ref_energy * window_energy).sqrt();
+        let ncc = (dot / (ref_energy * window_energy).sqrt()).abs();
         if best.is_none_or(|(_, b)| ncc > b) {
             best = Some((start, ncc));
         }
@@ -88,6 +88,16 @@ mod tests {
         }
         let at = detect(&c, &rec, 0.15).expect("chirp found");
         assert!(at.abs_diff(12_345) <= 1, "found at {at}");
+    }
+
+    #[test]
+    fn inverted_chirp_detected() {
+        let c = chirp(48_000, 1_000.0, 8_000.0, 50);
+        let mut rec = vec![0.0f32; 30_000];
+        for (i, s) in c.iter().enumerate() {
+            rec[7_777 + i] = -s;
+        }
+        assert_eq!(detect(&c, &rec, 0.9), Some(7_777));
     }
 
     #[test]

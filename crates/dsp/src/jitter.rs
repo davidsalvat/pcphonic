@@ -59,6 +59,8 @@ pub struct JitterBuffer {
     stray: Option<u32>,
     /// Consecutive rejected frames while playing, with no stored frame in between.
     rejected: u32,
+    /// Times a playing stream was re-anchored because it jumped (restart, long stall).
+    resyncs: u32,
 }
 
 impl JitterBuffer {
@@ -79,6 +81,7 @@ impl JitterBuffer {
             playing: false,
             stray: None,
             rejected: 0,
+            resyncs: 0,
         }
     }
 
@@ -97,6 +100,11 @@ impl JitterBuffer {
 
     pub fn frame_len(&self) -> usize {
         self.frame_len
+    }
+
+    /// Number of times a playing stream had to be re-anchored (monotonic, wraps).
+    pub fn resyncs(&self) -> u32 {
+        self.resyncs
     }
 
     /// Returns to the initial buffering state (used when a new phone session starts).
@@ -236,6 +244,9 @@ impl JitterBuffer {
 
     /// Drops everything stored and starts buffering again from `seq`. Bounded by capacity.
     fn reanchor(&mut self, seq: u32) {
+        if self.playing {
+            self.resyncs = self.resyncs.wrapping_add(1);
+        }
         self.tags.fill(None);
         self.held = 0;
         self.playing = false;

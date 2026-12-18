@@ -14,4 +14,4 @@ pub mod stats;
 pub use frame::Frame;
 pub use receiver::{AudioSide, NetEvent, NetSide, ReceiverConfig, receiver};
 pub use sender::{CaptureSide, SendSide, sender};
-pub use stats::{Histogram, Percentiles, Stats};
+pub use stats::{Histogram, Percentiles, SharedOffset, Stats};

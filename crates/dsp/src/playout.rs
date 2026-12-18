@@ -46,6 +46,8 @@ pub struct FillReport {
     pub samples_duplicated: u32,
     /// Whole stored frames discarded to recover from a burst or stall.
     pub frames_shed: u32,
+    /// Output samples that were silence because the buffer was still filling (not drift or loss).
+    pub samples_silent: u32,
 }
 
 #[derive(Debug)]
@@ -95,6 +97,7 @@ impl Playout {
         while i < out.len() {
             if !self.ensure_frame(&mut report) {
                 out[i..].fill(0);
+                report.samples_silent += (out.len() - i) as u32;
                 break;
             }
             self.smoothed += (self.depth_samples() as f32 - self.smoothed) * SMOOTHING;
@@ -115,6 +118,7 @@ impl Playout {
                 report.samples_dropped += 1;
                 if !self.ensure_frame(&mut report) {
                     out[i..].fill(0);
+                    report.samples_silent += (out.len() - i) as u32;
                     break;
                 }
             }

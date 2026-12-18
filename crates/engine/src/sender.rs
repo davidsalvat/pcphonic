@@ -27,6 +27,7 @@ pub fn sender(frame_len: usize, ring_frames: usize) -> (CaptureSide, SendSide) {
         SendSide {
             consumer,
             overruns,
+            encode_failures: 0,
             buf: Frame::empty(),
         },
     )
@@ -75,6 +76,7 @@ impl CaptureSide {
 pub struct SendSide {
     consumer: Consumer<Frame>,
     overruns: Arc<AtomicU64>,
+    encode_failures: u64,
     buf: Frame,
 }
 
@@ -90,7 +92,18 @@ impl SendSide {
             sample_rate: SAMPLE_RATE,
             samples: self.buf.len,
         };
-        encode_audio(&header, self.buf.pcm(), out).ok()
+        match encode_audio(&header, self.buf.pcm(), out) {
+            Ok(n) => Some(n),
+            Err(_) => {
+                self.encode_failures += 1;
+                None
+            }
+        }
+    }
+
+    /// Frames popped but lost because `out` was too small or the frame could not be encoded.
+    pub fn encode_failures(&self) -> u64 {
+        self.encode_failures
     }
 
     /// Frames lost because the ring was full when the microphone callback finished one.
@@ -145,6 +158,15 @@ mod tests {
         }
         assert_eq!(frames as usize, total / 480);
         assert_eq!(send.overruns(), 0);
+    }
+
+    #[test]
+    fn encode_failure_is_counted() {
+        let (mut cap, mut send) = sender(480, 4);
+        cap.push_samples(&[0; 480], 0);
+        let mut small = [0u8; 10];
+        assert_eq!(send.next_datagram(0, &mut small), None);
+        assert_eq!(send.encode_failures(), 1);
     }
 
     #[test]
