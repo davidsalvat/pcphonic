@@ -168,10 +168,26 @@ impl NetSide {
     /// Starts a new phone session: the audio side drops its buffered audio and anchors again on
     /// the next frame. The reset travels in order with the audio (as a marker frame), so frames
     /// of the old stream queued before this call are flushed and frames of the new one are kept.
+    ///
+    /// The clock estimate is forgotten too: a different or rebooted phone has another clock.
     pub fn new_session(&mut self, _session_id: u64) {
+        self.reset();
+    }
+
+    /// Ends the current phone session (it stopped or went silent): the audio side drops what is
+    /// buffered and waits, without counting losses, until a new stream arrives and fills the
+    /// buffer again. Uses the same in-order marker as [`NetSide::new_session`].
+    pub fn end_session(&mut self) {
+        self.reset();
+    }
+
+    fn reset(&mut self) {
         self.generation = self.generation.wrapping_add(1);
         self.marker_pending = true;
         self.flush_marker();
+        self.clock = ClockSync::new(CLOCK_WINDOW);
+        self.drift = DriftEstimator::new(DRIFT_WINDOW);
+        self.stats.offset.clear();
     }
 
     fn flush_marker(&mut self) {
@@ -432,6 +448,80 @@ mod tests {
         );
         assert!(silent <= lost + 6, "silent {silent} lost {lost}");
         assert!(outs.last().unwrap().iter().all(|&s| s == 222));
+    }
+
+    #[test]
+    fn end_session_stops_counting_losses_and_next_stream_plays() {
+        let (mut net, mut audio_side, stats) = receiver(cfg());
+        let mut t = 1_000_000;
+        let a: Vec<u32> = (100..150).collect();
+        run(&mut net, &mut audio_side, &a, 111, &mut t);
+
+        net.end_session();
+        let lost = stats.lost.load(Ordering::Relaxed);
+        let silent = stats.silence_frames.load(Ordering::Relaxed);
+        let mut out = vec![0i16; FL];
+        for _ in 0..500 {
+            audio_side.fill(&mut out, t, 20_000);
+            t += 10_000;
+        }
+        assert!(out.iter().all(|&s| s == 0), "nothing plays after the end");
+        assert_eq!(
+            stats.lost.load(Ordering::Relaxed),
+            lost,
+            "no loss while idle"
+        );
+        assert_eq!(
+            stats.silence_frames.load(Ordering::Relaxed),
+            silent,
+            "no dropouts while idle"
+        );
+
+        // The same phone comes back (no hello): it buffers and plays normally.
+        let b: Vec<u32> = (150..250).collect();
+        let outs = run(&mut net, &mut audio_side, &b, 222, &mut t);
+        assert!(outs.last().unwrap().iter().all(|&s| s == 222));
+        assert_eq!(stats.lost.load(Ordering::Relaxed), lost);
+        assert_eq!(stats.silence_frames.load(Ordering::Relaxed), silent);
+    }
+
+    fn pong(net: &mut NetSide, phone_ahead_us: u64, t0: u64) {
+        let mut buf = [0u8; 64];
+        let n = encode(
+            &Packet::Pong {
+                id: 0,
+                t0,
+                t1: t0 + phone_ahead_us + 2_000,
+                t2: t0 + phone_ahead_us + 2_050,
+            },
+            &mut buf,
+        )
+        .unwrap();
+        assert_eq!(net.on_datagram(&buf[..n], t0 + 4_050), NetEvent::Pong);
+    }
+
+    #[test]
+    fn session_changes_forget_the_clock() {
+        for end in [false, true] {
+            let (mut net, _audio, stats) = receiver(cfg());
+            for k in 0..20u64 {
+                pong(&mut net, 5_000_000, k * 100_000);
+            }
+            assert!(net.clock_offset_us().is_some());
+            assert!(net.clock_drift_ppm().is_some());
+            if end {
+                net.end_session();
+            } else {
+                net.new_session(9);
+            }
+            assert_eq!(net.clock_offset_us(), None, "end {end}");
+            assert_eq!(net.clock_drift_ppm(), None, "end {end}");
+            assert_eq!(stats.offset.get(), None, "end {end}");
+            // A rebooted phone with a different clock is measured from scratch.
+            pong(&mut net, 1_000_000, 10_000_000);
+            let (off, _) = net.clock_offset_us().unwrap();
+            assert!((off - 1_000_000).abs() < 100, "{off}");
+        }
     }
 
     #[test]

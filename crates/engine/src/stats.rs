@@ -119,6 +119,11 @@ impl SharedOffset {
         self.0.store(offset_us.max(i64::MIN + 1), Ordering::Relaxed);
     }
 
+    /// Back to unknown (the phone changed or left).
+    pub fn clear(&self) {
+        self.0.store(i64::MIN, Ordering::Relaxed);
+    }
+
     pub fn get(&self) -> Option<i64> {
         match self.0.load(Ordering::Relaxed) {
             i64::MIN => None,
