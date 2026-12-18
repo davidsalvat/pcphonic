@@ -1,0 +1,14 @@
+/target
+**/node_modules
+**/dist
+*.apk
+*.aab
+*.keystore
+*.jks
+*.pfx
+.env
+.env.*
+.claude/settings.local.json
+.idea/
+.vscode/
+local.properties

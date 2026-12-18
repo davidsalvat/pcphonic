@@ -1,0 +1,26 @@
+{
+  "diagnostics": {
+    "phone_no_wifi": {
+      "message": "Tu móvil no está conectado a ningún wifi.",
+      "fix": "Abrir wifi"
+    },
+    "different_networks": {
+      "message": "El móvil y el ordenador están en redes diferentes.",
+      "fix": "Conectar con cable"
+    },
+    "vpn_active": {
+      "message": "Tienes una VPN activa y puede bloquear la conexión."
+    },
+    "virtual_mic_missing": {
+      "message": "Falta una pieza en el ordenador.",
+      "fix": "Instalar"
+    }
+  },
+  "permissions": {
+    "microphone": { "reason": "Para enviar tu voz al ordenador." },
+    "notifications": { "reason": "Para que puedas ver y parar la conexión desde la barra de arriba." },
+    "battery": { "reason": "Para que no se corte cuando apagues la pantalla." },
+    "local_network": { "reason": "Para encontrar tu ordenador en tu wifi." },
+    "bluetooth": { "reason": "Para saber si tienes auriculares conectados." }
+  }
+}
