@@ -1,0 +1,419 @@
+//! PC side: datagrams -> ring -> jitter buffer and playout -> speaker callback.
+//!
+//! Clock convention (same as `pcphonic_sync::ClockSync`): `offset` is what to add to PC time to get
+//! phone time, so `phone_time - offset` is the same instant on the PC clock.
+
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+
+use pcphonic_dsp::{JitterBuffer, Playout, Push};
+use pcphonic_proto::wire::{MAX_FRAME_SAMPLES, Packet, SAMPLE_RATE, decode, encode, pcm_samples};
+use pcphonic_sync::{ClockSync, DriftEstimator, Sample};
+use rtrb::{Consumer, Producer, RingBuffer};
+
+use crate::frame::Frame;
+use crate::stats::Stats;
+
+const CLOCK_WINDOW: usize = 64;
+const DRIFT_WINDOW: usize = 256;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReceiverConfig {
+    /// Samples per frame (phase 1: 480). Clamped to `1..=MAX_FRAME_SAMPLES`.
+    pub frame_len: usize,
+    /// Frames to hold before playing (the latency/robustness trade-off).
+    pub target_frames: usize,
+    /// Jitter-buffer capacity; also sizes the ring between the network and audio threads.
+    pub capacity_frames: usize,
+    /// Output samples between drift corrections (1 000 corrects up to 1 000 ppm).
+    pub correction_interval: u32,
+}
+
+/// What a datagram turned out to be.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NetEvent {
+    /// An audio frame was queued for playout.
+    Audio,
+    /// The phone announced a session; the caller decides whether to call [`NetSide::new_session`].
+    Hello { session_id: u64 },
+    /// A clock-sync answer was absorbed.
+    Pong,
+    /// The phone ended the session.
+    Stop,
+    /// Unusable or irrelevant here (counted in `Stats::ignored` when it was malformed).
+    Ignored,
+}
+
+/// Creates the receiver halves and the shared stats.
+pub fn receiver(cfg: ReceiverConfig) -> (NetSide, AudioSide, Arc<Stats>) {
+    let frame_len = cfg.frame_len.clamp(1, MAX_FRAME_SAMPLES);
+    let capacity = cfg.capacity_frames.max(2);
+    let (producer, consumer) = RingBuffer::new(capacity.max(4));
+    let stats = Arc::new(Stats::new());
+    let jitter = JitterBuffer::new(capacity, frame_len, cfg.target_frames);
+    let net = NetSide {
+        producer,
+        stats: Arc::clone(&stats),
+        clock: ClockSync::new(CLOCK_WINDOW),
+        drift: DriftEstimator::new(DRIFT_WINDOW),
+        frame_len,
+        next_ping_id: 0,
+        generation: 0,
+        marker_pending: false,
+    };
+    let audio = AudioSide {
+        consumer,
+        playout: Playout::new(jitter, cfg.correction_interval),
+        stats: Arc::clone(&stats),
+        frame_len,
+        max_drain: capacity.max(4),
+    };
+    (net, audio, stats)
+}
+
+/// Network-thread half.
+pub struct NetSide {
+    producer: Producer<Frame>,
+    stats: Arc<Stats>,
+    clock: ClockSync,
+    drift: DriftEstimator,
+    frame_len: usize,
+    next_ping_id: u32,
+    generation: u32,
+    /// A session marker could not be queued yet (ring full); audio is held back until it is.
+    marker_pending: bool,
+}
+
+impl NetSide {
+    /// Classifies and absorbs one datagram received at `arrival_us` (PC clock).
+    pub fn on_datagram(&mut self, buf: &[u8], arrival_us: u64) -> NetEvent {
+        let Ok(packet) = decode(buf) else {
+            self.stats.ignored.fetch_add(1, Ordering::Relaxed);
+            return NetEvent::Ignored;
+        };
+        match packet {
+            Packet::Audio { header, pcm_le } => {
+                if header.sample_rate != SAMPLE_RATE
+                    || usize::from(header.samples) != self.frame_len
+                {
+                    self.stats.ignored.fetch_add(1, Ordering::Relaxed);
+                    return NetEvent::Ignored;
+                }
+                self.stats.received.fetch_add(1, Ordering::Relaxed);
+                if self.marker_pending {
+                    self.flush_marker();
+                }
+                if self.marker_pending {
+                    self.stats.ring_full.fetch_add(1, Ordering::Relaxed);
+                    return NetEvent::Ignored;
+                }
+                let mut frame = Frame::empty();
+                frame.seq = header.seq;
+                frame.capture_time_us = header.capture_time_us;
+                frame.send_time_us = header.send_time_us;
+                frame.arrival_time_us = arrival_us;
+                frame.len = header.samples;
+                for (dst, s) in frame.samples.iter_mut().zip(pcm_samples(pcm_le)) {
+                    *dst = s;
+                }
+                if self.producer.push(frame).is_err() {
+                    self.stats.ring_full.fetch_add(1, Ordering::Relaxed);
+                    return NetEvent::Ignored;
+                }
+                NetEvent::Audio
+            }
+            Packet::Hello { session_id, .. } => NetEvent::Hello { session_id },
+            Packet::Pong { t0, t1, t2, .. } => {
+                let sample = Sample {
+                    t0: t0 as i64,
+                    t1: t1 as i64,
+                    t2: t2 as i64,
+                    t3: arrival_us as i64,
+                };
+                self.clock.push(sample);
+                if sample.round_trip() >= 0 {
+                    self.drift.push(sample.t3, sample.offset());
+                }
+                if let Some((offset, _)) = self.clock.estimate() {
+                    self.stats.offset_us.store(offset, Ordering::Relaxed);
+                    self.stats.offset_valid.store(true, Ordering::Relaxed);
+                }
+                NetEvent::Pong
+            }
+            Packet::Stop { .. } => NetEvent::Stop,
+            Packet::Reply { .. } | Packet::Ping { .. } => NetEvent::Ignored,
+        }
+    }
+
+    /// Encodes a clock-sync ping stamped `now_us` (PC clock) into `out`; returns its length
+    /// (0 if `out` is too small).
+    pub fn make_ping(&mut self, now_us: u64, out: &mut [u8]) -> usize {
+        let id = self.next_ping_id;
+        self.next_ping_id = self.next_ping_id.wrapping_add(1);
+        encode(&Packet::Ping { id, t0: now_us }, out).unwrap_or(0)
+    }
+
+    /// Best clock offset (phone minus PC, us) and the round trip of the sample it came from.
+    pub fn clock_offset_us(&self) -> Option<(i64, i64)> {
+        self.clock.estimate()
+    }
+
+    /// Drift of the phone's system clock against the PC's, in ppm, once enough pongs arrived.
+    pub fn clock_drift_ppm(&self) -> Option<f64> {
+        self.drift.ppm()
+    }
+
+    /// Starts a new phone session: the audio side drops its buffered audio and anchors again on
+    /// the next frame. The reset travels in order with the audio (as a marker frame), so frames
+    /// of the old stream queued before this call are flushed and frames of the new one are kept.
+    pub fn new_session(&mut self, _session_id: u64) {
+        self.generation = self.generation.wrapping_add(1);
+        self.marker_pending = true;
+        self.flush_marker();
+    }
+
+    fn flush_marker(&mut self) {
+        let mut marker = Frame::empty();
+        marker.seq = self.generation;
+        if self.producer.push(marker).is_ok() {
+            self.marker_pending = false;
+        }
+    }
+}
+
+/// Audio-callback half: owns the jitter buffer and playout.
+pub struct AudioSide {
+    consumer: Consumer<Frame>,
+    playout: Playout,
+    stats: Arc<Stats>,
+    frame_len: usize,
+    max_drain: usize,
+}
+
+impl AudioSide {
+    /// Fills `out` with the next audio. `device_time_us` is when this buffer starts playing on the
+    /// PC clock and `output_latency_us` what the device adds after that.
+    ///
+    /// Real-time safe: no allocation, locks, logging or I/O; work is bounded by the ring size
+    /// and `out.len()`.
+    pub fn fill(&mut self, out: &mut [i16], device_time_us: u64, output_latency_us: u64) {
+        let offset = self
+            .stats
+            .offset_valid
+            .load(Ordering::Relaxed)
+            .then(|| self.stats.offset_us.load(Ordering::Relaxed));
+        for _ in 0..self.max_drain {
+            let Ok(frame) = self.consumer.pop() else {
+                break;
+            };
+            self.ingest(&frame, device_time_us, output_latency_us, offset);
+        }
+
+        // Depth as the callback sees it: everything queued, before this buffer is consumed.
+        let depth = (self.playout.depth_samples() + self.frame_len / 2) / self.frame_len;
+        let report = self.playout.fill(out);
+        let s = &self.stats;
+        s.lost
+            .fetch_add(u64::from(report.frames_missing), Ordering::Relaxed);
+        s.frames_shed
+            .fetch_add(u64::from(report.frames_shed), Ordering::Relaxed);
+        s.silence_frames.fetch_add(
+            u64::from(report.frames_missing) + u64::from(report.frames_shed),
+            Ordering::Relaxed,
+        );
+        s.samples_dropped
+            .fetch_add(u64::from(report.samples_dropped), Ordering::Relaxed);
+        s.samples_duplicated
+            .fetch_add(u64::from(report.samples_duplicated), Ordering::Relaxed);
+        s.depth_frames.store(depth as u64, Ordering::Relaxed);
+    }
+
+    fn ingest(&mut self, frame: &Frame, device_time_us: u64, output_us: u64, offset: Option<i64>) {
+        if frame.len == 0 {
+            // Session marker: forget the old stream.
+            self.playout.jitter_mut().reset();
+            return;
+        }
+        // Playout starts after everything already queued.
+        let queued_us =
+            (self.playout.depth_samples() as u64 * 1_000_000 / u64::from(SAMPLE_RATE)) as i64;
+        let s = &self.stats;
+        match self.playout.jitter_mut().push(frame.seq, frame.pcm()) {
+            Push::Stored => {
+                let capture = frame.capture_time_us as i64;
+                let send = frame.send_time_us as i64;
+                let arrival = frame.arrival_time_us as i64;
+                let play_start = device_time_us as i64 + queued_us;
+                let capture_to_send = send - capture;
+                let jitter_wait = play_start - arrival;
+                s.capture_to_send.record(capture_to_send.max(0) as u64);
+                s.jitter_wait.record(jitter_wait.max(0) as u64);
+                s.output.record(output_us);
+                if let Some(off) = offset {
+                    let network = arrival - (send - off);
+                    let total = play_start + output_us as i64 - (capture - off);
+                    s.network.record(network.max(0) as u64);
+                    s.total.record(total.max(0) as u64);
+                }
+            }
+            Push::Late => {
+                s.late.fetch_add(1, Ordering::Relaxed);
+            }
+            Push::Duplicate => {
+                s.duplicate.fetch_add(1, Ordering::Relaxed);
+            }
+            Push::TooFarAhead => {
+                s.ignored.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pcphonic_proto::wire::{AudioHeader, encode_audio};
+
+    const FL: usize = 480;
+
+    fn cfg() -> ReceiverConfig {
+        ReceiverConfig {
+            frame_len: FL,
+            target_frames: 3,
+            capacity_frames: 16,
+            correction_interval: 1000,
+        }
+    }
+
+    fn audio(seq: u32, value: i16) -> Vec<u8> {
+        let h = AudioHeader {
+            seq,
+            capture_time_us: u64::from(seq) * 10_000,
+            send_time_us: u64::from(seq) * 10_000 + 100,
+            sample_rate: SAMPLE_RATE,
+            samples: FL as u16,
+        };
+        let mut out = vec![0u8; 1500];
+        let n = encode_audio(&h, &[value; FL], &mut out).unwrap();
+        out.truncate(n);
+        out
+    }
+
+    /// Delivers `seqs` (value = tag) one per 10 ms callback and returns every output buffer.
+    fn run(
+        net: &mut NetSide,
+        audio_side: &mut AudioSide,
+        seqs: &[u32],
+        tag: i16,
+        t: &mut u64,
+    ) -> Vec<Vec<i16>> {
+        let mut outs = Vec::new();
+        for &seq in seqs {
+            assert_eq!(net.on_datagram(&audio(seq, tag), *t), NetEvent::Audio);
+            let mut out = vec![0i16; FL];
+            audio_side.fill(&mut out, *t, 20_000);
+            outs.push(out);
+            *t += 10_000;
+        }
+        outs
+    }
+
+    #[test]
+    fn new_session_resets_and_replays() {
+        let (mut net, mut audio_side, stats) = receiver(cfg());
+        let mut t = 1_000_000;
+        let a: Vec<u32> = (100..200).collect();
+        let outs = run(&mut net, &mut audio_side, &a, 111, &mut t);
+        assert!(
+            outs.last().unwrap().iter().all(|&s| s == 111),
+            "stream A plays"
+        );
+        let lost_before = stats.lost.load(Ordering::Relaxed);
+        let late_before = stats.late.load(Ordering::Relaxed);
+
+        net.new_session(2);
+        let b: Vec<u32> = (0..100).collect();
+        let outs = run(&mut net, &mut audio_side, &b, 222, &mut t);
+
+        assert!(
+            outs.last().unwrap().iter().all(|&s| s == 222),
+            "stream B plays"
+        );
+        let played_b = outs.iter().filter(|o| o.iter().all(|&s| s == 222)).count();
+        assert!(
+            played_b >= 100 - 3 - 2,
+            "B plays after buffering: {played_b}"
+        );
+        assert_eq!(
+            stats.late.load(Ordering::Relaxed),
+            late_before,
+            "no late storm"
+        );
+        assert_eq!(
+            stats.lost.load(Ordering::Relaxed),
+            lost_before,
+            "jump is not a loss"
+        );
+    }
+
+    #[test]
+    fn frames_of_old_stream_queued_before_new_session_are_flushed() {
+        let (mut net, mut audio_side, stats) = receiver(cfg());
+        for seq in 100..103 {
+            net.on_datagram(&audio(seq, 111), 0);
+        }
+        net.new_session(2);
+        for seq in 0..6 {
+            net.on_datagram(&audio(seq, 222), 0);
+        }
+        let mut out = vec![0i16; FL];
+        let mut t = 1_000_000;
+        let mut seen = Vec::new();
+        for _ in 0..6 {
+            audio_side.fill(&mut out, t, 0);
+            seen.push(out[0]);
+            t += 10_000;
+        }
+        assert!(!seen.contains(&111), "old audio never plays: {seen:?}");
+        assert!(seen.contains(&222));
+        assert_eq!(stats.late.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn malformed_and_foreign_datagrams_are_counted_not_queued() {
+        let (mut net, _audio, stats) = receiver(cfg());
+        assert_eq!(net.on_datagram(b"junk", 0), NetEvent::Ignored);
+        let mut wrong = audio(0, 1);
+        wrong.truncate(10);
+        assert_eq!(net.on_datagram(&wrong, 0), NetEvent::Ignored);
+        assert_eq!(stats.ignored.load(Ordering::Relaxed), 2);
+        assert_eq!(stats.received.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn pong_gives_clock_offset() {
+        let (mut net, _audio, stats) = receiver(cfg());
+        let mut buf = [0u8; 64];
+        let n = net.make_ping(1_000, &mut buf);
+        assert!(matches!(
+            decode(&buf[..n]),
+            Ok(Packet::Ping { id: 0, t0: 1_000 })
+        ));
+        // Phone clock = PC + 5 s, symmetric 2 ms legs.
+        let mut pong = [0u8; 64];
+        let n = encode(
+            &Packet::Pong {
+                id: 0,
+                t0: 1_000,
+                t1: 5_003_000,
+                t2: 5_003_050,
+            },
+            &mut pong,
+        )
+        .unwrap();
+        assert_eq!(net.on_datagram(&pong[..n], 5_050), NetEvent::Pong);
+        let (off, _) = net.clock_offset_us().unwrap();
+        assert!((off - 5_000_000).abs() < 100, "{off}");
+        assert!(stats.offset_valid.load(Ordering::Relaxed));
+    }
+}
