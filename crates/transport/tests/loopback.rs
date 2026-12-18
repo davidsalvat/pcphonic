@@ -1040,3 +1040,64 @@ async fn pair_races_the_qr_addresses() {
     // The token travelled once: the window is closed, and pairing again says so.
     assert_eq!(ep.pair(&info).await, PairOutcome::Used);
 }
+
+fn listed_phone(n: u8) -> pcphonic_transport::TrustedPhone {
+    pcphonic_transport::TrustedPhone {
+        fp: [n; 32],
+        name: format!("P{n}"),
+        paired_at: 1,
+        last_seen: 1,
+    }
+}
+
+/// A phone paired while the desktop reloads its trust file must survive the reload: the new
+/// list is computed from the live one under the trust lock (no copy-then-replace window).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reload_trust_with_keeps_phones_paired_concurrently() {
+    let pc = start_pc(TrustList::default(), |_| {});
+    let trust = Arc::clone(&pc.trust);
+    // Pairings land the way `check_token` adds them: straight into the live list.
+    let pairer = std::thread::spawn(move || {
+        for n in 1..=30u8 {
+            trust.with_list(|l| l.add(listed_phone(n)));
+            std::thread::sleep(Duration::from_micros(200));
+        }
+    });
+    // Meanwhile the desktop reloads over and over; its merge keeps every in-memory phone.
+    while !pairer.is_finished() {
+        pc.server.reload_trust_with(|memory| {
+            // A slow merge widens any race window.
+            std::thread::sleep(Duration::from_micros(300));
+            memory.clone()
+        });
+    }
+    pairer.join().unwrap();
+    let n = pc.trust.with_list(|l| l.phones().len());
+    assert_eq!(n, 30, "a phone paired during a reload was dropped");
+}
+
+#[tokio::test]
+async fn reload_trust_with_evicts_a_phone_it_drops() {
+    let phone = Identity::generate().unwrap();
+    let mut pc = start_pc(trusted(&[&phone]), |_| {});
+    let (_ep, mut s) = connect(&pc, &phone).await;
+    assert!(matches!(
+        next_event(&mut pc.events, SHORT).await,
+        Some(ServerEvent::Connected { .. })
+    ));
+    let fp = phone.fingerprint();
+    pc.server.reload_trust_with(|memory| {
+        let mut kept = TrustList::default();
+        for p in memory.phones().iter().filter(|p| p.fp != fp) {
+            kept.add(p.clone());
+        }
+        kept
+    });
+    loop {
+        match phone_event(&mut s, Duration::from_millis(1_500)).await {
+            Some(PhoneEvent::Bye(ByeReason::Forgotten)) => break,
+            Some(PhoneEvent::Addresses { .. }) => continue,
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+}

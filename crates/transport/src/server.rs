@@ -377,6 +377,15 @@ impl Server {
         self.shared.evict_untrusted();
     }
 
+    /// Replaces the trust list with `f(current list)`, computed under the trust lock, so a
+    /// phone paired meanwhile is part of what `f` sees and cannot be dropped by a stale copy.
+    /// Then, as [`reload_trust`](Self::reload_trust), connected phones no longer trusted get
+    /// `Bye{Forgotten}`. `f` must be quick and must not call back into the server.
+    pub fn reload_trust_with(&self, f: impl FnOnce(&TrustList) -> TrustList) {
+        self.shared.trust.with_list(|l| *l = f(l));
+        self.shared.evict_untrusted();
+    }
+
     /// The PC's current addresses, sent as `Addresses` to every connected phone now and to
     /// each phone that connects later (at most 8 are sent).
     pub fn set_addresses(&self, mut addrs: Vec<IpAddr>) {
