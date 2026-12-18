@@ -17,6 +17,36 @@
     <string name="notif_channel">Conexión con el ordenador</string>
     <string name="notif_title">Enviando tu voz al ordenador</string>
 
+    <!-- Connecting to a computer (QR code), saved computers, cable and troubleshooting. -->
+    <string name="connect_to_pc">Conectar con tu ordenador</string>
+    <string name="connect_hint">Abre PCphonic en tu ordenador y escanea el código que aparece.</string>
+    <string name="scanner_preparing">Preparando el lector de códigos…</string>
+    <string name="scanner_unavailable">Abre la cámara del móvil y apunta al código del ordenador.</string>
+    <string name="connecting">Conectando con tu ordenador…</string>
+    <string name="paired">¡Listo! Tu móvil ya conoce este ordenador.</string>
+    <string name="pc_away">Esperando a tu ordenador…</string>
+    <string name="pc_away_hint">Se conectará solo cuando lo enciendas.</string>
+    <string name="busy">Otro móvil ya está enviando su voz a este ordenador.</string>
+    <string name="forgotten">Este ordenador ya no reconoce tu móvil.</string>
+    <string name="reconnect">Conectar de nuevo</string>
+    <string name="update_pc">Actualiza la app del ordenador.</string>
+    <string name="update_phone">Actualiza esta app.</string>
+    <string name="update_needed">Actualiza la app del móvil y la del ordenador.</string>
+    <string name="code_not_ours">Ese código no es de PCphonic. Escanea el que aparece en tu ordenador.</string>
+    <string name="code_expired">Ese código ha caducado. Escanea el nuevo que aparece en tu ordenador.</string>
+    <string name="code_used">Ese código ya no sirve. Vuelve a mostrarlo en tu ordenador y escanéalo otra vez.</string>
+    <string name="identity_damaged">Algo ha fallado en este móvil. Vuelve a escanear el código de tu ordenador.</string>
+    <string name="pc_not_found">No encontramos tu ordenador. Mira que PCphonic esté abierto y vuelve a escanear el código.</string>
+    <string name="cable_connect">Conectar con cable</string>
+    <string name="cable_hint">Conecta el cable al ordenador y activa «Compartir conexión por USB».</string>
+    <string name="cable_open_settings">Abrir ajustes</string>
+    <string name="cable_mobile_data">Si el móvil usa datos, el ordenador podría gastarlos.</string>
+    <string name="cable_charge_only">Este cable parece que solo carga. Prueba con otro.</string>
+    <string name="phone_no_wifi">Tu móvil no está conectado a ningún wifi.</string>
+    <string name="different_networks">Tu móvil y tu ordenador están en redes distintas.</string>
+    <string name="router_isolation">Tu router no deja que tus aparatos se hablen.</string>
+    <string name="search_stopped_notif">Conexión parada: no encontramos tu ordenador.</string>
+
     <!-- Developer menu (long press on the status line). Technical text is allowed here: it is the
          "Advanced" view, the only place where numbers appear. Same text in every language. -->
     <string name="dev_title">Developer menu</string>
@@ -25,5 +55,14 @@
     <string name="dev_preset_raw">Unprocessed (raw microphone)</string>
     <string name="dev_frame">Frame: 10 ms (fixed in phase 1)</string>
     <string name="dev_stats">State: %1$s\nFrames sent: %2$s\nOverruns: %3$s\nExclusive mic: %4$s\nBurst: %5$s samples\nTimestamp fallbacks: %6$s</string>
+    <string name="dev_net_stats">RTT: %1$s µs\nCable: %2$s\nDiagnostic: %3$s\nPC: port %4$s, %5$s</string>
+    <string name="dev_transport">Transport (applies on the next Start)</string>
+    <string name="dev_transport_quic">QUIC (paired, encrypted)</string>
+    <string name="dev_transport_legacy">Phase-1 UDP (no pairing, unencrypted, A/B only)</string>
+    <string name="dev_congestion">Mic congestion controller (applies on the next Start)</string>
+    <string name="dev_congestion_floor">Cubic with a 64 KiB floor</string>
+    <string name="dev_congestion_default">quinn default Cubic</string>
     <string name="dev_close">Close</string>
+    <!-- Localized: the user may see it before the proper screen of phase 5. -->
+    <string name="forget_pc">Olvidar este ordenador</string>
 </resources>

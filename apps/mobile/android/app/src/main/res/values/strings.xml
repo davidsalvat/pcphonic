@@ -18,6 +18,36 @@
     <string name="notif_channel">Connection to the computer</string>
     <string name="notif_title">Sending your voice to the computer</string>
 
+    <!-- Connecting to a computer (QR code), saved computers, cable and troubleshooting. -->
+    <string name="connect_to_pc">Connect to your computer</string>
+    <string name="connect_hint">Open PCphonic on your computer and scan the code it shows.</string>
+    <string name="scanner_preparing">Getting the code reader ready…</string>
+    <string name="scanner_unavailable">Open your phone\'s camera and point it at the code on the computer.</string>
+    <string name="connecting">Connecting to your computer…</string>
+    <string name="paired">Done! Your phone now knows this computer.</string>
+    <string name="pc_away">Waiting for your computer…</string>
+    <string name="pc_away_hint">It will connect by itself when you turn it on.</string>
+    <string name="busy">Another phone is already sending its voice to this computer.</string>
+    <string name="forgotten">This computer no longer recognises your phone.</string>
+    <string name="reconnect">Connect again</string>
+    <string name="update_pc">Update the computer app.</string>
+    <string name="update_phone">Update this app.</string>
+    <string name="update_needed">Update the phone app and the computer app.</string>
+    <string name="code_not_ours">That code isn\'t from PCphonic. Scan the one on your computer.</string>
+    <string name="code_expired">That code has expired. Scan the new one on your computer.</string>
+    <string name="code_used">That code no longer works. Show it again on your computer and scan it.</string>
+    <string name="identity_damaged">Something went wrong on this phone. Scan your computer\'s code again.</string>
+    <string name="pc_not_found">We couldn\'t find your computer. Check PCphonic is open on it and scan the code again.</string>
+    <string name="cable_connect">Connect with a cable</string>
+    <string name="cable_hint">Plug the cable into the computer and turn on “USB tethering”.</string>
+    <string name="cable_open_settings">Open settings</string>
+    <string name="cable_mobile_data">If your phone is on mobile data, the computer could use it.</string>
+    <string name="cable_charge_only">This cable seems to only charge. Try another one.</string>
+    <string name="phone_no_wifi">Your phone isn\'t connected to any wifi.</string>
+    <string name="different_networks">Your phone and computer are on different networks.</string>
+    <string name="router_isolation">Your router doesn\'t let your devices talk to each other.</string>
+    <string name="search_stopped_notif">Connection stopped: we couldn\'t find your computer.</string>
+
     <!-- Developer menu (long press on the status line). Technical text is allowed here: it is the
          "Advanced" view, the only place where numbers appear. Same text in every language. -->
     <string name="dev_title">Developer menu</string>
@@ -26,5 +56,14 @@
     <string name="dev_preset_raw">Unprocessed (raw microphone)</string>
     <string name="dev_frame">Frame: 10 ms (fixed in phase 1)</string>
     <string name="dev_stats">State: %1$s\nFrames sent: %2$s\nOverruns: %3$s\nExclusive mic: %4$s\nBurst: %5$s samples\nTimestamp fallbacks: %6$s</string>
+    <string name="dev_net_stats">RTT: %1$s µs\nCable: %2$s\nDiagnostic: %3$s\nPC: port %4$s, %5$s</string>
+    <string name="dev_transport">Transport (applies on the next Start)</string>
+    <string name="dev_transport_quic">QUIC (paired, encrypted)</string>
+    <string name="dev_transport_legacy">Phase-1 UDP (no pairing, unencrypted, A/B only)</string>
+    <string name="dev_congestion">Mic congestion controller (applies on the next Start)</string>
+    <string name="dev_congestion_floor">Cubic with a 64 KiB floor</string>
+    <string name="dev_congestion_default">quinn default Cubic</string>
     <string name="dev_close">Close</string>
+    <!-- Localized: the user may see it before the proper screen of phase 5. -->
+    <string name="forget_pc">Forget this computer</string>
 </resources>

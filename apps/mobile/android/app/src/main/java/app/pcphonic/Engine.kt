@@ -1,14 +1,28 @@
 package app.pcphonic
 
+import android.os.Build
 import android.util.Log
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
+import uniffi.pcphonic_mobile.DevCongestion
+import uniffi.pcphonic_mobile.DevTransport
 import uniffi.pcphonic_mobile.EngineConfig
 import uniffi.pcphonic_mobile.EngineException
 import uniffi.pcphonic_mobile.EngineState
 import uniffi.pcphonic_mobile.EngineStats
+import uniffi.pcphonic_mobile.Identity
 import uniffi.pcphonic_mobile.InputPreset
+import uniffi.pcphonic_mobile.NetInterface
+import uniffi.pcphonic_mobile.PairResult
+import uniffi.pcphonic_mobile.PairingLink
+import uniffi.pcphonic_mobile.TrustedPc
+import uniffi.pcphonic_mobile.addCandidates as engineAddCandidates
+import uniffi.pcphonic_mobile.generateIdentity as engineGenerateIdentity
+import uniffi.pcphonic_mobile.networkChanged as engineNetworkChanged
+import uniffi.pcphonic_mobile.pairOnce as enginePairOnce
+import uniffi.pcphonic_mobile.parsePairingLink as engineParsePairingLink
+import uniffi.pcphonic_mobile.screenOn as engineScreenOn
 import uniffi.pcphonic_mobile.start as engineStart
 import uniffi.pcphonic_mobile.stats as engineStats
 import uniffi.pcphonic_mobile.stop as engineStop
@@ -17,19 +31,33 @@ import uniffi.pcphonic_mobile.stop as engineStop
  * The Kotlin side of the Rust engine (libpcphonic_mobile.so, through UniFFI).
  *
  * Only commands and low-rate state cross the boundary; audio never does. `start` and `stop` can
- * take up to half a second (opening the microphone, one discovery round), so they run on one
- * background thread, in order. `stats` is cheap and non-blocking: the screen polls it directly.
+ * take up to half a second (opening the microphone, reading the identity), so they run on one
+ * background thread, in order. `stats` and the small notifications (`networkChanged`,
+ * `addCandidates`, `screenOn`) are cheap and non-blocking. Every call survives a native library
+ * that cannot load: the app then shows "something didn't work" instead of crashing.
  *
- * Never log IPs, session ids or device names here.
+ * Never log IPs, names, keys, tokens or fingerprints here.
  */
 object Engine {
     private const val TAG = "pcphonic"
 
-    /** Phase 1 sends 10 ms frames only (20 ms comes with Opus in phase 3). */
+    /** Phase 2 sends 10 ms frames only (20 ms comes with Opus in phase 3). */
     private const val FRAME_MS: UByte = 10u
 
     /** What the Kotlin side is doing with the engine, on top of what `stats()` reports. */
     enum class Phase { Idle, Starting, Running, Failed }
+
+    /** Why a start did not happen. */
+    enum class StartError {
+        /** No usable identity or computer record: the user must scan the computer's code again. */
+        NeedsScan,
+
+        /** Anything else (microphone, native library). */
+        Other,
+    }
+
+    /** What [start] needs, read on the engine thread (Keystore and file reads are slow). */
+    class StartInput(val identity: Identity?, val pc: TrustedPc?, val interfaces: List<NetInterface>)
 
     private val worker: ExecutorService =
         Executors.newSingleThreadExecutor { r -> Thread(r, "pcphonic-engine") }
@@ -45,29 +73,63 @@ object Engine {
     @Volatile
     var inputPreset: InputPreset = InputPreset.VOICE_COMMUNICATION
 
+    /** Transport for the next start (developer menu; `UdpLegacy` only for the A/B comparison). */
+    @Volatile
+    var devTransport: DevTransport = DevTransport.QUIC
+
+    /** Mic sender's congestion controller for the next start (developer menu). */
+    @Volatile
+    var devCongestion: DevCongestion = DevCongestion.FLOOR
+
+    /** Shown on the computer only (`Build.MANUFACTURER + " " + Build.MODEL`); never logged. */
+    val deviceName: String
+        get() = "${Build.MANUFACTURER} ${Build.MODEL}"
+
     /**
-     * Starts the engine on the background thread and reports success there. A running engine
-     * counts as success; a failed one (microphone gone) is replaced by the Rust side.
-     * Nothing to clean up after a failure: the Rust side keeps no engine then.
+     * Starts the engine on the background thread and reports there: null on success (a running
+     * engine counts), or why not. [input] runs on that thread first. Nothing to clean up after a
+     * failure: the Rust side keeps no engine then.
      */
-    fun start(deviceName: String, onDone: (Boolean) -> Unit) {
+    fun start(input: () -> StartInput, onDone: (StartError?) -> Unit) {
         val request = requests.incrementAndGet()
         phase = Phase.Starting
-        val config = EngineConfig(inputPreset, FRAME_MS, deviceName)
+        val preset = inputPreset
+        val transport = devTransport
+        val congestion = devCongestion
         worker.execute {
-            val ok = try {
-                engineStart(config)
-                true
+            val error = try {
+                val inp = input()
+                val identity = inp.identity
+                val pc = inp.pc
+                if (transport == DevTransport.QUIC && (identity == null || pc == null)) {
+                    StartError.NeedsScan
+                } else {
+                    // UdpLegacy needs no identity: Rust ignores this empty one.
+                    val id = identity ?: Identity(ByteArray(0), ByteArray(0))
+                    try {
+                        engineStart(
+                            EngineConfig(preset, FRAME_MS, deviceName, id, pc, inp.interfaces, transport, congestion),
+                        )
+                        null
+                    } finally {
+                        // Rust took its own copy (and zeroizes it): wipe ours.
+                        id.keyPkcs8.fill(0)
+                    }
+                }
             } catch (e: EngineException.AlreadyRunning) {
-                true
+                null
+            } catch (e: EngineException.InvalidConfig) {
+                // A damaged identity or computer record.
+                Log.w(TAG, "engine start refused its configuration")
+                StartError.NeedsScan
             } catch (t: Throwable) {
                 // Engine errors, or the native library itself failing (e.g. it cannot load). Only the
                 // kind is logged: the message could carry system details we do not log.
                 Log.w(TAG, "engine start failed: ${t.javaClass.simpleName}")
-                false
+                StartError.Other
             }
-            if (requests.get() == request) phase = if (ok) Phase.Running else Phase.Failed
-            onDone(ok)
+            if (requests.get() == request) phase = if (error == null) Phase.Running else Phase.Failed
+            onDone(error)
         }
     }
 
@@ -92,6 +154,53 @@ object Engine {
     fun stats(): EngineStats = try {
         engineStats()
     } catch (t: Throwable) {
-        EngineStats(EngineState.STOPPED, 0uL, 0uL, false, 0u, 0uL)
+        EngineStats(EngineState.STOPPED, 0uL, 0uL, false, 0u, 0uL, emptyList(), 0u, null, 0uL, false)
+    }
+
+    fun networkChanged(interfaces: List<NetInterface>) = quietly("network change") { engineNetworkChanged(interfaces) }
+
+    fun addCandidates(addrs: List<String>) = quietly("candidates") { engineAddCandidates(addrs) }
+
+    fun screenOn() = quietly("screen on") { engineScreenOn() }
+
+    /** A new identity for this phone, or null if the engine cannot make one. */
+    fun generateIdentity(): Identity? = try {
+        engineGenerateIdentity()
+    } catch (t: Throwable) {
+        Log.w(TAG, "identity not generated: ${t.javaClass.simpleName}")
+        null
+    }
+
+    /** Reads a scanned code or opened link; null means "not a PCphonic code". */
+    sealed interface Link {
+        data class Ok(val link: PairingLink) : Link
+        data object NotOurs : Link
+        data object UpdatePhone : Link
+    }
+
+    fun parseLink(raw: String): Link = try {
+        Link.Ok(engineParsePairingLink(raw))
+    } catch (e: uniffi.pcphonic_mobile.LinkException.UpdatePhone) {
+        Link.UpdatePhone
+    } catch (t: Throwable) {
+        Link.NotOurs
+    }
+
+    /** Pairs with the computer of [link]. Blocking (up to 10 s): call it on `Dispatchers.IO`. */
+    fun pairOnce(identity: Identity, link: PairingLink, interfaces: List<NetInterface>): PairResult = try {
+        enginePairOnce(identity, link, deviceName, interfaces)
+    } catch (t: Throwable) {
+        Log.w(TAG, "pairing failed: ${t.javaClass.simpleName}")
+        PairResult.Unreachable(null)
+    } finally {
+        identity.keyPkcs8.fill(0)
+    }
+
+    private inline fun quietly(what: String, block: () -> Unit) {
+        try {
+            block()
+        } catch (t: Throwable) {
+            Log.w(TAG, "engine $what failed: ${t.javaClass.simpleName}")
+        }
     }
 }

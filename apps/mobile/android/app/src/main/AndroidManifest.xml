@@ -5,7 +5,8 @@
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <!-- Requested on the first session (Android 13+), after the notif_reason line. Denial does not block. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <!-- Requested right before the first search (Android 17+, targetSdk 37), after "To find your computer on your wifi." -->
+    <!-- Requested right before the first connection to the computer or search (Android 17+, targetSdk 37),
+         after "To find your computer on your wifi." -->
     <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
     <!-- Install-time permissions (no dialog): sockets, the low-latency Wifi lock, the microphone foreground service. -->
     <uses-permission android:name="android.permission.INTERNET" />
@@ -13,6 +14,9 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <!-- Install-time (no dialog): the default-network callback that tells the engine the wifi changed (NetWatcher). -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- No CAMERA: the QR code is read by the Google Play services scanner, in its own screen. -->
 
     <application
         android:allowBackup="false"
@@ -29,6 +33,14 @@
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <!-- The computer's QR code is this link: the system camera opens it here (spec §7.2).
+                 Verification (assetlinks.json on the domain) comes in phase 5. -->
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="pcphonic.app" android:pathPrefix="/p" />
             </intent-filter>
         </activity>
 

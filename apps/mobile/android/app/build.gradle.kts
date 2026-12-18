@@ -66,4 +66,10 @@ dependencies {
     implementation(libs.androidx.compose.material3)
     // The Android flavour of JNA (with its native dispatch library), for the UniFFI bindings.
     implementation(libs.jna) { artifact { type = "aar" } }
+    implementation(libs.play.services.code.scanner)
+    implementation(libs.play.services.base)
+    implementation(libs.androidx.fragment)
+
+    testImplementation(libs.junit)
+    testImplementation(libs.org.json)
 }
