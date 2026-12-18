@@ -13,12 +13,15 @@ pub const WIRE_VERSION: u8 = 1;
 pub const DEFAULT_PORT: u16 = 47800;
 /// Longest device name carried by a hello, in bytes.
 pub const MAX_DEVICE_NAME: usize = 32;
-/// Largest number of samples in one audio frame (20 ms at 48 kHz).
-pub const MAX_FRAME_SAMPLES: usize = 960;
+/// Largest number of samples in one audio frame (10 ms at 48 kHz; 20 ms frames come with Opus in phase 3).
+pub const MAX_FRAME_SAMPLES: usize = 480;
 /// Upper bound for any datagram of this format.
 pub const MAX_DATAGRAM: usize = 1500;
 /// Sample rate of the phase-1 audio path.
 pub const SAMPLE_RATE: u32 = 48_000;
+
+/// Worst-case encoded audio datagram: 31-byte header plus PCM.
+const _: () = assert!(31 + MAX_FRAME_SAMPLES * 2 <= MAX_DATAGRAM);
 
 const KIND_HELLO: u8 = 0;
 const KIND_REPLY: u8 = 1;
@@ -46,6 +49,8 @@ pub enum WireError {
     BufferTooSmall,
     #[error("too many samples in one frame")]
     TooManySamples,
+    #[error("PCM length does not match the sample count")]
+    LengthMismatch,
 }
 
 /// Metadata of one audio frame.
@@ -248,7 +253,7 @@ pub fn encode(packet: &Packet<'_>, out: &mut [u8]) -> Result<usize, WireError> {
         }
         Packet::Audio { header, pcm_le } => {
             if pcm_le.len() != usize::from(header.samples) * 2 {
-                return Err(WireError::Truncated);
+                return Err(WireError::LengthMismatch);
             }
             w.audio_header(header)?;
             w.put(pcm_le)?;
@@ -284,7 +289,7 @@ pub fn encode_audio(
         return Err(WireError::TooManySamples);
     }
     if samples.len() != usize::from(header.samples) {
-        return Err(WireError::Truncated);
+        return Err(WireError::LengthMismatch);
     }
     let mut w = Writer { buf: out, pos: 0 };
     w.audio_header(header)?;
@@ -357,7 +362,7 @@ mod tests {
             seq in any::<u32>(),
             capture in any::<u64>(),
             send in any::<u64>(),
-            samples in proptest::collection::vec(any::<i16>(), 0..=960),
+            samples in proptest::collection::vec(any::<i16>(), 0..=MAX_FRAME_SAMPLES),
         ) {
             let h = AudioHeader {
                 seq,
@@ -366,8 +371,7 @@ mod tests {
                 sample_rate: SAMPLE_RATE,
                 samples: samples.len() as u16,
             };
-            // A 960-sample frame is 1951 bytes: larger than MAX_DATAGRAM, so use a bigger scratch buffer.
-            let mut out = [0u8; 2048];
+            let mut out = [0u8; MAX_DATAGRAM];
             let n = encode_audio(&h, &samples, &mut out).unwrap();
             match decode(&out[..n]).unwrap() {
                 Packet::Audio { header, pcm_le } => {
@@ -432,7 +436,7 @@ mod tests {
     #[test]
     fn samples_field_over_limit_is_rejected() {
         let mut d = valid_audio(4);
-        d[29..31].copy_from_slice(&961u16.to_le_bytes());
+        d[29..31].copy_from_slice(&(MAX_FRAME_SAMPLES as u16 + 1).to_le_bytes());
         assert_eq!(decode(&d), Err(WireError::TooManySamples));
     }
 
@@ -474,6 +478,21 @@ mod tests {
             encode(&Packet::Reply { session_id: 1 }, &mut out),
             Err(WireError::BufferTooSmall)
         );
+    }
+
+    #[test]
+    fn mismatched_pcm_length_is_rejected_on_encode() {
+        let mut out = [0u8; MAX_DATAGRAM];
+        assert_eq!(
+            encode_audio(&hdr(5), &[0i16; 4], &mut out),
+            Err(WireError::LengthMismatch)
+        );
+        let pcm = [0u8; 6];
+        let p = Packet::Audio {
+            header: hdr(4),
+            pcm_le: &pcm,
+        };
+        assert_eq!(encode(&p, &mut out), Err(WireError::LengthMismatch));
     }
 
     #[test]
