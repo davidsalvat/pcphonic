@@ -18,8 +18,12 @@ Phase 1 (phone microphone → PC → VB-CABLE). Three measurements, all from `pc
    It plays a 1–8 kHz, 50 ms chirp on the default speakers every 1.5 s and finds it in
    "CABLE Output". Reports raw delay and delay minus the speaker's reported output latency
    (an estimate), median and p95. This plays sound through the speakers: tell the user first.
-3. **Cable test.** `cargo run -p pcphonic-desktop --release -- measure cable --runs 20`: chirp into
-   "CABLE Input", recorded from "CABLE Output" = VB-CABLE's own delay (silent for the user).
+   The default output must be the real speakers: if it is VB-CABLE the command refuses with
+   "Set your speakers as the default output in Sound settings, then run again."
+3. **Cable test.** Stop `run` first (Ctrl+C): the phone's audio would be mixed into the cable and
+   spoil the measurement. Then `cargo run -p pcphonic-desktop --release -- measure cable --runs 20`:
+   chirp into "CABLE Input", recorded from "CABLE Output" = VB-CABLE's own delay (silent for the
+   user). Method B is the only measurement that needs `run` (and the phone) going.
    Both `measure` commands write `target/measurements/<UTC timestamp>-measure-<kind>.json`.
 4. Compare with the budget in `CLAUDE.md` (~55 ms over wifi). The headline number is method B's
    median minus the reported output latency; also report method B raw, method A p50/p95/p99 and
@@ -28,4 +32,6 @@ Phase 1 (phone microphone → PC → VB-CABLE). Three measurements, all from `pc
 5. Save the result to `docs/measurements/<date>-<branch>.json` (copy the relevant JSON files and add
    the conditions: room, 5 GHz or not, frame size, input preset, target frames).
 6. A 30-minute run passes if method A total p95 at minute 30 is within 5 ms of minute 1, loss is
-   below 1 % and there is at most one silence frame per minute on average.
+   below 1 % and there is at most one silence frame per minute on average. Loss and silence count
+   only while the phone is connected, and the per-minute rate uses `connected_seconds` from the
+   JSON summary (`process_seconds` is the whole run, including waiting for the phone).

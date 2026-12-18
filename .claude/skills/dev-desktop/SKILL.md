@@ -13,14 +13,20 @@ The Tauri app (`cargo tauri dev`, `ui/`) arrives in a later phase; until then ig
 2. Build and run in the background:
    `cargo run -p pcphonic-desktop --release -- run`
    Options: `--target-frames 2` (jitter-buffer depth, frames of 10 ms), `--frame-ms 10` (the only
-   value accepted in phase 1), `--out-dir target/measurements`, `--port 47800`.
+   value accepted in phase 1), `--out-dir target/measurements`. (`--port` exists, hidden, for
+   tests only: the phone only finds the default port.)
    Logs go to stderr (`RUST_LOG=info` by default; `RUST_LOG=debug` for more), the per-second
    report to stdout.
 3. Expect, once per second, `waiting for phone` until the phone app streams; then one line per
    second with total p50/p95/p99, per-stage p50, loss, silence, drift and clock-sync round trip.
    The first run may show the Windows firewall prompt: the user must allow private networks.
+   Windows 11 marks a newly joined wifi as Public, where that rule does not apply: check the
+   profile is Private (Settings → Network & internet → Wi-Fi → the network's properties →
+   Private network), or allow pcphonic-desktop on Public networks too on the development PC.
+   Guest networks and routers with client isolation block discovery whatever the firewall says.
+   If nothing is heard from a phone for 15 s the binary prints a one-off hint saying this.
 4. Discord (or any app) uses "CABLE Output (VB-Audio Virtual Cable)" as its microphone.
-5. Stop with Ctrl+C: it prints the session summary and writes `<out-dir>/<UTC timestamp>.csv`
+5. Stop with Ctrl+C: it tells the phone to stop, prints the session summary and writes `<out-dir>/<UTC timestamp>.csv`
    (one row per second) and `.json` (config + summary). If the process cannot receive Ctrl+C
    (e.g. started from Git Bash in the background), the summary is lost but the CSV is complete.
 6. If the build fails, show the first full `rustc` error, not the end of the log.
