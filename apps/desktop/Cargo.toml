@@ -22,6 +22,24 @@ ctrlc = "3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rtrb.workspace = true
+zeroize.workspace = true
+# %APPDATA%\PCphonic (spec §8.2).
+directories = "6"
+# QR in the terminal and as a PNG (spec §3, §8.1). Only the `image` renderer, PNG only.
+qrcode = { version = "0.15", default-features = false, features = ["std", "image"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
 
-[lints]
-workspace = true
+# DPAPI for the identity key at rest (spec §3.4), `src/secure_store.rs` only.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_Security_Cryptography", "Win32_Foundation"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+# Not `workspace = true`: the workspace forbids `unsafe`, and DPAPI needs it in one isolated,
+# commented module (`#[allow(unsafe_code)]` there only). Otherwise the same as the workspace.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+unwrap_used = "deny"
