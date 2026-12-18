@@ -16,7 +16,7 @@
 //! | `port` | 2 | PC QUIC port, non-zero |
 //! | `n_addr` | 1 | 1..=3 |
 //! | `addr` × n | 5 or 17 | tag `4` + 4 bytes or tag `6` + 16 bytes; LAN addresses only ([`is_lan_addr`]) |
-//! | extensions | rest | TLV `type u8, len u8, value`; unknown types skipped. Type 1 = connection majors |
+//! | extensions | rest | TLV `type u8, len u8, value`; unknown types skipped. Type 1 = connection majors (1–4 entries; any other count is skipped) |
 //!
 //! Limits: payload ≤ 255 bytes, base64 text ≤ 344 characters.
 
@@ -163,8 +163,9 @@ impl PairingInfo {
             let ext = r.u8().ok_or(Invalid)?;
             let len = usize::from(r.u8().ok_or(Invalid)?);
             let value = r.take(len).ok_or(Invalid)?;
-            if ext == EXT_MAJORS {
-                majors = Some(Majors::new(value).ok_or(Invalid)?);
+            // A majors list with 0 or more than 4 entries is skipped like an unknown extension.
+            if let (EXT_MAJORS, Some(list)) = (ext, Majors::new(value)) {
+                majors = Some(list);
             }
         }
         Ok(Self {
@@ -305,9 +306,11 @@ mod tests {
                 p.extend_from_slice(bytes);
             })
         };
+        // 256 bytes (one over the limit) but only 342 base64 chars: hits the payload check, not the text one.
         let mut long = good.clone();
-        long.extend_from_slice(&[9, 255]);
-        long.extend_from_slice(&[0; 255]);
+        long.extend_from_slice(&[9, (MAX_PAYLOAD + 1 - good.len() - 2) as u8]);
+        long.resize(MAX_PAYLOAD + 1, 0);
+        assert!(URL_SAFE_NO_PAD.encode(&long).len() <= MAX_TEXT);
         let cases: Vec<(&str, String, PairingError)> = vec![
             (
                 "foreign prefix",
@@ -348,15 +351,6 @@ mod tests {
                 with(&|p| p.extend_from_slice(&[9, 3, 0])),
                 Invalid,
             ),
-            (
-                "majors TLV empty",
-                with(&|p| {
-                    let n = p.len();
-                    p[n - 2] = 0;
-                    p.pop();
-                }),
-                Invalid,
-            ),
             ("format 0", with(&|p| p[0] = 0), Invalid),
             ("format 1", with(&|p| p[0] = 1), UnsupportedVersion(1)),
             ("format 3", with(&|p| p[0] = 3), UnsupportedVersion(3)),
@@ -381,6 +375,31 @@ mod tests {
         });
         // Unknown TLV type 9, then the majors TLV.
         p.extend_from_slice(&[9, 3, 0xaa, 0xbb, 0xcc, 1, 1, 2]);
+        assert_eq!(PairingInfo::parse(&uri_of(&p)), Ok(sample()));
+    }
+
+    #[test]
+    fn malformed_majors_extension_is_skipped() {
+        let base = payload_of(&PairingInfo {
+            majors: None,
+            ..sample()
+        });
+        let expected = PairingInfo {
+            majors: None,
+            ..sample()
+        };
+        for ext in [&[1u8, 0][..], &[1, 5, 2, 2, 2, 2, 2][..]] {
+            let mut p = base.clone();
+            p.extend_from_slice(ext);
+            assert_eq!(
+                PairingInfo::parse(&uri_of(&p)),
+                Ok(expected.clone()),
+                "{ext:?}"
+            );
+        }
+        // A valid majors TLV after a malformed one still counts.
+        let mut p = base.clone();
+        p.extend_from_slice(&[1, 0, 1, 1, 2]);
         assert_eq!(PairingInfo::parse(&uri_of(&p)), Ok(sample()));
     }
 

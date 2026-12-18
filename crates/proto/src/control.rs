@@ -5,7 +5,7 @@
 //!
 //! - Unknown `type` → [`Decoded::Unknown`] (the caller counts it and moves on).
 //! - Unknown tag → skipped. A repeated tag → last wins, except `Addresses` tag 2, which
-//!   accumulates (the first [`MAX_ADDRESSES`] are kept).
+//!   accumulates (the first [`MAX_ADDRESSES`] are kept; an entry of unknown family is skipped).
 //! - Missing required tag → [`ControlError::MissingField`]; the session closes with a protocol error.
 //! - Strings are UTF-8 within their limits.
 //!
@@ -394,11 +394,18 @@ impl Field {
         core::str::from_utf8(v).map_err(|_| self.bad(tag))
     }
 
-    fn addr(self, tag: u8, v: &[u8]) -> Result<IpAddr, ControlError> {
+    /// `Ok(None)` for an unknown address family (or an empty entry): the TLV length already bounds
+    /// it, so it is skipped and a newer family never breaks an older reader. A known family with the
+    /// wrong length is malformed.
+    fn addr(self, tag: u8, v: &[u8]) -> Result<Option<IpAddr>, ControlError> {
         match v {
-            [ADDR_V4, rest @ ..] => Ok(IpAddr::V4(Ipv4Addr::from(self.fixed::<4>(tag, rest)?))),
-            [ADDR_V6, rest @ ..] => Ok(IpAddr::V6(Ipv6Addr::from(self.fixed::<16>(tag, rest)?))),
-            _ => Err(self.bad(tag)),
+            [ADDR_V4, rest @ ..] => Ok(Some(IpAddr::V4(Ipv4Addr::from(
+                self.fixed::<4>(tag, rest)?,
+            )))),
+            [ADDR_V6, rest @ ..] => Ok(Some(IpAddr::V6(Ipv6Addr::from(
+                self.fixed::<16>(tag, rest)?,
+            )))),
+            _ => Ok(None),
         }
     }
 
@@ -507,8 +514,9 @@ fn decode_body(msg_type: u8, body: &[u8]) -> Result<Decoded, ControlError> {
                 match field? {
                     (1, v) => port = Some(u16::from_le_bytes(f.fixed(1, v)?)),
                     (2, v) => {
-                        let addr = f.addr(2, v)?;
-                        if addrs.len() < MAX_ADDRESSES {
+                        if let Some(addr) = f.addr(2, v)?
+                            && addrs.len() < MAX_ADDRESSES
+                        {
                             addrs.push(addr);
                         }
                     }
@@ -697,6 +705,21 @@ mod tests {
     }
 
     #[test]
+    fn address_of_unknown_family_is_skipped() {
+        // Family 5 (unknown), then 192.168.1.20: the TLV length lets the reader step over it.
+        let body = [
+            1, 2, 0xb9, 0xba, 2, 5, 5, 1, 2, 3, 4, 2, 5, 4, 192, 168, 1, 20, 2, 0,
+        ];
+        assert_eq!(
+            decoded(&raw(7, &body)),
+            Ok(Decoded::Msg(ControlMsg::Addresses {
+                port: 47801,
+                addrs: vec![IpAddr::V4(Ipv4Addr::new(192, 168, 1, 20))],
+            }))
+        );
+    }
+
+    #[test]
     fn missing_required_tag_is_error() {
         assert_eq!(
             decoded(&raw(2, &[])),
@@ -737,9 +760,9 @@ mod tests {
                 tag: 1
             })
         );
-        // Address with an unknown family tag.
+        // Known family with the wrong length.
         assert_eq!(
-            decoded(&raw(7, &[1, 2, 0, 1, 2, 5, 5, 1, 2, 3, 4])),
+            decoded(&raw(7, &[1, 2, 0, 1, 2, 4, 4, 1, 2, 3])),
             Err(ControlError::BadField {
                 msg_type: 7,
                 tag: 2
