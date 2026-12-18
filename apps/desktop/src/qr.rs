@@ -24,10 +24,6 @@ fn code(uri: &str) -> anyhow::Result<QrCode> {
 ///
 /// Colours are inverted for the usual light-on-dark console: light modules and the quiet zone
 /// are drawn as blocks, dark modules are left as the dark background.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "shown by `pair`, wired in task 5b")
-)]
 pub fn terminal(uri: &str) -> anyhow::Result<String> {
     Ok(code(uri)?
         .render::<Dense1x2>()
@@ -39,10 +35,6 @@ pub fn terminal(uri: &str) -> anyhow::Result<String> {
 
 /// Writes the QR as a PNG (dark on white): 8 px per module, 4-module quiet zone. Atomic, so
 /// an image viewer never shows half a code.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "written by `pair`, wired in task 5b")
-)]
 pub fn write_png(uri: &str, path: &Path) -> anyhow::Result<()> {
     let img = code(uri)?
         .render::<image::Luma<u8>>()

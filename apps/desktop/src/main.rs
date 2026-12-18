@@ -2,15 +2,20 @@
 //!
 //! Receives the phone's microphone, plays it into VB-CABLE ("CABLE Input") so Discord can use
 //! "CABLE Output" as its microphone, and measures the delay of every stage. Phase 2 adds the
-//! PC's identity, the trusted phones and the pairing QR (spec phase 2 §3, §8).
+//! secure connection: identity, trusted phones, QR pairing, discovery and cable mode (spec phase 2
+//! §3–§8).
 //! See `docs/superpowers/specs/2026-12-18-phase1-latency-prototype-design.md` §5.4 and §6.
 
+mod cable;
 mod cli;
 mod clock;
 mod devices;
 mod health;
 mod identity_store;
+mod instance;
 mod measure;
+mod net;
+mod netif;
 mod paths;
 mod phones;
 mod qr;
@@ -28,13 +33,17 @@ use clap::Parser as _;
 use tracing::warn;
 use tracing_subscriber::EnvFilter;
 
-use crate::cli::{CableCommand, Cli, Command, ForgetArgs, PhonesCommand};
+use crate::cli::{CableCommand, Cli, Command, ForgetArgs, PhonesCommand, Transport};
 use crate::devices::SetupError;
+use crate::instance::InstanceLock;
 use crate::paths::DataDir;
 use crate::phones::Forget;
 
 /// Exit code for a problem the developer fixes in Windows settings (e.g. VB-CABLE missing).
 const EXIT_SETUP: u8 = 2;
+
+/// Printed before the phase-1 path runs (spec §8.1: hidden, measurement only, removed in 8b).
+const LEGACY_WARNING: &str = "WARNING: unencrypted phase-1 transport, for measurement only";
 
 fn main() -> ExitCode {
     tracing_subscriber::fmt()
@@ -55,14 +64,23 @@ fn main() -> ExitCode {
     }
 
     let result = match &cli.command {
-        Command::Run(args) => run::run(args, &stop),
+        Command::Run(args) => data_dir(&cli).and_then(|d| match args.transport {
+            Transport::Quic => net::run_quic(args, &d, false, &stop),
+            Transport::UdpLegacy => {
+                println!("{LEGACY_WARNING}");
+                run::run_legacy(args, &d, &stop)
+            }
+        }),
         Command::Measure { kind } => measure::measure(kind, &stop),
-        Command::Pair(_) => Err(anyhow::anyhow!(
-            "`pair` is not available yet: it arrives with the secure connection"
-        )),
+        Command::Pair(args) => match args.transport {
+            Transport::Quic => data_dir(&cli).and_then(|d| net::run_quic(args, &d, true, &stop)),
+            Transport::UdpLegacy => Err(anyhow::anyhow!(
+                "pairing needs the secure connection: leave out --transport udp-legacy"
+            )),
+        },
         Command::Cable {
-            action: CableCommand::Protect,
-        } => Err(anyhow::anyhow!("`cable protect` is not available yet")),
+            action: CableCommand::Protect { elevated },
+        } => cable::protect(*elevated),
         Command::Phones { action } => data_dir(&cli).and_then(|d| phones_command(&d, action)),
         Command::Reset => data_dir(&cli).and_then(|d| reset(&d)),
     };
@@ -120,6 +138,8 @@ fn phones_command(dir: &DataDir, action: &PhonesCommand) -> anyhow::Result<()> {
 }
 
 fn reset(dir: &DataDir) -> anyhow::Result<()> {
+    // Deleting the identity under a running server would leave it serving a removed key.
+    let _instance = InstanceLock::acquire(dir)?;
     println!(
         "This deletes this PC's identity and every paired phone. Each phone will have to scan \
          the code again."

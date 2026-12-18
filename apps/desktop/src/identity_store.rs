@@ -22,10 +22,6 @@ const RESET_HINT: &str = "run `pcphonic-desktop reset` to start over (every phon
 ///
 /// A damaged, foreign (another Windows user or PC) or half-present identity is an error, never
 /// replaced: a new identity would silently disconnect every paired phone.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "used by `run`/`pair`, wired in task 5b")
-)]
 pub fn load_or_create(dir: &DataDir) -> anyhow::Result<Identity> {
     let (key_path, crt_path) = (dir.identity_key(), dir.identity_crt());
     match (exists(&key_path)?, exists(&crt_path)?) {

@@ -54,13 +54,15 @@ impl DataDir {
         self.0.join("pair.png")
     }
 
-    /// Held by the running `run`/`pair` process (single instance, task 5b).
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "single-instance lock, wired in task 5b")
-    )]
-    pub fn lock(&self) -> PathBuf {
-        self.0.join("pcphonic.lock")
+    /// Locked by the running `run`/`pair` process for its whole life (single instance).
+    pub fn run_lock(&self) -> PathBuf {
+        self.0.join("run.lock")
+    }
+
+    /// Locked for a moment by every writer of `phones.json` (`run`, `phones forget`, `reset`),
+    /// so their read-modify-write cycles never interleave.
+    pub fn phones_lock(&self) -> PathBuf {
+        self.0.join("phones.lock")
     }
 }
 
@@ -115,7 +117,8 @@ mod tests {
             (d.identity_crt(), "identity.crt"),
             (d.phones(), "phones.json"),
             (d.pair_png(), "pair.png"),
-            (d.lock(), "pcphonic.lock"),
+            (d.run_lock(), "run.lock"),
+            (d.phones_lock(), "phones.lock"),
         ] {
             assert_eq!(p, Path::new("x").join(name));
         }

@@ -5,6 +5,7 @@
 //! explicit command (Review Focus 2). Fingerprints never reach the console except the 8-hex
 //! prefix of `phones list --show-ids`.
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
 
 use anyhow::Context as _;
@@ -46,19 +47,94 @@ pub fn load(dir: &DataDir) -> anyhow::Result<TrustList> {
     TrustList::from_json(text).with_context(|| format!("phones.json is damaged; {RESET_HINT}"))
 }
 
-/// Writes the trusted phones atomically (temporary file, then rename).
+/// Writes the trusted phones atomically (temporary file, then rename). Callers that read the
+/// file first hold [`with_phones_lock`] around the whole cycle.
 pub fn save(dir: &DataDir, list: &TrustList) -> anyhow::Result<()> {
     dir.ensure()?;
     write_atomic(&dir.phones(), list.to_json().as_bytes())
 }
 
+/// Runs `f` holding `phones.lock`, the short-lived lock every writer of `phones.json` takes
+/// (`run`, `phones forget`, `reset`), so read-modify-write cycles never interleave and none
+/// is lost. Blocks while another process holds it (each holds it for milliseconds).
+pub fn with_phones_lock<R>(
+    dir: &DataDir,
+    f: impl FnOnce() -> anyhow::Result<R>,
+) -> anyhow::Result<R> {
+    dir.ensure()?;
+    let lock = std::fs::File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.phones_lock())
+        .context("cannot open phones.lock in the PCphonic data folder")?;
+    lock.lock()
+        .context("cannot lock phones.lock in the PCphonic data folder")?;
+    let out = f();
+    drop(lock);
+    out
+}
+
+/// Re-reads `phones.json` under the lock, applies `change` and writes the result if it differs.
+/// Returns the list now stored.
+fn update(dir: &DataDir, change: impl FnOnce(&mut TrustList)) -> anyhow::Result<TrustList> {
+    with_phones_lock(dir, || {
+        let before = load(dir)?;
+        let mut after = before.clone();
+        change(&mut after);
+        if after != before {
+            save(dir, &after)?;
+        }
+        Ok(after)
+    })
+}
+
+/// `run`: a phone was just paired. Added to what is on disk now (never to an older copy).
+pub fn record_paired(dir: &DataDir, phone: TrustedPhone) -> anyhow::Result<TrustList> {
+    update(dir, |l| l.add(phone))
+}
+
+/// `run`: a phone was seen at `now`. Only updates a phone still on disk: one that `phones
+/// forget` removed meanwhile stays forgotten.
+pub fn record_seen(dir: &DataDir, fp: &[u8; 32], now: u64) -> anyhow::Result<TrustList> {
+    update(dir, |l| l.touch(fp, now))
+}
+
+/// Which phones `run` has seen in `phones.json` (by fingerprint and pairing time), to tell a
+/// phone removed on disk (forgotten: drop it) from one paired in memory a moment ago and not
+/// written yet (keep it).
+#[derive(Debug, Default)]
+pub struct SeenOnDisk(HashMap<[u8; 32], u64>);
+
+impl SeenOnDisk {
+    /// Remembers every phone of a list read from or written to disk.
+    pub fn note(&mut self, list: &TrustList) {
+        for p in list.phones() {
+            self.0.insert(p.fp, p.paired_at);
+        }
+    }
+
+    /// What the running server should trust after reading `disk`: everything on disk, plus the
+    /// phones in `memory` that were paired after anything seen on disk (not written yet). A
+    /// phone that was on disk and is gone was forgotten, and stays out.
+    pub fn merge(&self, disk: &TrustList, memory: &TrustList) -> TrustList {
+        let mut out = disk.clone();
+        for p in memory.phones() {
+            if !disk.contains(&p.fp) && self.0.get(&p.fp) != Some(&p.paired_at) {
+                out.add(p.clone());
+            }
+        }
+        out
+    }
+}
+
 /// Deletes the trusted phones file (`reset`). A missing file is fine.
 pub fn delete(dir: &DataDir) -> anyhow::Result<()> {
-    match std::fs::remove_file(dir.phones()) {
+    with_phones_lock(dir, || match std::fs::remove_file(dir.phones()) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e).context("cannot delete phones.json"),
-    }
+    })
 }
 
 /// One console line per phone: number (from 1), name, paired date, last seen. With `show_ids`,
@@ -93,7 +169,7 @@ fn line(number: usize, p: &TrustedPhone, show_ids: bool, now: u64) -> String {
 
 /// The name as sent by the phone, made safe for a terminal: control characters (escape
 /// sequences, newlines) become spaces, and long names are cut.
-fn printable_name(name: &str) -> String {
+pub fn printable_name(name: &str) -> String {
     let mut out: String = name
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
@@ -146,6 +222,10 @@ fn ago(secs: u64) -> String {
 /// Removes phones from the stored list; returns how many were removed. A running `run` picks
 /// the change up from the file (spec §3.5).
 pub fn forget(dir: &DataDir, which: Forget) -> anyhow::Result<usize> {
+    with_phones_lock(dir, || forget_locked(dir, which))
+}
+
+fn forget_locked(dir: &DataDir, which: Forget) -> anyhow::Result<usize> {
     let mut list = load(dir)?;
     let removed = match which {
         Forget::All => {
@@ -389,5 +469,118 @@ mod tests {
         for no in ["", "y", "no", "yes please", "ye s", "\n"] {
             assert!(!confirm_reset(no), "{no:?}");
         }
+    }
+
+    // ---- Writers from `run` (task 5b): serialized, and never resurrecting a forgotten phone ----
+
+    #[test]
+    fn run_updates_never_resurrect_a_forgotten_phone() {
+        let (_t, d) = temp();
+        save(&d, &list_of(2)).unwrap();
+        let a = list_of(2).phones()[0].clone();
+        let b = list_of(2).phones()[1].clone();
+        // `phones forget 1` while `run` still has the phone connected.
+        forget(&d, Forget::Index(1)).unwrap();
+        // `run` then records that phone as seen: it must not come back.
+        record_seen(&d, &a.fp, T0 + 9_000).unwrap();
+        record_seen(&d, &b.fp, T0 + 9_000).unwrap();
+        let after = load(&d).unwrap();
+        assert_eq!(after.phones().len(), 1);
+        assert!(!after.contains(&a.fp));
+        assert_eq!(after.phones()[0].last_seen, T0 + 9_000);
+        // A seen phone with no file at all writes nothing.
+        let (_t2, empty) = temp();
+        record_seen(&empty, &a.fp, T0).unwrap();
+        assert!(!empty.phones().exists());
+    }
+
+    #[test]
+    fn record_paired_re_reads_the_file() {
+        let (_t, d) = temp();
+        save(&d, &list_of(2)).unwrap();
+        // Forgotten on disk after `run` loaded the list…
+        forget(&d, Forget::All).unwrap();
+        // …then a new phone pairs: only that one is stored.
+        record_paired(&d, phone(0x11, "New")).unwrap();
+        let after = load(&d).unwrap();
+        assert_eq!(after.phones().len(), 1);
+        assert!(after.contains(&[0x11; 32]));
+    }
+
+    #[test]
+    fn phones_writers_are_serialized() {
+        let (_t, d) = temp();
+        save(&d, &TrustList::default()).unwrap();
+        let threads: Vec<_> = (0..8u8)
+            .map(|i| {
+                let d = d.clone();
+                std::thread::spawn(move || {
+                    for k in 0..5u64 {
+                        record_paired(&d, phone(i + 1, "P")).unwrap();
+                        record_seen(&d, &[i + 1; 32], T0 + k).unwrap();
+                    }
+                })
+            })
+            .collect();
+        for t in threads {
+            t.join().unwrap();
+        }
+        let after = load(&d).unwrap();
+        assert_eq!(after.phones().len(), 8, "no update was lost");
+        assert!(!d.path().join("phones.json.tmp").exists());
+    }
+
+    #[test]
+    fn forget_waits_for_the_phones_lock() {
+        let (_t, d) = temp();
+        save(&d, &list_of(1)).unwrap();
+        let held = with_phones_lock(&d, || {
+            let d2 = d.clone();
+            let forget = std::thread::spawn(move || forget(&d2, Forget::All).unwrap());
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            assert!(!forget.is_finished(), "forget ran while the lock was held");
+            Ok(forget)
+        })
+        .unwrap();
+        assert_eq!(held.join().unwrap(), 1);
+        assert!(load(&d).unwrap().phones().is_empty());
+    }
+
+    #[test]
+    fn reload_merge_keeps_fresh_pairings_and_drops_forgotten() {
+        let a = phone(1, "A");
+        let b = phone(2, "B");
+        let mut fresh = phone(3, "C");
+        fresh.paired_at = T0 + 50;
+        let mut seen = SeenOnDisk::default();
+        let mut disk = TrustList::default();
+        disk.add(a.clone());
+        disk.add(b.clone());
+        seen.note(&disk);
+        // In memory: A, B (from disk) and C (paired a moment ago, not written yet).
+        let mut memory = disk.clone();
+        memory.add(fresh.clone());
+        // `forget` removed A on disk.
+        let mut now_on_disk = TrustList::default();
+        now_on_disk.add(b.clone());
+        let merged = seen.merge(&now_on_disk, &memory);
+        assert!(!merged.contains(&a.fp), "forgotten on disk");
+        assert!(merged.contains(&b.fp));
+        assert!(
+            merged.contains(&fresh.fp),
+            "fresh pairing kept until written"
+        );
+        // Once C was on disk and then forgotten, it goes too.
+        let mut with_c = now_on_disk.clone();
+        with_c.add(fresh.clone());
+        seen.note(&with_c);
+        let merged = seen.merge(&now_on_disk, &merged);
+        assert!(!merged.contains(&fresh.fp));
+        // A phone forgotten then paired again (new pairing time) is kept.
+        let mut again = a.clone();
+        again.paired_at = T0 + 99;
+        let mut memory = now_on_disk.clone();
+        memory.add(again.clone());
+        assert!(seen.merge(&now_on_disk, &memory).contains(&again.fp));
     }
 }

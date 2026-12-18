@@ -1,33 +1,64 @@
 ---
 name: dev-desktop
-description: Starts the desktop (Windows) app in development mode. In phase 1 it is a headless console binary that plays the phone's microphone into VB-CABLE. Use it when the user wants to try or see the PC app.
+description: Starts the desktop (Windows) app in development mode. Until phase 5 it is a headless console binary that pairs phones by QR and plays the phone's microphone into VB-CABLE over an encrypted QUIC connection. Use it when the user wants to try or see the PC app.
 ---
 
-Phase 1: `apps/desktop` is a headless binary (`pcphonic-desktop`), no window and no UI yet.
-The Tauri app (`cargo tauri dev`, `ui/`) arrives in a later phase; until then ignore those steps.
+`apps/desktop` is a headless binary (`pcphonic-desktop`), no window and no UI yet.
+The Tauri app (`cargo tauri dev`, `ui/`) arrives in phase 5; until then ignore those steps.
+Console text is English (developer tool); numbers are fine here.
 
 1. Prerequisite: VB-CABLE installed and both ends at 48000 Hz ("CABLE Input" for playback, called
    "Altavoces (VB-Audio Virtual Cable)" on Spanish Windows, and "CABLE Output" for recording).
    The binary checks this itself: exit code 2 plus a one-paragraph fix means a setup problem; show
-   the user the fix text as is. Never change Windows sound settings for the user.
-2. Build and run in the background:
-   `cargo run -p pcphonic-desktop --release -- run`
-   Options: `--target-frames 2` (jitter-buffer depth, frames of 10 ms), `--frame-ms 10` (the only
-   value accepted in phase 1), `--out-dir target/measurements`. (`--port` exists, hidden, for
-   tests only: the phone only finds the default port.)
-   Logs go to stderr (`RUST_LOG=info` by default; `RUST_LOG=debug` for more), the per-second
-   report to stdout.
-3. Expect, once per second, `waiting for phone` until the phone app streams; then one line per
-   second with total p50/p95/p99, per-stage p50, loss, silence, drift and clock-sync round trip.
+   the user the fix text as is. Never change Windows sound settings for the user. Nothing plays on
+   the physical speakers: `run`/`pair` only open "CABLE Input".
+2. Build once: `cargo build -p pcphonic-desktop --release`, then run `target/release/pcphonic-desktop.exe`
+   (or `cargo run -p pcphonic-desktop --release -- <command>`).
+3. Commands (phase 2):
+   - `pair`: like `run`, plus a pairing window. Clears the console and draws a QR (also written as
+     `pair.png` in the data folder); the code rotates every 2 minutes and closes after a phone
+     pairs ("Paired: <name>") or after 5 wrong codes ("Too many wrong codes — run `pair` again").
+     The per-second line is hidden while the code is on screen (the CSV is still written).
+   - `run`: QUIC server, mDNS, discovery responder, audio into VB-CABLE. With no paired phone it
+     opens a pairing window by itself. Prints "Phone connected: <name>" when a phone connects.
+   - `phones list [--show-ids]`, `phones forget <n> | --all`: a running `run` drops a forgotten
+     phone within about a second.
+   - `reset`: asks to type yes, deletes the PC identity and every phone (refused while running).
+   - `cable protect`: raises the metric of the phone's USB tethering interface so Windows does not
+     spend the phone's mobile data. It shows a UAC prompt: run it only with the user present and
+     never approve the prompt for them. `run` prints a warning when this is needed.
+   Only one `run`/`pair` at a time (`run.lock`): a second one exits with "PCphonic is already
+   running".
+   Options of `run`/`pair`: `--target-frames 2` (jitter-buffer depth, frames of 10 ms),
+   `--frame-ms 10` (the only value accepted), `--out-dir target/measurements`.
+   Hidden (development and measurement only, removed in task 8b): `--transport udp-legacy` (the
+   unencrypted phase-1 path, prints a warning; pairs with the phone's `UdpLegacy` dev setting),
+   `--cc floor|default` (congestion control of what the PC sends), `--print-uri` (prints the
+   pairing link as text for the `pair_with` example), `--port` (discovery port, tests only),
+   and the global `--data-dir <folder>` (instead of `%APPDATA%\PCphonic`; use a scratch folder in
+   tests so the real identity and phones are untouched).
+4. Data folder `%APPDATA%\PCphonic`: `identity.key` (DPAPI-protected), `identity.crt`,
+   `phones.json`, `pair.png` (only while a code is shown; deleted on pairing, on Ctrl+C and at the
+   next start), `run.lock`, `phones.lock`. Never print or log the paths (they contain the Windows
+   user name) or `phones.json` contents.
+5. Smoke test without a phone (loopback): start `pair --print-uri --data-dir <scratch>`, then
+   `cargo run -p pcphonic-transport --example pair_with -- "<link>" --addr 127.0.0.1 --stay`.
+   It prints `Paired`, `Connected`; `phones forget 1 --data-dir <scratch>` makes it print
+   `Bye(Forgotten)` within about a second.
+6. Expect, once per second, `waiting for phone` until the phone streams; then one line per second
+   with total p50/p95/p99, per-stage p50, loss, silence, drift and clock-sync round trip.
    The first run may show the Windows firewall prompt: the user must allow private networks.
    Windows 11 marks a newly joined wifi as Public, where that rule does not apply: check the
    profile is Private (Settings → Network & internet → Wi-Fi → the network's properties →
    Private network), or allow pcphonic-desktop on Public networks too on the development PC.
-   Guest networks and routers with client isolation block discovery whatever the firewall says.
-   If nothing is heard from a phone for 15 s the binary prints a one-off hint saying this.
-4. Discord (or any app) uses "CABLE Output (VB-Audio Virtual Cable)" as its microphone.
-5. Stop with Ctrl+C: it tells the phone to stop, prints the session summary and writes
-   `<out-dir>/<UTC timestamp>.csv` (one row per second) and `.json` (config + summary). If the
-   process cannot receive Ctrl+C
-   (e.g. started from Git Bash in the background), the summary is lost but the CSV is complete.
-6. If the build fails, show the first full `rustc` error, not the end of the log.
+   If no phone gets through for 30 s while one is expected, the binary prints "Windows may be
+   blocking the connection". Guest networks and routers with client isolation block phones
+   whatever the firewall says; the USB cable (tethering) avoids them.
+7. Discord (or any app) uses "CABLE Output (VB-Audio Virtual Cable)" as its microphone.
+8. Stop with Ctrl+C: the phone is told the PC is stopping (it keeps searching quietly), the
+   session summary is printed and `<out-dir>/<UTC timestamp>.csv` (one row per second, with a
+   `quic_rtt_us` column) and `.json` (config + transport + summary) are written. A process started
+   in the background from Git Bash does not receive Ctrl+C (`kill -INT` does not reach native
+   programs): the summary is lost but the CSV is complete, and `pair.png` is removed at the next
+   start.
+9. If the build fails, show the first full `rustc` error, not the end of the log.
