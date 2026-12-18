@@ -21,7 +21,7 @@ description: Prepares a Windows PC for developing PCphonic (Rust, Build Tools, N
 
 Notes:
 - WSL2 and Docker are not needed. Only for `cargo-fuzz` (requires Linux): `wsl --install` needs a reboot, ask first.
-- `cargo ndk` needs the platform level explicitly with NDK 30 (its default is older than the NDK supports): `cargo ndk -t arm64-v8a -P 28 ...`, as tested.
+- `cargo ndk` needs `-P 28` (as in `apps/mobile/build-rust.ps1`): AAudio needs API 26 and its input preset (VoiceCommunication / Unprocessed) needs API 28, so 28 is the engine's floor and the app's minSdk (29) must be at least that.
 - On this machine the global `.gitconfig` cannot be written from the Claude app: git configuration goes in the repo's `.git/config`.
 
 Finish with a table: component, status (ok / installed now / missing and why).
