@@ -852,7 +852,10 @@ async fn reserved_mic_becomes_free_with_no_other_waiter() {
     expect_mic(&mut sb, ModState::Busy).await;
     sa.close_mic().await;
     expect_mic(&mut sb, ModState::Open).await;
-    expect_mic(&mut sb, ModState::Busy).await;
+    // B misses its reservation and nobody else waits: the Mic is free and B is told so again
+    // (`Open`, not `Busy`), once: no further offers follow.
+    expect_mic(&mut sb, ModState::Open).await;
+    expect_no_mic_change(&mut sb, Duration::from_millis(600)).await;
     // Free: whoever asks first gets it.
     sa.open_mic(mic_open()).await.unwrap();
     expect_mic(&mut sa, ModState::Open).await;
@@ -880,4 +883,16 @@ async fn reservation_kept_when_the_waiter_opens_in_time() {
     expect_no_mic_change(&mut sb, Duration::from_millis(600)).await;
     sb.send_mic(mic_frame(3)).unwrap();
     assert!(eventually(SHORT, || sink_seqs(&pc.sink).contains(&3)).await);
+}
+
+#[tokio::test]
+async fn pongs_to_idle_pings_are_not_counted_as_dropped() {
+    let phone = Identity::generate().unwrap();
+    let pc = start_pc(trusted(&[&phone]), |_| {});
+    let (_ep, s) = connect(&pc, &phone).await;
+    let first = s.last_heard_us();
+    // Connected but not streaming: the PC pings at 1/s and the phone answers every ping.
+    assert!(eventually(Duration::from_secs(4), || s.last_heard_us() != first).await);
+    tokio::time::sleep(Duration::from_millis(2_200)).await;
+    assert_eq!(pc.server.dropped_datagrams(), 0);
 }

@@ -20,7 +20,8 @@
 //! leaves, the sink gets `stream_ended` and the longest-waiting phone gets `ModuleState{Mic,
 //! Open}`; the Mic is reserved for it until it sends `ModuleOpen` or leaves, for at most
 //! [`ServerOptions::mic_reserve_timeout`]: then it goes back to the end of the queue (`Busy`)
-//! and the next waiter is offered the Mic (with none, the Mic is free). A new connection
+//! and the next waiter is offered the Mic (with none, the Mic is free and the phone is told
+//! `Open` again, unreserved). A new connection
 //! from the owner (wifi → cable) replaces the old one and keeps the Mic: its `ModuleOpen` with
 //! the same parameters carries the stream on with no `stream_ended` in between.
 //!
@@ -398,6 +399,7 @@ impl Server {
     }
 
     /// Datagrams dropped: before `Ready`, unknown or unopened modules, or not from the Mic owner.
+    /// Pongs to the PC's own liveness pings are not counted.
     pub fn dropped_datagrams(&self) -> u64 {
         self.shared.dropped.load(Ordering::Relaxed)
     }
@@ -627,8 +629,9 @@ fn mic_state(state: ModState) -> ControlMsg {
 }
 
 /// Ends reservation `reservation` of phone `fp` if it is still unused after the deadline: the
-/// phone goes back to the end of the queue (`Busy`, still connected) and the next waiter is
-/// offered the Mic; with no other waiter the Mic is simply free.
+/// next waiter is offered the Mic and the phone goes back to the end of the queue (`Busy`,
+/// still connected). With no other waiter the Mic is free: the phone is told `Open` again,
+/// without a reservation (whoever sends `ModuleOpen` first gets it), and is offered nothing more.
 async fn expire_reservation(sh: Arc<Shared>, fp: [u8; 32], reservation: u64) {
     tokio::time::sleep(sh.reserve_timeout).await;
     let mut reg = lock(&sh.reg);
@@ -642,9 +645,14 @@ async fn expire_reservation(sh: Arc<Shared>, fp: [u8; 32], reservation: u64) {
     }
     reg.owner = None;
     sh.offer_next(reg);
-    if let Some(p) = reg.phones.get(&fp) {
+    let Some(p) = reg.phones.get(&fp) else {
+        return;
+    };
+    if reg.owner.is_some() {
         reg.waiting.push_back(fp);
         let _ = p.tx.send(Out::Msg(mic_state(ModState::Busy)));
+    } else {
+        let _ = p.tx.send(Out::Msg(mic_state(ModState::Open)));
     }
 }
 
@@ -979,7 +987,7 @@ fn handle(
 /// rest is counted and dropped) and sends ClockPings: the sink's while this connection streams,
 /// the server's own at 1/s while it is `Ready` but not streaming, so a waiting or idle phone
 /// keeps hearing the PC (its 3 s loss rule, spec §4.7). Pongs to the server's own pings are
-/// dropped like any datagram from a connection that does not stream.
+/// expected traffic: discarded, and not counted as dropped.
 async fn datagram_loop(sh: Arc<Shared>, conn: Connection, id: u64, ready: Arc<AtomicBool>) {
     let mut tick = tokio::time::interval(PING_FAST);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -990,7 +998,7 @@ async fn datagram_loop(sh: Arc<Shared>, conn: Connection, id: u64, ready: Arc<At
             dg = conn.read_datagram() => {
                 let Ok(dg) = dg else { return };
                 let arrival = (sh.clock)();
-                if pinger.is_own_pong(&dg) || !deliver(&sh, id, &dg, arrival) {
+                if !pinger.is_own_pong(&dg) && !deliver(&sh, id, &dg, arrival) {
                     sh.dropped.fetch_add(1, Ordering::Relaxed);
                 }
             }
