@@ -103,6 +103,12 @@ impl ControlStream {
             .map_err(|_| TransportError::ControlClosed)
     }
 
+    /// Completes once the peer has acknowledged everything sent after [`finish`](Self::finish)
+    /// (or stopped the stream, or the connection is gone). Cancel-safe.
+    pub async fn stopped(&mut self) {
+        let _ = self.send.stopped().await;
+    }
+
     /// How many messages of unknown type were skipped.
     pub fn unknown_count(&self) -> u64 {
         self.unknown

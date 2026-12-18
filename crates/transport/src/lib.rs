@@ -9,6 +9,9 @@
 //! - [`socket`]: the dual-stack UDP socket and the quinn endpoint on it.
 //! - [`addr`]: which source addresses may connect (private, link-local, loopback).
 //! - [`framing`]: the control stream's length-prefixed frames.
+//! - [`server`]: the PC's QUIC server (pairing, sessions, Mic arbitration, clock pings).
+//! - [`client`]: the phone's endpoint and session (pair, connect, clock pongs).
+//! - [`clock`]: the local monotonic microsecond clock both sides stamp datagrams with.
 //! - [`legacy`]: the phase-1 plain UDP link and discovery (unencrypted; removed after phase 2).
 //!
 //! # Security
@@ -18,24 +21,33 @@
 //! Nothing in this crate logs tokens, keys, fingerprints, addresses or names.
 
 pub mod addr;
+pub mod client;
+pub mod clock;
 pub mod config;
 pub mod congestion;
 pub mod framing;
 pub mod identity;
 pub mod legacy;
+pub mod server;
 pub mod socket;
 pub mod trust;
 pub mod verify;
 pub mod window;
 
 pub use addr::is_private_source;
+pub use client::{
+    ClientOptions, ConnectError, PairOutcome, PcTarget, PhoneEndpoint, PhoneEvent, PhoneSession,
+    SendError,
+};
+pub use clock::{Clock, monotonic_clock};
 pub use config::{
     Congestion, SERVER_NAME, client_config, client_config_for, server_config, server_config_for,
-    transport_config,
+    session_transport_config, transport_config,
 };
 pub use congestion::{FLOOR_WINDOW, FloorFactory};
 pub use framing::ControlStream;
 pub use identity::{Identity, fingerprint};
+pub use server::{MicSink, Server, ServerEvent, ServerOptions};
 pub use socket::{bind_udp, make_endpoint};
 pub use trust::{MAX_PHONES, TrustError, TrustList, TrustState, TrustedPhone};
 pub use verify::{PinnedClients, PinnedServer};

@@ -92,6 +92,16 @@ pub fn transport_config(cc: Congestion) -> TransportConfig {
     t
 }
 
+/// [`transport_config`] for a session (spec §4.2): the phone may open exactly one bidirectional
+/// stream (the control stream) and nobody opens unidirectional streams. `accept_control` is
+/// `true` on the PC (it accepts that stream) and `false` on the phone (the PC opens none).
+pub fn session_transport_config(cc: Congestion, accept_control: bool) -> TransportConfig {
+    let mut t = transport_config(cc);
+    t.max_concurrent_bidi_streams(VarInt::from_u32(u32::from(accept_control)))
+        .max_concurrent_uni_streams(VarInt::from_u32(0));
+    t
+}
+
 /// The PC's server configuration: accepts trusted phones, and unknown ones only while a
 /// pairing window is open in `trust`. ALPN: one entry per [`SUPPORTED_MAJORS`].
 pub fn server_config(
@@ -175,6 +185,17 @@ mod tests {
             assert!(dbg.contains("max_idle_timeout: Some(5000)"), "{dbg}");
             assert!(dbg.contains("initial_mtu: 1200"), "{dbg}");
         }
+    }
+
+    #[test]
+    fn session_stream_limits() {
+        let pc = format!("{:?}", session_transport_config(Congestion::Floor, true));
+        assert!(pc.contains("max_concurrent_bidi_streams: 1"), "{pc}");
+        assert!(pc.contains("max_concurrent_uni_streams: 0"), "{pc}");
+        assert!(pc.contains("keep_alive_interval: Some(1s)"), "{pc}");
+        let phone = format!("{:?}", session_transport_config(Congestion::Floor, false));
+        assert!(phone.contains("max_concurrent_bidi_streams: 0"), "{phone}");
+        assert!(phone.contains("max_concurrent_uni_streams: 0"), "{phone}");
     }
 
     #[test]

@@ -23,6 +23,7 @@ quinn.workspace = true
 quinn-proto.workspace = true
 tokio = { workspace = true, features = ["rt", "net", "time", "macros", "sync"] }
 bytes.workspace = true
+tracing.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }
