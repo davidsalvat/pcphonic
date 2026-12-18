@@ -8,10 +8,25 @@
 //! average before being compared with the target. The sawtooth's mean sits half a frame
 //! below its peak, which the comparison compensates for.
 //!
-//! Real-time contract: `fill` allocates nothing, takes no locks, logs nothing and does no
-//! I/O. Its work is bounded by `out.len()` plus at most `capacity` skipped frames.
+//! **Adaptive target.** The target starts at the configured (base) depth. Every stored frame
+//! feeds an [`ArrivalSpread`] estimate (how much later than the earliest frames the latest
+//! ones arrive over the last 3 s); the target becomes
+//! `clamp(round(spread / frame) + 1, base, max)`, so a regular stream keeps the base
+//! target and wifi that delivers audio in clumps raises it within the clump that shows it.
+//! A raised target does not add delay by itself: the underrun wait (the playhead waits for a
+//! late stream instead of skipping) adds exactly what the late frames needed, and the raised
+//! target stops shedding from throwing that delay away again. When the spread leaves the
+//! window the target falls back and the excess is drained by dropping one sample every
+//! `correction_interval / FAST_DRAIN_DIV` samples (1 % faster playback, no silence) instead
+//! of shedding whole frames. A steady regular stream never leaves the base target, so it
+//! behaves exactly as without adaptation.
+//!
+//! Real-time contract: `push` and `fill` allocate nothing, take no locks, log nothing and do
+//! no I/O. `fill`'s work is bounded by `out.len()` plus at most `capacity` skipped frames;
+//! `push`'s by the frame length plus the estimator's fixed window.
 
-use crate::jitter::{JitterBuffer, Pop};
+use crate::jitter::{JitterBuffer, Pop, Push};
+use crate::spread::ArrivalSpread;
 
 /// Smoothing factor of the depth average per output sample (time constant ~8192 samples,
 /// about 170 ms at 48 kHz).
@@ -30,8 +45,30 @@ const SMOOTHING: f32 = 1.0 / 8192.0;
 /// than the minimum that keeps a perfectly regular stream gap-free.
 const REPEAT_MARGIN_DIV: f32 = 128.0;
 
-/// Frames of smoothed excess delay (above target) that trigger whole-frame shedding.
+/// Frames of smoothed excess delay (above the shedding limit) that trigger whole-frame
+/// shedding.
 const SHED_EXCESS_FRAMES: f32 = 2.0;
+
+/// Highest adaptive target, in frames (140 ms at 10 ms frames; also at most half the
+/// capacity, so a raised target plus a clump still fits in the window). Clumps longer than
+/// this are rarer than the delay they would cost.
+const MAX_TARGET_FRAMES: usize = 14;
+
+/// Frames of headroom between the arrival spread and the target. The controller keeps the low
+/// point of the depth sawtooth about one frame under the target (see [`REPEAT_MARGIN_DIV`]),
+/// so a target of `spread + 1` frames still has the latest frame in hand when it is due. By
+/// the same rule the base target already absorbs `base - 1` frames of spread: only spread
+/// beyond that raises the target, and a regular stream never does.
+const SPREAD_HEADROOM_FRAMES: usize = 1;
+
+/// While adapting, excess delay is drained `FAST_DRAIN_DIV` times faster than drift
+/// correction: one sample every 100 at the usual interval of 1 000, i.e. playback 1 % fast,
+/// removing 10 ms of delay per second without silence.
+const FAST_DRAIN_DIV: u32 = 10;
+
+/// Fast draining applies only when the smoothed depth is more than this many frames above
+/// target; closer than that, normal drift correction finishes the job.
+const FAST_DRAIN_BAND_FRAMES: f32 = 1.0;
 
 /// What one call to [`Playout::fill`] did.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -61,29 +98,84 @@ pub struct Playout {
     /// Next unread sample in `current`; `== current.len()` means a new frame is needed.
     pos: usize,
     correction_interval: u32,
+    /// Interval of the fast drain (see [`FAST_DRAIN_DIV`]).
+    drain_interval: u32,
     /// Output samples since the last correction opportunity. Persists across calls.
     since_correction: u32,
     /// Smoothed depth in samples; valid only when `smoothed_ready`.
     smoothed: f32,
     smoothed_ready: bool,
+    /// Configured target, in frames: the adaptive target never goes below it.
+    base: usize,
+    max_target: usize,
+    spread: ArrivalSpread,
+    /// Depth (samples) above which whole frames are shed. Equals the target in steady state;
+    /// follows the actual delay while the target is raised (nothing is shed) and then falls
+    /// at the fast-drain rate, so the excess is drained instead of cut.
+    limit: f32,
+    last_resyncs: u32,
 }
 
 impl Playout {
     pub fn new(jitter: JitterBuffer, correction_interval: u32) -> Self {
         let frame_len = jitter.frame_len();
+        let base = jitter.target();
+        let correction_interval = correction_interval.max(1);
+        let last_resyncs = jitter.resyncs();
+        let max_target = MAX_TARGET_FRAMES.min(jitter.capacity() / 2).max(base);
         Self {
-            jitter,
             current: vec![0; frame_len],
             pos: frame_len,
-            correction_interval: correction_interval.max(1),
+            correction_interval,
+            drain_interval: (correction_interval / FAST_DRAIN_DIV).max(1),
             since_correction: 0,
             smoothed: 0.0,
             smoothed_ready: false,
+            base,
+            max_target,
+            spread: ArrivalSpread::new(frame_len),
+            limit: (base * frame_len) as f32,
+            last_resyncs,
+            jitter,
         }
     }
 
     pub fn jitter_mut(&mut self) -> &mut JitterBuffer {
         &mut self.jitter
+    }
+
+    /// Stores a frame and updates the adaptive target from its arrival time. `arrival` is in
+    /// samples on any steady clock (only differences within a few seconds matter).
+    pub fn push(&mut self, seq: u32, samples: &[i16], arrival: u64) -> Push {
+        let result = self.jitter.push(seq, samples);
+        let resyncs = self.jitter.resyncs();
+        if resyncs != self.last_resyncs {
+            // The stream jumped: earlier arrivals say nothing about the new one.
+            self.last_resyncs = resyncs;
+            self.spread.reset();
+        }
+        match result {
+            Push::Stored => self.spread.observe(seq, arrival),
+            // Too late to play, but exactly the lateness the target must learn about.
+            Push::Late => self.spread.observe_late(seq, arrival),
+            Push::Duplicate | Push::TooFarAhead => return result,
+        }
+        self.retarget();
+        result
+    }
+
+    /// Current (adaptive) target depth in frames.
+    pub fn target_frames(&self) -> usize {
+        self.jitter.target()
+    }
+
+    /// Back to the initial state for a new session: empty buffer, base target, no history.
+    pub fn reset(&mut self) {
+        self.jitter.reset();
+        self.spread.reset();
+        self.jitter.set_target(self.base);
+        self.limit = (self.base * self.current.len()) as f32;
+        self.last_resyncs = self.jitter.resyncs();
     }
 
     /// Current delay in samples: stored frames plus the unread part of the current frame.
@@ -96,7 +188,11 @@ impl Playout {
     pub fn fill(&mut self, out: &mut [i16]) -> FillReport {
         let mut report = FillReport::default();
         let fl = self.current.len() as f32;
+        self.retarget();
+        self.update_limit(out.len());
         let target = (self.jitter.target() * self.current.len()) as f32;
+        // Raised target, or still draining after it fell: excess delay goes fast.
+        let adapting = self.jitter.target() > self.base || self.limit > target;
         let mut i = 0;
         while i < out.len() {
             if !self.ensure_frame(&mut report) {
@@ -106,13 +202,16 @@ impl Playout {
             }
             self.smoothed += (self.depth_samples() as f32 - self.smoothed) * SMOOTHING;
             self.since_correction += 1;
-            let due = self.since_correction >= self.correction_interval;
-            let mut drop_now = false;
+            // The mean of the sawtooth is half a frame below its peak.
+            let error = self.smoothed + fl / 2.0 - target;
+            let mut drop_now = adapting
+                && self.since_correction >= self.drain_interval
+                && error > FAST_DRAIN_BAND_FRAMES * fl;
             let mut repeat_now = false;
-            if due {
+            if drop_now {
                 self.since_correction = 0;
-                // The mean of the sawtooth is half a frame below its peak.
-                let error = self.smoothed + fl / 2.0 - target;
+            } else if self.since_correction >= self.correction_interval {
+                self.since_correction = 0;
                 drop_now = error > fl / 2.0;
                 repeat_now = error < -fl / REPEAT_MARGIN_DIV;
             }
@@ -136,6 +235,45 @@ impl Playout {
             i += 1;
         }
         report
+    }
+
+    /// Target from the arrival spread: base plus the spread the base does not absorb.
+    ///
+    /// Applied only while playing: frames queued before the stream starts (a session
+    /// starting, the audio thread starting late) land together whatever the wifi does, and
+    /// must not hold back the start. They are still recorded, so the first clump counts as
+    /// soon as playback begins and is not shed.
+    fn retarget(&mut self) {
+        if !self.jitter.is_playing() {
+            return;
+        }
+        let fl = self.current.len() as u64;
+        let spread = self.spread.spread();
+        // Rounded: callback and clock granularity blur arrivals by a fraction of a frame.
+        let spread_frames = usize::try_from((spread + fl / 2) / fl).unwrap_or(usize::MAX);
+        let target = spread_frames
+            .saturating_add(SPREAD_HEADROOM_FRAMES)
+            .clamp(self.base, self.max_target);
+        self.jitter.set_target(target);
+    }
+
+    /// Moves the shedding limit for a callback of `n` samples (see [`Playout::limit`]).
+    fn update_limit(&mut self, n: usize) {
+        let fl = self.current.len() as f32;
+        let floor = (self.jitter.target() * self.current.len()) as f32;
+        let ceiling = (self.max_target * self.current.len()) as f32;
+        self.limit = if self.jitter.target() > self.base {
+            // Raised target: whatever delay the stream needed is kept (up to the maximum).
+            let actual = if self.smoothed_ready {
+                self.smoothed + fl / 2.0
+            } else {
+                0.0
+            };
+            actual.min(ceiling).max(floor)
+        } else {
+            // One sample per drain interval, the rate the fast drain removes delay at.
+            (self.limit - n as f32 / self.drain_interval as f32).max(floor)
+        };
     }
 
     /// Makes sure `current` has an unread sample. Returns `false` while buffering.
@@ -162,21 +300,21 @@ impl Playout {
         true
     }
 
-    /// Burst or stall recovery: when the smoothed delay is far above target, whole stored
-    /// frames are discarded down to the target, because one-sample corrections would take
-    /// seconds to catch up. Not part of normal drift correction.
+    /// Burst or stall recovery: when the smoothed delay is far above the limit (the target
+    /// in steady state), whole stored frames are discarded down to it, because one-sample
+    /// corrections would take seconds to catch up. Not part of normal drift correction.
     fn shed_excess(&mut self, report: &mut FillReport) {
         if !self.smoothed_ready {
             return;
         }
         let fl = self.current.len() as f32;
-        let target = (self.jitter.target() * self.current.len()) as f32;
-        if self.smoothed + fl / 2.0 - target <= SHED_EXCESS_FRAMES * fl {
+        if self.smoothed + fl / 2.0 - self.limit <= SHED_EXCESS_FRAMES * fl {
             return;
         }
+        let keep = (self.limit / fl).ceil() as usize;
         let mut shed = 0u32;
         for _ in 0..self.jitter.capacity() {
-            if self.jitter.depth() <= self.jitter.target() {
+            if self.jitter.depth() <= keep {
                 break;
             }
             if self.jitter.skip_one() {
@@ -187,11 +325,9 @@ impl Playout {
         self.smoothed = (self.smoothed - fl * shed as f32).max(0.0);
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::jitter::Push;
 
     const FL: usize = 480;
 
@@ -510,5 +646,228 @@ mod tests {
         assert!(shed <= 10, "shed {shed}");
         // One-sample corrections stay at the configured rate: at most 1 per 1000 samples.
         assert!(drift <= 48, "drift {drift}");
+    }
+
+    // ---- Adaptive target -------------------------------------------------------------------
+
+    /// Desktop-like playout: capacity 32, base target 2, 1 000-sample correction interval.
+    fn desktop() -> Playout {
+        Playout::new(JitterBuffer::new(32, FL, 2), 1000)
+    }
+
+    /// What happened in one 10 ms period, as the tests look at it.
+    #[derive(Debug, Default, Clone, Copy)]
+    struct Period {
+        /// Frames of silence the listener heard (lost, waiting for a late stream, or shed).
+        silence: u32,
+        shed: u32,
+        target: usize,
+        depth: usize,
+    }
+
+    /// Runs one callback of one frame per period in `periods`; `arrivals(p)` lists the
+    /// sequence numbers that land just before callback `p` (one 10 ms period of the output
+    /// clock, which is also the arrival clock here).
+    fn simulate(
+        p: &mut Playout,
+        periods: u32,
+        arrivals: impl FnMut(u32) -> Vec<u32>,
+    ) -> Vec<Period> {
+        simulate_from(p, 0..periods, arrivals)
+    }
+
+    fn simulate_from(
+        p: &mut Playout,
+        periods: std::ops::Range<u32>,
+        mut arrivals: impl FnMut(u32) -> Vec<u32>,
+    ) -> Vec<Period> {
+        let mut out = vec![0i16; FL];
+        let mut started = false;
+        let mut trace = Vec::new();
+        for period in periods {
+            for seq in arrivals(period) {
+                assert_eq!(
+                    p.push(seq, &ramp(seq), u64::from(period) * FL as u64),
+                    Push::Stored,
+                    "seq {seq}"
+                );
+            }
+            let r = p.fill(&mut out);
+            started |= r.frames_played > 0;
+            let silent_after_start = if started && r.samples_silent > 0 {
+                1
+            } else {
+                0
+            };
+            trace.push(Period {
+                silence: r.frames_missing + r.frames_underrun + r.frames_shed + silent_after_start,
+                shed: r.frames_shed,
+                target: p.target_frames(),
+                depth: p.jitter_mut().depth(),
+            });
+        }
+        trace
+    }
+
+    /// Calm: one frame every 10 ms. Clumped: the ten frames of each 100 ms land together, when
+    /// the last of them is sent (none lost, 100 frames/s on average), as seen on home wifi.
+    fn calm(p: u32) -> Vec<u32> {
+        vec![p]
+    }
+
+    fn clumped(p: u32) -> Vec<u32> {
+        if p % 10 == 9 {
+            (p - 9..=p).collect()
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn silence(trace: &[Period]) -> u32 {
+        trace.iter().map(|t| t.silence).sum()
+    }
+
+    #[test]
+    fn calm_stream_keeps_the_base_target() {
+        let mut p = desktop();
+        let trace = simulate(&mut p, 2_000, calm);
+        assert!(trace.iter().all(|t| t.target == 2), "target left the base");
+        assert_eq!(silence(&trace), 0);
+        assert!(trace[10..].iter().all(|t| (1..=3).contains(&t.depth)));
+    }
+
+    #[test]
+    fn clumped_stream_raises_the_target_and_plays_without_cuts() {
+        let mut p = desktop();
+        // 20 s of clumps.
+        let trace = simulate(&mut p, 2_000, clumped);
+        // After the first 200 ms nothing is silent and nothing is shed.
+        assert_eq!(silence(&trace[20..]), 0, "silence after adapting");
+        assert_eq!(trace.iter().map(|t| t.shed).sum::<u32>(), 0, "shed");
+        let target = trace.last().unwrap().target;
+        assert!((9..=12).contains(&target), "target {target}");
+        let peak = trace.iter().map(|t| t.target).max().unwrap();
+        assert!(peak <= 12, "peak target {peak}");
+    }
+
+    #[test]
+    fn calm_after_clumps_returns_to_the_base_target_without_cuts() {
+        let mut p = desktop();
+        let bursty = simulate(&mut p, 2_000, clumped);
+        let calm_trace = simulate_from(&mut p, 2_000..4_000, calm);
+        assert_eq!(silence(&bursty[20..]), 0);
+        assert_eq!(
+            silence(&calm_trace),
+            0,
+            "the excess is removed without silence"
+        );
+        // The target is back at base within 3 s of calm (the 3 s window; measured 2.75 s).
+        assert!(
+            calm_trace[300..].iter().all(|t| t.target == 2),
+            "target {:?}",
+            calm_trace[300].target
+        );
+        // The extra delay is gone (depth within a frame of base) within 10 s (measured 8.5 s:
+        // the window, then about 8 frames drained at 10 ms per second).
+        assert!(
+            calm_trace[1_000..].iter().all(|t| t.depth <= 3),
+            "depth {}",
+            calm_trace[1_000].depth
+        );
+    }
+
+    #[test]
+    fn alternating_clumps_and_calm_do_not_thrash() {
+        let mut p = desktop();
+        // 60 s: 5 s of clumps, 5 s of calm, repeated.
+        let trace = simulate(&mut p, 6_000, |k| {
+            if (k / 500) % 2 == 0 {
+                clumped(k)
+            } else {
+                calm(k)
+            }
+        });
+        let total = silence(&trace);
+        // A switch to clumps after 5 s of calm finds part of the delay still there (3 s hold,
+        // then draining), so it costs about 2 frames (measured 10 in total); the old
+        // fixed target lost about 60 frames per second instead.
+        assert!(total <= 15, "silence {total}");
+        assert_eq!(trace.iter().map(|t| t.shed).sum::<u32>(), 0, "shed");
+    }
+
+    #[test]
+    fn irregular_clumps_play_almost_without_cuts() {
+        // Closer to the measured wifi: everything sent so far lands every 90..=120 ms.
+        let mut rng = 12_345u32;
+        let mut next_release = 9u32;
+        let mut sent = 0u32;
+        let mut p = desktop();
+        let trace = simulate(&mut p, 6_000, |k| {
+            if k != next_release {
+                return Vec::new();
+            }
+            rng = rng.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            next_release += 9 + (rng >> 16) % 4;
+            let arrivals = (sent..=k).collect();
+            sent = k + 1;
+            arrivals
+        });
+        // Measured: 2 frames, while learning the first long gaps.
+        assert!(silence(&trace) <= 4, "silence {}", silence(&trace));
+        assert_eq!(silence(&trace[500..]), 0, "after the first 5 s");
+        assert_eq!(trace.iter().map(|t| t.shed).sum::<u32>(), 0, "shed");
+        assert!(trace.iter().all(|t| t.target <= MAX_TARGET_FRAMES));
+    }
+
+    #[test]
+    fn backlog_before_playback_does_not_delay_the_start() {
+        // Frames queued before the first callback land together. Whatever that says about
+        // the network, the start must not wait for more than the base target.
+        let mut p = Playout::new(JitterBuffer::new(32, FL, 3), 1000);
+        for seq in 0..4 {
+            assert_eq!(p.push(seq, &ramp(seq), 0), Push::Stored);
+        }
+        assert_eq!(p.target_frames(), 3);
+        let mut out = vec![0i16; FL];
+        assert_eq!(p.fill(&mut out).frames_played, 1, "plays at once");
+        assert_eq!(out, ramp(0));
+    }
+
+    /// Base 3, one frame per period except that every 50th frame is `late` periods late.
+    /// Returns the target after 10 s.
+    fn target_with_late_frames(late: u32) -> usize {
+        let mut p = Playout::new(JitterBuffer::new(32, FL, 3), 1000);
+        let delay = |s: u32| if s % 50 == 25 { late } else { 0 };
+        let mut out = vec![0i16; FL];
+        for period in 0..1_000u32 {
+            for seq in period.saturating_sub(late)..=period {
+                if seq + delay(seq) == period {
+                    // A frame late enough to miss its turn is Late: fine, only targets matter.
+                    p.push(seq, &ramp(seq), u64::from(period) * FL as u64);
+                }
+            }
+            p.fill(&mut out);
+        }
+        p.target_frames()
+    }
+
+    #[test]
+    fn a_larger_base_absorbs_more_spread() {
+        // Base 3 already keeps about two frames in hand: spread up to 2 frames needs nothing
+        // more, and more spread needs spread + 1.
+        assert_eq!(target_with_late_frames(1), 3);
+        assert_eq!(target_with_late_frames(2), 3);
+        assert_eq!(target_with_late_frames(4), 5);
+        assert_eq!(target_with_late_frames(6), 7);
+    }
+
+    #[test]
+    fn reset_returns_to_the_base_target() {
+        let mut p = desktop();
+        simulate(&mut p, 500, clumped);
+        assert!(p.target_frames() > 2);
+        p.reset();
+        assert_eq!(p.target_frames(), 2);
+        assert_eq!(p.jitter_mut().depth(), 0);
     }
 }

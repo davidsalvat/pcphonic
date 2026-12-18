@@ -303,12 +303,14 @@ impl AudioSide {
         s.samples_duplicated
             .fetch_add(u64::from(report.samples_duplicated), Ordering::Relaxed);
         s.depth_frames.store(depth as u64, Ordering::Relaxed);
+        s.target_frames
+            .store(self.playout.target_frames() as u64, Ordering::Relaxed);
     }
 
     fn ingest(&mut self, frame: &Frame, device_time_us: u64, output_us: u64, offset: Option<i64>) {
         if frame.len == 0 {
             // Session marker: forget the old stream.
-            self.playout.jitter_mut().reset();
+            self.playout.reset();
             self.has_played = false;
             self.silent_carry = 0;
             return;
@@ -317,7 +319,10 @@ impl AudioSide {
         let queued_us =
             (self.playout.depth_samples() as u64 * 1_000_000 / u64::from(SAMPLE_RATE)) as i64;
         let s = &self.stats;
-        match self.playout.jitter_mut().push(frame.seq, frame.pcm()) {
+        // Arrival on the PC clock in samples: lateness is measured from when the datagram
+        // reached the PC, not from when this callback happened to drain it.
+        let arrival = frame.arrival_time_us.saturating_mul(u64::from(SAMPLE_RATE)) / 1_000_000;
+        match self.playout.push(frame.seq, frame.pcm(), arrival) {
             Push::Stored => {
                 let capture = frame.capture_time_us as i64;
                 let send = frame.send_time_us as i64;
@@ -498,6 +503,45 @@ mod tests {
             "the stall is a dropout: {silent}"
         );
         assert!(out.iter().all(|&s| s == 111), "still playing");
+    }
+
+    #[test]
+    fn clumped_arrivals_raise_the_target_gauge_and_a_new_session_restores_it() {
+        let (mut net, mut audio_side, stats) = receiver(ReceiverConfig {
+            capacity_frames: 32,
+            target_frames: 2,
+            ..cfg()
+        });
+        let target = || stats.target_frames.load(Ordering::Relaxed);
+        let mut t = 1_000_000;
+        let mut out = vec![0i16; FL];
+        for period in 0..1_000u32 {
+            // Calm for 5 s, then the ten frames of each 100 ms land together.
+            let arrivals: Vec<u32> = if period < 500 {
+                vec![period]
+            } else if period % 10 == 9 {
+                (period - 9..=period).collect()
+            } else {
+                Vec::new()
+            };
+            for seq in arrivals {
+                assert_eq!(net.on_datagram(&audio(seq, 111), t), NetEvent::Audio);
+            }
+            audio_side.fill(&mut out, t, 20_000);
+            t += 10_000;
+            if period == 499 {
+                assert_eq!(target(), 2, "calm keeps the base target");
+            }
+        }
+        assert!(target() >= 9, "clumps raise the target: {}", target());
+        let silence = stats.silence_frames.load(Ordering::Relaxed);
+        assert!(silence <= 9, "one stall's worth at the switch: {silence}");
+        assert_eq!(stats.frames_shed.load(Ordering::Relaxed), 0);
+
+        net.new_session(2);
+        assert_eq!(net.on_datagram(&audio(0, 222), t), NetEvent::Audio);
+        audio_side.fill(&mut out, t, 20_000);
+        assert_eq!(target(), 2, "a new phone starts from the base target");
     }
 
     #[test]

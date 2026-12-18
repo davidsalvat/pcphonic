@@ -110,6 +110,17 @@ impl JitterBuffer {
         self.target
     }
 
+    /// Changes the depth to reach before playing (used by the adaptive target). Clamped to
+    /// `1..=capacity`. The underrun wait keeps the bound computed for the initial target.
+    pub fn set_target(&mut self, target_frames: usize) {
+        self.target = target_frames.clamp(1, self.capacity as usize);
+    }
+
+    /// `true` once the target was first reached, until the next reset or re-anchor.
+    pub fn is_playing(&self) -> bool {
+        self.playing
+    }
+
     pub fn capacity(&self) -> usize {
         self.capacity as usize
     }

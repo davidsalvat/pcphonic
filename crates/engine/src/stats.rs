@@ -165,6 +165,9 @@ pub struct Stats {
     pub ignored: AtomicU64,
     /// Jitter-buffer depth in frames, observed at the last audio callback.
     pub depth_frames: AtomicU64,
+    /// Adaptive jitter-buffer target in frames, observed at the last audio callback: the base
+    /// target on a regular stream, higher while the network delivers audio in clumps.
+    pub target_frames: AtomicU64,
     /// Whole frames discarded to recover from a burst.
     pub frames_shed: AtomicU64,
     /// Valid datagrams dropped because the ring to the audio thread was full.

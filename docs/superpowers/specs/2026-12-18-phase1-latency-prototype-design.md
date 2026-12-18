@@ -157,6 +157,19 @@ Unknown kinds and versions are ignored (counted, not fatal).
 - Stats thread: once per second prints one line and appends a CSV row (§6). Ctrl+C prints the summary and writes
   `target/measurements/<timestamp>.csv` + `.json`.
 
+> Implementation note (device testing): on home 5 GHz wifi the phone's frames often arrive in clumps every
+> ~100 ms (nothing lost) for stretches of 5–30 s. With a fixed 2-frame target the buffer underran during each gap
+> and shed the clump's excess right after, so the audio cut constantly. The target is now adaptive (`crates/dsp`
+> `spread.rs` + `playout.rs`): every frame's lateness (arrival time on the PC clock minus its sequence slot) feeds a
+> 3 s window of 250 ms blocks, and the target becomes `clamp(round(spread / frame) + 1, base, 14)` (the base, the CLI
+> `--target-frames`, already absorbs `base − 1` frames of spread, so a regular stream never leaves it). A raised
+> target adds no delay by itself: the underrun wait adds what the late frames needed, and shedding is suspended
+> while the target is raised. When the spread leaves the window the target falls back and the excess is drained by
+> dropping one sample every 100 (playback 1 % fast, ~10 ms of delay removed per second, no silence). Simulated
+> 100 ms clumps play without cuts at target 10 (~+30 ms mean depth); the delay returns to base within ~9 s of calm.
+> The per-second line, CSV (`target_frames`, last column) and JSON summary (`target_frames_mean`,
+> `target_frames_max`, `target_raised_seconds`) report it.
+
 ### 5.5 Logs and privacy
 
 `tracing` everywhere off the real-time threads. No IPs, network names or device identifiers in logs or files; the
