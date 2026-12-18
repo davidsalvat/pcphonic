@@ -59,7 +59,7 @@ const DRIFT_MIN_POINTS: usize = 10;
 #[derive(Debug)]
 struct NetShared {
     connected: AtomicBool,
-    /// Bumped on every new phone session; the stats loop resets its estimators when it changes.
+    /// Bumped when a phone session starts or ends; the stats loop resets its estimators on change.
     session: AtomicU64,
     last_audio_us: AtomicU64,
     /// `f64` bits of the clock drift in ppm; NaN when unknown.
@@ -389,11 +389,10 @@ fn net_loop(
                     }
                     NetEvent::Stop { session_id } => {
                         if accepts_stop(peer, session, from, session_id) {
-                            net.end_session();
+                            end_phone_session(&mut net, shared);
                             streaming = false;
                             peer = None;
                             session = None;
-                            shared.connected.store(false, Ordering::Relaxed);
                             info!("phone stopped");
                         }
                     }
@@ -410,10 +409,9 @@ fn net_loop(
         // The phone may die or leave the network without sending Stop. The session id is kept:
         // the same phone can come back with it.
         if streaming && clock.now_us().saturating_sub(last_audio) >= SILENT_PHONE_US {
-            net.end_session();
+            end_phone_session(&mut net, shared);
             streaming = false;
             peer = None;
-            shared.connected.store(false, Ordering::Relaxed);
             info!("phone went silent");
         }
 
@@ -456,6 +454,14 @@ fn net_loop(
             warn!("cannot tell the phone to stop: {e}");
         }
     }
+}
+
+/// The phone stopped or went silent: the engine stops playing and counting, and the stats loop
+/// starts its estimators over (a returning phone must not stretch them across the gap).
+fn end_phone_session(net: &mut NetSide, shared: &NetShared) {
+    net.end_session();
+    shared.connected.store(false, Ordering::Relaxed);
+    shared.session.fetch_add(1, Ordering::Relaxed);
 }
 
 /// A `Stop` ends the session only when it comes from the phone being played and names its
@@ -532,6 +538,42 @@ impl Counters {
     }
 }
 
+/// The stats loop's per-session state: counters at the session start and the two audio drift
+/// estimators. Starts over whenever `NetShared::session` changes (a new phone session, or the
+/// current one ending), so no estimate spans a gap without audio.
+struct Estimators {
+    session: u64,
+    base: Counters,
+    audio_drift: Drift,
+    buffer_drift: Drift,
+}
+
+impl Estimators {
+    fn new(shared: &NetShared, now: Counters) -> Self {
+        Self {
+            session: shared.session.load(Ordering::Relaxed),
+            base: now,
+            audio_drift: Drift::new(),
+            buffer_drift: Drift::new(),
+        }
+    }
+
+    /// Starts over if the session changed; returns whether it did.
+    fn sync(&mut self, shared: &NetShared, now: Counters) -> bool {
+        let s = shared.session.load(Ordering::Relaxed);
+        if s == self.session {
+            return false;
+        }
+        *self = Self {
+            session: s,
+            base: now,
+            audio_drift: Drift::new(),
+            buffer_drift: Drift::new(),
+        };
+        true
+    }
+}
+
 fn stats_loop(
     stats: &Stats,
     shared: &NetShared,
@@ -543,10 +585,7 @@ fn stats_loop(
 ) -> anyhow::Result<Vec<Snapshot>> {
     let mut rows = Vec::new();
     let mut prev = Counters::read(stats);
-    let mut session = shared.session.load(Ordering::Relaxed);
-    let mut base = prev;
-    let mut audio_drift = Drift::new();
-    let mut buffer_drift = Drift::new();
+    let mut est = Estimators::new(shared, prev);
     let mut reported_errors = 0;
     let mut realtime_reported = false;
     let mut next = Instant::now() + Duration::from_secs(1);
@@ -564,28 +603,24 @@ fn stats_loop(
 
         let now = Counters::read(stats);
         let now_us = clock.now_us();
-        let s = shared.session.load(Ordering::Relaxed);
-        if s != session {
-            session = s;
-            base = now;
-            audio_drift = Drift::new();
-            buffer_drift = Drift::new();
-        }
+        est.sync(shared, now);
         let last_audio = shared.last_audio_us.load(Ordering::Relaxed);
         let connected = shared.connected.load(Ordering::Relaxed)
             && now_us.saturating_sub(last_audio) < SILENT_PHONE_US;
         let depth = stats.depth_frames.load(Ordering::Relaxed);
-        if connected && now.received > base.received {
+        if connected && now.received > est.base.received {
             // Phone audio clock vs PC: samples produced (received + lost) minus PC time.
-            let produced = (now.received + now.lost) - (base.received + base.lost);
+            let produced = (now.received + now.lost) - (est.base.received + est.base.lost);
             let produced_us = clock::frames_us(produced * FRAME_LEN as u64, SAMPLE_RATE);
-            audio_drift.push(now_us, produced_us as i64 - now_us as i64);
+            est.audio_drift
+                .push(now_us, produced_us as i64 - now_us as i64);
             // Phone audio clock vs VB-CABLE: buffer growth plus samples dropped minus repeated.
-            let surplus = (depth * FRAME_LEN as u64 + (now.samples_dropped - base.samples_dropped))
+            let surplus = (depth * FRAME_LEN as u64
+                + (now.samples_dropped - est.base.samples_dropped))
                 as i64
-                - (now.samples_duplicated - base.samples_duplicated) as i64;
+                - (now.samples_duplicated - est.base.samples_duplicated) as i64;
             let surplus_us = surplus * 1_000_000 / i64::from(SAMPLE_RATE);
-            buffer_drift.push(now_us, surplus_us);
+            est.buffer_drift.push(now_us, surplus_us);
         }
 
         let clock_drift = f64::from_bits(shared.clock_drift_bits.load(Ordering::Relaxed));
@@ -611,8 +646,8 @@ fn stats_loop(
             ring_full: now.ring_full - prev.ring_full,
             depth_frames: depth,
             drift_clock_ppm: (!clock_drift.is_nan()).then_some(clock_drift),
-            drift_audio_ppm: audio_drift.ppm(),
-            drift_buffer_ppm: buffer_drift.ppm(),
+            drift_audio_ppm: est.audio_drift.ppm(),
+            drift_buffer_ppm: est.buffer_drift.ppm(),
             clock_rtt_us: (rtt >= 0).then_some(rtt),
         };
         prev = now;
@@ -713,6 +748,33 @@ mod tests {
             !accepts_stop(Some(phone), None, phone, 7),
             "session unknown"
         );
+    }
+
+    #[test]
+    fn session_end_resets_the_stats_loop_estimators() {
+        let (mut net, _audio, stats) = receiver(ReceiverConfig {
+            frame_len: FRAME_LEN,
+            target_frames: 1,
+            capacity_frames: 16,
+            correction_interval: CORRECTION_INTERVAL,
+        });
+        let shared = NetShared::new();
+        shared.connected.store(true, Ordering::Relaxed);
+        let mut est = Estimators::new(&shared, Counters::read(&stats));
+        for k in 0..DRIFT_MIN_POINTS as u64 + 5 {
+            est.audio_drift.push(k * 1_000_000, (k * 100) as i64);
+            est.buffer_drift.push(k * 1_000_000, (k * 100) as i64);
+        }
+        stats.received.store(500, Ordering::Relaxed);
+        assert!(!est.sync(&shared, Counters::read(&stats)), "same session");
+        assert!(est.audio_drift.ppm().is_some());
+
+        end_phone_session(&mut net, &shared);
+        assert!(!shared.connected.load(Ordering::Relaxed));
+        assert!(est.sync(&shared, Counters::read(&stats)), "session ended");
+        assert_eq!(est.audio_drift.ppm(), None, "drift does not span the gap");
+        assert_eq!(est.buffer_drift.ppm(), None);
+        assert_eq!(est.base.received, 500, "base moves to now");
     }
 
     #[test]
