@@ -12,3 +12,7 @@
 .idea/
 .vscode/
 local.properties
+
+# Phone engine build outputs (apps/mobile/build-rust.ps1)
+apps/mobile/android/app/src/main/jniLibs/
+apps/mobile/android/app/build/
