@@ -4,6 +4,7 @@ description = "Messages and pairing QR code format"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 publish = false
 
 [dependencies]

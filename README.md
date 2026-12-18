@@ -32,3 +32,13 @@ Current structure:
 | `crates/diagnostics` | Checks for the troubleshooting assistants |
 
 The project includes Claude Code configuration in `.claude/` (skills such as `/tests`, `/review-copy`, `/review-permissions`) and the project rules in `CLAUDE.md`.
+
+## License
+
+You can choose either of these two licenses:
+
+- Apache License 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
+- MIT ([LICENSE-MIT](LICENSE-MIT))
+
+Unless you explicitly state otherwise, any contribution you submit for inclusion in PCphonic
+is licensed under both of these licenses, without any additional terms or conditions.
