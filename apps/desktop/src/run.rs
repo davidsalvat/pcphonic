@@ -25,7 +25,7 @@ use pcphonic_proto::wire::{
     DEFAULT_PORT, MAX_DATAGRAM, MAX_FRAME_SAMPLES, Packet, SAMPLE_RATE, encode,
 };
 use pcphonic_sync::DriftEstimator;
-use pcphonic_transport::{UdpLink, reply_to_hello};
+use pcphonic_transport::legacy::{UdpLink, reply_to_hello};
 use tracing::{info, warn};
 
 use crate::cli::RunArgs;
@@ -731,9 +731,14 @@ mod tests {
         }
         let mut out = vec![0.0f32; 480 * 2];
         r.render(&mut out, 1_000_000, 10_000);
-        let played = out.chunks_exact(2).filter(|f| f[0] > 0.99).count();
+        let played = out
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .filter(|f| f[0] > 0.99)
+            .count();
         assert!(played > 0, "audio reached the output");
-        assert!(out.chunks_exact(2).all(|f| f[0] == f[1]));
+        assert!(out.as_chunks::<2>().0.iter().all(|f| f[0] == f[1]));
     }
 
     #[test]
@@ -747,7 +752,7 @@ mod tests {
         r.render(&mut out, 1_000_000, 10_000);
         let played = out.iter().filter(|&&s| s == 1_000).count();
         assert!(played >= 480 * 2, "played {played}");
-        assert!(out.chunks_exact(2).all(|f| f[0] == f[1]));
+        assert!(out.as_chunks::<2>().0.iter().all(|f| f[0] == f[1]));
     }
 
     #[test]

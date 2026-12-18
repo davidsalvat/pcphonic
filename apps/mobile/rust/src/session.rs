@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use pcphonic_engine::SendSide;
 use pcphonic_proto::Packet;
 use pcphonic_proto::wire::{MAX_DATAGRAM, decode, encode};
-use pcphonic_transport::{UdpLink, find_pc_at};
+use pcphonic_transport::legacy::{UdpLink, find_pc_at};
 use tracing::{debug, info, warn};
 
 use crate::clock;
@@ -215,7 +215,7 @@ pub fn run_sender(link: &UdpLink, send: &mut SendSide, shared: &Shared) {
 mod tests {
     use super::*;
     use pcphonic_engine::sender;
-    use pcphonic_transport::reply_to_hello;
+    use pcphonic_transport::legacy::reply_to_hello;
     use std::sync::Arc;
 
     fn loopback(link: &UdpLink) -> SocketAddr {

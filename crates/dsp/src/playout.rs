@@ -1122,7 +1122,7 @@ mod tests {
 
     /// Speech-like content: 200 ms of voice, 200 ms of near silence (a pause).
     fn speech(seq: u32) -> Vec<i16> {
-        if (seq / 20) % 2 == 0 {
+        if (seq / 20).is_multiple_of(2) {
             ramp(seq)
         } else {
             vec![50; FL]
@@ -1162,7 +1162,7 @@ mod tests {
 
     /// The same weak voice with 200 ms pauses at the noise floor (-76 dBFS).
     fn weak_speech(seq: u32) -> Vec<i16> {
-        if (seq / 20) % 2 == 0 {
+        if (seq / 20).is_multiple_of(2) {
             weak_voice(seq)
         } else {
             vec![5; FL]

@@ -87,7 +87,8 @@ impl ChirpPlayer {
         let callback_us = clock::instant_us(ts.callback);
         let latency_us = clock::instant_us(ts.playback).saturating_sub(callback_us);
         for (i, frame) in out.chunks_exact_mut(self.channels).enumerate() {
-            if self.frame >= FIRST_FRAME && (self.frame - FIRST_FRAME) % PERIOD_FRAMES == 0 {
+            if self.frame >= FIRST_FRAME && (self.frame - FIRST_FRAME).is_multiple_of(PERIOD_FRAMES)
+            {
                 self.pos = Some(0);
                 let _ = self.plays.push(PlayEvent {
                     written_us: callback_us + clock::frames_us(i as u64, SAMPLE_RATE),

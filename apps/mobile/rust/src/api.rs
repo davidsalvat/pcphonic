@@ -17,7 +17,7 @@ use pcphonic_proto::Packet;
 use pcphonic_proto::wire::{
     DEFAULT_PORT, MAX_DATAGRAM, MAX_DEVICE_NAME, MAX_FRAME_SAMPLES, encode,
 };
-use pcphonic_transport::UdpLink;
+use pcphonic_transport::legacy::UdpLink;
 use tracing::{info, warn};
 
 use crate::capture::{self, CallbackState, CaptureCounters, CaptureInfo};

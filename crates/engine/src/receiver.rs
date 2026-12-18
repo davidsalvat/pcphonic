@@ -554,7 +554,13 @@ mod tests {
             ..cfg()
         });
         // 200 ms of voice, 200 ms of pause.
-        let value = |seq: u32| if (seq / 20) % 2 == 0 { 20_000 } else { 5 };
+        let value = |seq: u32| {
+            if (seq / 20).is_multiple_of(2) {
+                20_000
+            } else {
+                5
+            }
+        };
         let mut t = 1_000_000;
         let mut out = vec![0i16; FL];
         for period in 0..3_000u32 {

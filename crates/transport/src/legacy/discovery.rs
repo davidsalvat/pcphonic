@@ -6,7 +6,8 @@ use std::time::{Duration, Instant};
 use pcphonic_proto::Packet;
 use pcphonic_proto::wire::{MAX_DATAGRAM, decode, encode};
 
-use crate::{TransportError, UdpLink};
+use super::UdpLink;
+use crate::TransportError;
 
 /// Broadcasts hellos on the local network every `every` until a PC answers with a reply for
 /// `session_id` or `give_up` elapses. Returns the address the reply came from.

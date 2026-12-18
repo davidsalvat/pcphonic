@@ -1,6 +1,6 @@
 [package]
 name = "pcphonic-transport"
-description = "Phase-1 plain UDP link and LAN discovery"
+description = "Identities, pinned TLS verifiers, pairing window, trust list and the phase-1 UDP link"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,6 +11,14 @@ publish = false
 pcphonic-proto = { path = "../proto" }
 socket2.workspace = true
 thiserror.workspace = true
+rustls.workspace = true
+rcgen.workspace = true
+sha2.workspace = true
+subtle.workspace = true
+getrandom.workspace = true
+zeroize.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 
 [lints]
 workspace = true
