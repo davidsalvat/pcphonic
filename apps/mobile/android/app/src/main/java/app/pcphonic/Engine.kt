@@ -49,8 +49,14 @@ object Engine {
 
     /** Why a start did not happen. */
     enum class StartError {
-        /** No usable identity or computer record: the user must scan the computer's code again. */
+        /** No usable computer record (missing or damaged): the user must scan the computer's code again. */
         NeedsScan,
+
+        /**
+         * This phone's identity cannot be read (missing, or the Keystore failed). Not the computer's
+         * fault: the screen says so, and a new scan makes a new identity if it is really gone.
+         */
+        NoIdentity,
 
         /** Anything else (microphone, native library). */
         Other,
@@ -101,8 +107,10 @@ object Engine {
                 val inp = input()
                 val identity = inp.identity
                 val pc = inp.pc
-                if (transport == DevTransport.QUIC && (identity == null || pc == null)) {
+                if (transport == DevTransport.QUIC && pc == null) {
                     StartError.NeedsScan
+                } else if (transport == DevTransport.QUIC && identity == null) {
+                    StartError.NoIdentity
                 } else {
                     // UdpLegacy needs no identity: Rust ignores this empty one.
                     val id = identity ?: Identity(ByteArray(0), ByteArray(0))

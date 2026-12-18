@@ -464,6 +464,14 @@ Pairing errors: not our code → "Ese código no es de PCphonic. Escanea el que 
 "Ese código ha caducado. Escanea el nuevo que aparece en tu ordenador."; wrong/used/closed → "Ese código ya no sirve.
 Vuelve a mostrarlo en tu ordenador y escanéalo otra vez."; unreachable → diagnostic (§5.3).
 
+**Ruling (link confirmation, task 7 review):**
+- A pairing link that reaches the app from outside it (App Link / `VIEW` intent: the system camera, or any other installed app, which can send one with no permission) never pairs by itself.
+- The app first shows "¿Conectar este móvil con tu ordenador?" with a "Conectar" button and a cancel (`confirm_link_title`, `confirm_link_button`, `cancel`), and pairs only on that tap.
+- A link arriving while a pairing is in progress is ignored.
+- The in-app scanner is already the user's explicit choice and pairs directly.
+- This amends step 3 for every path: after "¡Listo!" the app shows "Empezar" and waits for the user's tap. The microphone service always starts from a tap with the screen in front.
+- Pairing runs in an application-wide scope, and the paired PC is saved before the screen is updated, so a rotation or a closed screen does not lose a pairing whose single-use code the PC has already consumed.
+
 All strings: keys in English, Spanish in `values-es/strings.xml`, English in `values/strings.xml`; run
 `/review-copy`. Suggested keys: `connect_to_pc`, `connect_hint`, `scanner_preparing`, `scanner_unavailable`,
 `connecting`, `paired`, `pc_away`, `pc_away_hint`, `busy`, `forgotten`, `reconnect`, `update_pc`, `update_phone`, `update_needed`,

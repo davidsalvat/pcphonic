@@ -36,7 +36,10 @@
     <string name="code_expired">Ese código ha caducado. Escanea el nuevo que aparece en tu ordenador.</string>
     <string name="code_used">Ese código ya no sirve. Vuelve a mostrarlo en tu ordenador y escanéalo otra vez.</string>
     <string name="identity_damaged">Algo ha fallado en este móvil. Vuelve a escanear el código de tu ordenador.</string>
-    <string name="pc_not_found">No encontramos tu ordenador. Mira que PCphonic esté abierto y vuelve a escanear el código.</string>
+    <string name="pc_not_found">No encontramos tu ordenador. Comprueba que PCphonic esté abierto y vuelve a escanear el código.</string>
+    <string name="confirm_link_title">¿Conectar este móvil con tu ordenador?</string>
+    <string name="confirm_link_button">Conectar</string>
+    <string name="cancel">Cancelar</string>
     <string name="cable_connect">Conectar con cable</string>
     <string name="cable_hint">Conecta el cable al ordenador y activa «Compartir conexión por USB».</string>
     <string name="cable_open_settings">Abrir ajustes</string>

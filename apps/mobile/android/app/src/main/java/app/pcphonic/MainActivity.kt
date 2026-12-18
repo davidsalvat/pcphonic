@@ -76,8 +76,6 @@ import uniffi.pcphonic_mobile.Diagnostic
 import uniffi.pcphonic_mobile.EngineState
 import uniffi.pcphonic_mobile.EngineStats
 import uniffi.pcphonic_mobile.InputPreset
-import uniffi.pcphonic_mobile.PairResult
-import uniffi.pcphonic_mobile.PairingLink
 
 /**
  * The only screen: one big button and one status line (plus, when useful, a hint line and the
@@ -85,8 +83,10 @@ import uniffi.pcphonic_mobile.PairingLink
  *
  * First open, no computer saved: "Connect to your computer" opens the Google Play services code
  * scanner (no camera permission); the computer's code can also arrive as an App Link (the system
- * camera). Then: "Connecting…" → local network permission if needed → pairing → "Done!" → the
- * normal Start flow. Later opens show Start, as in phase 1 (never starts by itself).
+ * camera, or any app): a link first asks "Connect this phone to your computer?" and waits for the
+ * tap (the scanner is already the user's choice). Then: "Connecting…" → local network permission if
+ * needed → pairing (in [PairingFlow], so a rotation loses nothing) → "Done!" with Start. The voice
+ * never starts by itself: Start is always a tap with the screen in front.
  *
  * Permissions are asked only after the user taps, one at a time, and always in two steps: first
  * the one-line reason on the status line with a "Continue" button, then (on that tap) the system
@@ -110,28 +110,15 @@ class MainActivity : ComponentActivity() {
         LocalNetworkDenied(null),
     }
 
-    /** Where connecting to a computer (scanning its code) stands. */
-    private sealed interface Pairing {
-        /** The scanner part is being downloaded. */
-        data object Preparing : Pairing
-
-        /** Code read, talking to the computer. */
-        data object Connecting : Pairing
-
-        /** How it ended: [text] for the status line; [diagnostic] when the cable may help. */
-        data class Ended(val text: Int, val paired: Boolean = false, val diagnostic: Diagnostic? = null) : Pairing
-    }
-
     /** What to do once the local network permission is settled. */
     private enum class Next { Start, Pair }
 
     private var notice by mutableStateOf<Notice?>(null)
-    private var pairing by mutableStateOf<Pairing?>(null)
 
-    /** The scanned code waiting for the local network permission. In memory only (single use). */
-    private var pendingLink: PairingLink? = null
+    /** The system refused to start the voice service (app not in front): say so, never crash. */
+    private var startFailed by mutableStateOf(false)
     private var afterLocalNetwork = Next.Start
-    private var pairJob: Job? = null
+    private var scanJob: Job? = null
 
     private val prefs by lazy { getSharedPreferences("pcphonic", MODE_PRIVATE) }
 
@@ -170,9 +157,12 @@ class MainActivity : ComponentActivity() {
             PcphonicTheme {
                 Screen(
                     notice = notice,
-                    pairing = pairing,
+                    pairing = PairingFlow.state,
+                    startFailed = startFailed,
                     onStart = ::onStartTapped,
                     onConnect = ::onConnectTapped,
+                    onConfirmLink = ::onPairConfirmed,
+                    onCancelLink = ::onPairCancelled,
                     onContinue = ::onContinueTapped,
                     onRetry = ::onRetryTapped,
                     onStop = { MicService.stop(this) },
@@ -188,83 +178,81 @@ class MainActivity : ComponentActivity() {
         handleLink(intent)
     }
 
-    /** The computer's code opened as a link (system camera). The link is never logged. */
+    /**
+     * The computer's code opened as a link (system camera, or any other app). Never pairs by
+     * itself: it asks first (spec §7.3 ruling). Ignored while a pairing is in progress. The link
+     * is never logged.
+     */
     private fun handleLink(intent: Intent?) {
         val uri = intent?.data ?: return
-        if (intent.action != Intent.ACTION_VIEW || uri.scheme != "https" || uri.host != LINK_HOST) return
+        if (!isPairingLink(intent.action, uri.scheme, uri.host, uri.path)) return
         // Single use: do not keep it in the activity's intent.
         setIntent(Intent(this, MainActivity::class.java))
-        onCodeRead(uri.toString())
+        if (PairingFlow.busy) return
+        onCodeRead(uri.toString(), CodeSource.Link)
     }
 
     /** "Connect to your computer" / "Connect again": opens the code scanner. */
     private fun onConnectTapped() {
         notice = null
-        if (pairJob?.isActive == true) return
-        pairJob = lifecycleScope.launch {
-            pairing = null
-            when (val result = scanCode(this@MainActivity) { pairing = Pairing.Preparing }) {
-                is ScanResult.Code -> onCodeRead(result.raw)
-                ScanResult.Cancelled -> pairing = null
-                ScanResult.Unavailable -> pairing = Pairing.Ended(R.string.scanner_unavailable)
+        startFailed = false
+        if (scanJob?.isActive == true || PairingFlow.busy) return
+        PairingFlow.clear()
+        scanJob = lifecycleScope.launch {
+            when (val result = scanCode(this@MainActivity) { PairingFlow.state = PairState.Preparing }) {
+                is ScanResult.Code -> onCodeRead(result.raw, CodeSource.Scanner)
+                ScanResult.Cancelled -> PairingFlow.state = null
+                ScanResult.Unavailable -> PairingFlow.state = PairState.Ended(R.string.scanner_unavailable)
             }
         }
     }
 
-    /** A code from the scanner or a link: check it, then connect (after the local network permission). */
-    private fun onCodeRead(raw: String) {
+    /** A read code: check it, then connect (a link first asks the user). */
+    private fun onCodeRead(raw: String, source: CodeSource) {
         notice = null
-        when (val link = Engine.parseLink(raw)) {
-            Engine.Link.NotOurs -> pairing = Pairing.Ended(R.string.code_not_ours)
-            Engine.Link.UpdatePhone -> pairing = Pairing.Ended(R.string.update_phone)
-            is Engine.Link.Ok -> {
-                pendingLink = link.link
-                pairing = Pairing.Connecting
-                continueWithLocalNetwork(Next.Pair)
+        val link = Engine.parseLink(raw)
+        when (val step = codeStep(source, link)) {
+            is CodeStep.Show -> {
+                PairingFlow.pendingLink = null
+                PairingFlow.state = PairState.Ended(step.text)
+            }
+            CodeStep.Confirm -> {
+                PairingFlow.pendingLink = (link as Engine.Link.Ok).link
+                PairingFlow.state = PairState.ConfirmLink
+            }
+            CodeStep.Connect -> {
+                PairingFlow.pendingLink = (link as Engine.Link.Ok).link
+                onPairConfirmed()
             }
         }
     }
 
-    /** Pairs with the computer of [pendingLink] (blocking Rust call, off the main thread). */
+    /** The user chose to connect (scanner, or "Connect" under a link): local network, then pair. */
+    private fun onPairConfirmed() {
+        if (PairingFlow.pendingLink == null) return
+        PairingFlow.state = PairState.Connecting
+        continueWithLocalNetwork(Next.Pair)
+    }
+
+    /** "Cancel" under a link: forget it. */
+    private fun onPairCancelled() {
+        PairingFlow.clear()
+    }
+
+    /** Pairs in the application-wide [PairingFlow]: a rotation or a closed screen loses nothing. */
     private fun pair() {
-        val link = pendingLink ?: return
-        pendingLink = null
         notice = null
-        pairing = Pairing.Connecting
         // A session with another (or the same) computer would compete with this one.
         if (MicService.running) MicService.stop(this)
-        val app = applicationContext
-        pairJob = lifecycleScope.launch {
-            val result = withContext(Dispatchers.IO) {
-                val identity = IdentityStore.loadOrCreate(app)
-                if (identity == null) PairResult.IdentityDamaged else Engine.pairOnce(identity, link, NetWatcher.interfaces())
-            }
-            when (result) {
-                is PairResult.Paired -> {
-                    withContext(Dispatchers.IO) { ComputerStore.upsert(app, result.pc) }
-                    MicService.outcome = null
-                    pairing = Pairing.Ended(R.string.paired, paired = true)
-                    // The user's intent is clear: start, after a moment to read "Done!".
-                    delay(PAIRED_PAUSE_MS)
-                    pairing = null
-                    onStartTapped()
-                }
-                PairResult.IdentityDamaged -> {
-                    // The next scan makes a new identity.
-                    withContext(Dispatchers.IO) { IdentityStore.delete(app) }
-                    pairing = Pairing.Ended(pairResultRes(result))
-                }
-                is PairResult.Unreachable -> pairing = Pairing.Ended(pairResultRes(result), diagnostic = result.diagnostic)
-                else -> pairing = Pairing.Ended(pairResultRes(result))
-            }
-        }
+        PairingFlow.pair(this)
     }
 
     /** Start (or "Try again"): walks the permissions; each missing one first shows its reason. */
     private fun onStartTapped() {
         notice = null
-        pairing = null
-        MicService.outcome = null
+        startFailed = false
+        PairingFlow.clear()
+        MicService.clearProblems()
         if (isGranted(Manifest.permission.RECORD_AUDIO)) {
             continueWithNotifications()
         } else {
@@ -274,7 +262,7 @@ class MainActivity : ComponentActivity() {
 
     /** "Try again" after a denied permission: back to what the user was doing. */
     private fun onRetryTapped() {
-        if (notice == Notice.LocalNetworkDenied && pendingLink != null) {
+        if (notice == Notice.LocalNetworkDenied && PairingFlow.pendingLink != null) {
             notice = null
             continueWithLocalNetwork(Next.Pair)
         } else {
@@ -310,7 +298,8 @@ class MainActivity : ComponentActivity() {
 
     private fun startService() {
         notice = null
-        MicService.start(this)
+        // Always from a tap with the screen in front; if the system still refuses, say so.
+        startFailed = !MicService.start(this)
     }
 
     override fun onResume() {
@@ -402,13 +391,10 @@ class MainActivity : ComponentActivity() {
     private companion object {
         const val ANDROID_17 = 37
         const val NOTIF_ASKED = "asked:notifications"
-        const val LINK_HOST = "pcphonic.app"
 
         /** An answer faster than this means the system said "no" without showing a dialog. */
         const val NO_DIALOG_MS = 600L
 
-        /** How long "Done!" stays before the Start flow begins. */
-        const val PAIRED_PAUSE_MS = 1500L
 
         fun blockedKey(permission: String) = "blocked:$permission"
         fun rationaleKey(permission: String) = "rationale:$permission"
@@ -419,9 +405,12 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun Screen(
         notice: Notice?,
-        pairing: Pairing?,
+        pairing: PairState?,
+        startFailed: Boolean,
         onStart: () -> Unit,
         onConnect: () -> Unit,
+        onConfirmLink: () -> Unit,
+        onCancelLink: () -> Unit,
         onContinue: () -> Unit,
         onRetry: () -> Unit,
         onStop: () -> Unit,
@@ -429,6 +418,7 @@ class MainActivity : ComponentActivity() {
         var phase by remember { mutableStateOf(Engine.phase) }
         var serviceRunning by remember { mutableStateOf(MicService.running) }
         var outcome by remember { mutableStateOf(MicService.outcome) }
+        var identityProblem by remember { mutableStateOf(MicService.identityProblem) }
         var cableWarning by remember { mutableStateOf(MicService.cableDataWarning) }
         var stats by remember { mutableStateOf<EngineStats?>(null) }
         var computer by remember { mutableStateOf<SavedComputer?>(null) }
@@ -444,6 +434,7 @@ class MainActivity : ComponentActivity() {
                     phase = Engine.phase
                     serviceRunning = MicService.running
                     outcome = MicService.outcome
+                    identityProblem = MicService.identityProblem
                     cableWarning = MicService.cableDataWarning
                     stats = withContext(Dispatchers.Default) { Engine.stats() }
                     computer = withContext(Dispatchers.IO) { ComputerStore.mostRecent(context) }
@@ -459,11 +450,11 @@ class MainActivity : ComponentActivity() {
         val forgotten = computer?.forgotten == true
         // The connect button opens the scanner: first connection, or after the computer forgot us.
         val connectLabel = if (forgotten) R.string.reconnect else R.string.connect_to_pc
-        val busyPairing = pairing == Pairing.Preparing || pairing == Pairing.Connecting ||
-            (pairing as? Pairing.Ended)?.paired == true
+        val busyPairing = pairing == PairState.Preparing || pairing == PairState.Connecting
 
         var hint: Int? = null
         var diagnostic: Diagnostic? = null
+        var pairDiagnostic: Diagnostic? = null
         val status: Int
         val label: Int
         val onClick: () -> Unit
@@ -486,18 +477,28 @@ class MainActivity : ComponentActivity() {
             }
             pairing != null -> {
                 status = when (pairing) {
-                    Pairing.Preparing -> R.string.scanner_preparing
-                    Pairing.Connecting -> R.string.connecting
-                    is Pairing.Ended -> pairing.text
+                    PairState.Preparing -> R.string.scanner_preparing
+                    PairState.ConfirmLink -> R.string.confirm_link_title
+                    PairState.Connecting -> R.string.connecting
+                    is PairState.Ended -> pairing.text
                 }
-                diagnostic = (pairing as? Pairing.Ended)?.diagnostic
-                if (needsPc || forgotten || busyPairing) {
-                    label = connectLabel
-                    onClick = onConnect
-                } else {
-                    // A computer is already saved: a failed rescan leaves Start as the main action.
-                    label = R.string.start
-                    onClick = onStart
+                // Already the status line: only used to offer the cable.
+                pairDiagnostic = (pairing as? PairState.Ended)?.diagnostic
+                when {
+                    pairing == PairState.ConfirmLink -> {
+                        label = R.string.confirm_link_button
+                        onClick = onConfirmLink
+                    }
+                    // Paired, or a failed rescan with a computer already saved: Start is next,
+                    // always the user's tap (the voice never starts by itself).
+                    (pairing as? PairState.Ended)?.paired == true || !(needsPc || forgotten || busyPairing) -> {
+                        label = R.string.start
+                        onClick = onStart
+                    }
+                    else -> {
+                        label = connectLabel
+                        onClick = onConnect
+                    }
                 }
             }
             active -> {
@@ -521,8 +522,14 @@ class MainActivity : ComponentActivity() {
                 label = R.string.reconnect
                 onClick = onConnect
             }
+            identityProblem -> {
+                status = R.string.identity_damaged
+                label = R.string.reconnect
+                onClick = onConnect
+            }
             else -> {
                 status = when {
+                    startFailed -> R.string.failed
                     outcome != null -> statusRes(outcome!!)
                     phase == Engine.Phase.Failed -> R.string.failed
                     else -> R.string.stopped
@@ -531,9 +538,10 @@ class MainActivity : ComponentActivity() {
                 onClick = onStart
             }
         }
-        // The cable is offered when the wifi is the problem, or while the computer is not found.
-        val offerCable = diagnostic?.let(::suggestsCable) == true ||
-            (active && computer != null && state in listOf(EngineState.SEARCHING, EngineState.PC_AWAY))
+        // The cable is offered when the wifi is the problem, or while searching for the computer
+        // (not while it is simply away: a turned-off computer is not helped by a cable).
+        val offerCable = (diagnostic ?: pairDiagnostic)?.let(::suggestsCable) == true ||
+            (active && computer != null && state == EngineState.SEARCHING)
 
         Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
             Column(
@@ -577,6 +585,10 @@ class MainActivity : ComponentActivity() {
                         textAlign = TextAlign.Center,
                         modifier = Modifier.fillMaxWidth(),
                     )
+                }
+                if (pairing == PairState.ConfirmLink) {
+                    Spacer(Modifier.height(12.dp))
+                    TextButton(onClick = onCancelLink) { Text(stringResource(R.string.cancel)) }
                 }
                 if (offerCable) {
                     Spacer(Modifier.height(24.dp))

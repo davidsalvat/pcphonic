@@ -142,6 +142,9 @@ object IdentityStore {
                 .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
                 .setKeySize(256)
                 .setRandomizedEncryptionRequired(true)
+                // Usable only while the phone is unlocked: every read follows a tap (Start or a scan);
+                // reconnections reuse the copy the engine already holds.
+                .setUnlockedDeviceRequired(true)
                 .build(),
         )
         generateKey()

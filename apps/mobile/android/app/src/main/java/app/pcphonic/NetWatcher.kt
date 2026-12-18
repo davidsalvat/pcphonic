@@ -20,7 +20,7 @@ import uniffi.pcphonic_mobile.NetInterface
  * tethering does not change the app's default network, so the service polls every 2 s).
  * Names and addresses are passed to the engine only; never logged.
  */
-class NetWatcher(ctx: Context, private val onChange: (List<NetInterface>) -> Unit) {
+class NetWatcher(ctx: Context, private val onChange: (List<NetInterface>) -> Boolean) {
 
     private val connectivity = ctx.getSystemService(ConnectivityManager::class.java)
     private var last: List<NetInterface>? = null
@@ -53,13 +53,16 @@ class NetWatcher(ctx: Context, private val onChange: (List<NetInterface>) -> Uni
         }
     }
 
-    /** Lists the interfaces and reports them if they changed since the last report. */
+    /**
+     * Lists the interfaces and reports them if they changed since the last delivered report.
+     * [onChange] returns false when it could not deliver them (engine still starting): kept for the
+     * next poll then, so no change is lost.
+     */
     @Synchronized
     fun poll() {
         val now = interfaces()
         if (now == last) return
-        last = now
-        onChange(now)
+        if (onChange(now)) last = now
     }
 
     companion object {

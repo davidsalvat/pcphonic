@@ -77,8 +77,9 @@ class MicService : Service() {
     override fun onCreate() {
         super.onCreate()
         running = true
+        // Delivered only while the engine runs; otherwise the next poll tries again.
         netWatcher = NetWatcher(this) { interfaces ->
-            if (Engine.phase == Engine.Phase.Running) Engine.networkChanged(interfaces)
+            (Engine.phase == Engine.Phase.Running).also { if (it) Engine.networkChanged(interfaces) }
         }.also { it.start() }
         ContextCompat.registerReceiver(
             this,
@@ -110,31 +111,37 @@ class MicService : Service() {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0,
         )
         acquireWifiLock()
-        val saved = ComputerStore.mostRecent(this)?.takeUnless { it.forgotten }
-        val pc = saved?.toTrustedPc()
-        pcFp = pc?.fp
-        val newBrowser = saved?.let { s -> PcBrowser(this, s.pcId) { addrs -> Engine.addCandidates(addrs) } }
-        // The watcher thread owns the per-session fields.
-        watcher?.execute {
-            browser?.stop()
-            browser = newBrowser
-            savedPort = saved?.port ?: 0
-            savedAddrs = saved?.addrs.orEmpty()
-            cableSeen = false
-        }
         val app = applicationContext
+        // Read on the engine thread (file and Keystore I/O), then shared with the watcher thread.
         Engine.start(
-            input = { Engine.StartInput(IdentityStore.load(app), pc, NetWatcher.interfaces()) },
+            input = {
+                val saved = ComputerStore.mostRecent(app)?.takeUnless { it.forgotten }
+                val pc = saved?.toTrustedPc()
+                pcFp = pc?.fp
+                val newBrowser = saved?.let { s -> PcBrowser(app, s.pcId) { addrs -> Engine.addCandidates(addrs) } }
+                // The watcher thread owns the per-session fields.
+                runOnWatcher {
+                    browser?.stop()
+                    browser = newBrowser
+                    savedPort = saved?.port ?: 0
+                    savedAddrs = saved?.addrs.orEmpty()
+                    cableSeen = false
+                }
+                Engine.StartInput(IdentityStore.load(app), pc, NetWatcher.interfaces())
+            },
         ) { error ->
             if (error == null) return@start
-            main.post {
-                if (error == Engine.StartError.NeedsScan) {
-                    // No usable identity or computer record: only a new scan fixes it.
-                    pc?.let { ComputerStore.markForgotten(app, it.fp) }
+            // Engine thread: the file write stays off the main thread.
+            when (error) {
+                Engine.StartError.NeedsScan -> {
+                    // No usable computer record: only a new scan fixes it.
+                    pcFp?.let { ComputerStore.markForgotten(app, it) }
                     outcome = EngineState.FORGOTTEN
                 }
-                releaseAndStopSelf(startId)
+                Engine.StartError.NoIdentity -> identityProblem = true
+                Engine.StartError.Other -> Unit
             }
+            main.post { releaseAndStopSelf(startId) }
         }
         // Never restarted by the system on its own: the user starts it.
         return START_NOT_STICKY
@@ -159,6 +166,15 @@ class MicService : Service() {
         releaseWifiLock()
         running = false
         super.onDestroy()
+    }
+
+    /** Runs [block] on the watcher thread, unless the service is already ending. */
+    private fun runOnWatcher(block: () -> Unit) {
+        try {
+            watcher?.execute(block)
+        } catch (e: java.util.concurrent.RejectedExecutionException) {
+            // Shutting down.
+        }
     }
 
     /** On the watcher thread, four times per second. */
@@ -330,10 +346,37 @@ class MicService : Service() {
         private const val SEARCH_STOPPED_ID = 2
         private const val ACTION_STOP = "app.pcphonic.STOP"
 
-        fun start(context: Context) {
+        /**
+         * The last start found no readable identity on this phone (not the computer's fault): the
+         * screen says so and offers a new scan.
+         */
+        @Volatile
+        var identityProblem = false
+
+        /** A fresh pairing or start: forget why the last session ended. */
+        fun clearProblems() {
             outcome = null
+            identityProblem = false
+        }
+
+        /**
+         * Starts the service; call only from a user's tap with the screen in front. False if the
+         * system refused (e.g. the app is in the background on Android 12+): never a crash.
+         */
+        fun start(context: Context): Boolean {
+            clearProblems()
             NotificationManagerCompat.from(context).cancel(SEARCH_STOPPED_ID)
-            ContextCompat.startForegroundService(context, Intent(context, MicService::class.java))
+            return try {
+                ContextCompat.startForegroundService(context, Intent(context, MicService::class.java))
+                true
+            } catch (e: IllegalStateException) {
+                // Includes ForegroundServiceStartNotAllowedException (Android 12+).
+                Log.w(TAG, "service start refused: ${e.javaClass.simpleName}")
+                false
+            } catch (e: SecurityException) {
+                Log.w(TAG, "service start refused: ${e.javaClass.simpleName}")
+                false
+            }
         }
 
         fun stop(context: Context) {

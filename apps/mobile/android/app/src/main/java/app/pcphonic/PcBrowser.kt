@@ -30,7 +30,11 @@ class PcBrowser(ctx: Context, private val pcId: String, private val onFound: (Li
     private val pending = ArrayDeque<NsdServiceInfo>()
     private var resolving = false
 
-    /** API 34+: one callback per found instance, unregistered once it reported or on [stop]. */
+    /**
+     * API 34+: the callback of the instance being resolved (only one name passes the filter, so at
+     * most one), unregistered once it reported or on [stop]. A re-found instance meanwhile is
+     * ignored, so the engine is not told the same thing again and again.
+     */
     private val infoCallbacks = ArrayList<NsdManager.ServiceInfoCallback>()
     private val executor by lazy { Executors.newSingleThreadExecutor { r -> Thread(r, "pcphonic-mdns") } }
 
@@ -88,6 +92,8 @@ class PcBrowser(ctx: Context, private val pcId: String, private val onFound: (Li
         } else {
             synchronized(lock) {
                 if (listener == null) return
+                // Already queued or being resolved: the same (only) instance.
+                if (resolving || pending.isNotEmpty()) return
                 pending.add(service)
                 if (!resolving) resolveNextLegacy()
             }
@@ -101,13 +107,17 @@ class PcBrowser(ctx: Context, private val pcId: String, private val onFound: (Li
                 synchronized(lock) { infoCallbacks.remove(this) }
             }
             override fun onServiceUpdated(info: NsdServiceInfo) {
-                report(info, info.hostAddresses)
+                if (report(info, info.hostAddresses)) {
+                    synchronized(lock) { infoCallbacks.remove(this) }
+                    unregister(this)
+                }
             }
             override fun onServiceLost() = Unit
             override fun onServiceInfoCallbackUnregistered() = Unit
         }
         synchronized(lock) {
             if (listener == null) return
+            if (infoCallbacks.isNotEmpty()) return
             infoCallbacks.add(cb)
         }
         try {
@@ -156,9 +166,10 @@ class PcBrowser(ctx: Context, private val pcId: String, private val onFound: (Li
         }
     }
 
-    private fun report(info: NsdServiceInfo, hosts: List<InetAddress>) {
+    /** Passes the instance's addresses on if it is our computer; true if it did. */
+    private fun report(info: NsdServiceInfo, hosts: List<InetAddress>): Boolean {
         val id = info.attributes["id"]?.toString(Charsets.US_ASCII)
-        if (id != pcId || info.port !in 1..65535 || !running) return
+        if (id != pcId || info.port !in 1..65535 || !running) return false
         val addrs = hosts.mapNotNull { a ->
             val text = a.hostAddress?.substringBefore('%') ?: return@mapNotNull null
             if (a is Inet6Address) {
@@ -168,7 +179,9 @@ class PcBrowser(ctx: Context, private val pcId: String, private val onFound: (Li
                 "$text:${info.port}"
             }
         }
-        if (addrs.isNotEmpty()) onFound(addrs)
+        if (addrs.isEmpty()) return false
+        onFound(addrs)
+        return true
     }
 
     private companion object {

@@ -38,6 +38,9 @@
     <string name="code_used">That code no longer works. Show it again on your computer and scan it.</string>
     <string name="identity_damaged">Something went wrong on this phone. Scan your computer\'s code again.</string>
     <string name="pc_not_found">We couldn\'t find your computer. Check PCphonic is open on it and scan the code again.</string>
+    <string name="confirm_link_title">Connect this phone to your computer?</string>
+    <string name="confirm_link_button">Connect</string>
+    <string name="cancel">Cancel</string>
     <string name="cable_connect">Connect with a cable</string>
     <string name="cable_hint">Plug the cable into the computer and turn on “USB tethering”.</string>
     <string name="cable_open_settings">Open settings</string>

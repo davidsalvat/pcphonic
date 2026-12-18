@@ -15,6 +15,7 @@ import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import kotlin.coroutines.resume
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** What the code scanner returned. */
 sealed interface ScanResult {
@@ -84,7 +85,8 @@ private suspend fun ensureModule(
         .build()
     return try {
         val response = awaitOrNull(client.installModules(request)) ?: return false
-        if (response.areModulesAlreadyInstalled()) true else finished.await()
+        // A download stuck (e.g. Play waiting for a network) falls back to the camera text.
+        response.areModulesAlreadyInstalled() || (withTimeoutOrNull(MODULE_TIMEOUT_MS) { finished.await() } ?: false)
     } finally {
         client.unregisterListener(listener)
     }
@@ -98,3 +100,6 @@ private suspend fun <T> awaitOrNull(task: Task<T>): T? = suspendCancellableCorou
 }
 
 private const val TAG = "pcphonic"
+
+/** How long the scanner download may take before the camera fallback is offered. */
+private const val MODULE_TIMEOUT_MS = 60_000L
