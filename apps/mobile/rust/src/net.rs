@@ -221,6 +221,9 @@ pub enum Cmd {
     AddCandidates(Vec<SocketAddr>),
     NetworkChanged(Vec<Iface>),
     ScreenOn,
+    /// Tests: open a fresh connection to replace the live one (the rebind path's move).
+    #[cfg(test)]
+    ReplaceConnection,
     Stop,
 }
 
@@ -261,6 +264,15 @@ async fn maybe<T>(f: &mut Option<Pin<Box<dyn Future<Output = T> + Send>>>) -> T 
         None => std::future::pending().await,
     }
 }
+
+/// [`maybe`] for an attempt taken out of its slot.
+async fn maybe_owned(mut f: Option<Attempt>) -> Result<PhoneSession, ConnectError> {
+    maybe(&mut f).await
+}
+
+/// Longest wait for a replacement connection once the old one is gone: one handshake (2 s)
+/// plus the PC's `Hello` (3 s).
+const REPLACEMENT_WAIT: Duration = Duration::from_secs(5);
 
 /// The broadcast probe of one search (or of the tether link while connected): a task that
 /// probes and forwards every reply.
@@ -418,7 +430,9 @@ impl Supervisor {
             match end {
                 SessionEnd::Lost => {
                     info!("the computer went away; searching again");
-                    self.away_since = Some(Instant::now());
+                    // Kept if already set: a PC that connects but cannot take the Mic does
+                    // not postpone the capture turning off.
+                    self.away_since.get_or_insert_with(Instant::now);
                 }
                 SessionEnd::Stop => break,
                 SessionEnd::Terminal(state) => {
@@ -563,7 +577,7 @@ impl Supervisor {
                     match r {
                         Ok(session) => {
                             self.streak.n = 0;
-                            self.backoff.found();
+                            // `backoff.found()` only once the session carries the Mic.
                             return SearchEnd::Connected(session);
                         }
                         Err(e) => {
@@ -617,6 +631,8 @@ impl Supervisor {
                         kick = true;
                     }
                     Some(Cmd::ScreenOn) => kick = true,
+                    #[cfg(test)]
+                    Some(Cmd::ReplaceConnection) => {}
                 },
                 _ = tick.tick() => {
                     if let Some(t) = self.away_since
@@ -678,15 +694,29 @@ impl Supervisor {
         true
     }
 
+    /// Moves the session to `new` (make-before-break): the send thread keeps using the old
+    /// connection until the new one has the Mic. `false` (old session kept) if `new` cannot.
+    async fn take_over(&mut self, s: &mut PhoneSession, mut new: PhoneSession) -> bool {
+        if !self.adopt(&mut new).await {
+            return false;
+        }
+        info!("moved to a new connection");
+        drop(std::mem::replace(s, new));
+        true
+    }
+
     /// Runs one session until the PC is lost, the engine stops, or the search must end.
     async fn connected(&mut self, mut s: PhoneSession) -> SessionEnd {
         info!("connected to the computer");
-        self.ever_connected = true;
-        self.away_since = None;
         self.status.set_state(EngineState::Connecting);
         if !self.adopt(&mut s).await {
+            // The search's backoff was not reset (see `search`): a PC that keeps failing here
+            // is retried on the normal schedule, and the 30-minute limit still applies.
             return SessionEnd::Lost;
         }
+        self.backoff.found();
+        self.ever_connected = true;
+        self.away_since = None;
         // `ModuleOpen` was sent: the next `Open` is the answer, not an offer.
         let mut requested = true;
         let mut tick = tokio::time::interval(self.timing.tick);
@@ -719,7 +749,11 @@ impl Supervisor {
                         self.close_capture().await;
                         self.status.set_state(EngineState::Busy);
                     }
-                    PhoneEvent::MicState(ModState::Unsupported | ModState::Other(_)) => {
+                    PhoneEvent::MicState(ModState::Other(_)) => {
+                        // A state a newer PC knows and this app does not: ignored.
+                        debug!("unknown microphone state ignored");
+                    }
+                    PhoneEvent::MicState(ModState::Unsupported) => {
                         return SessionEnd::Terminal(EngineState::UpdateNeeded);
                     }
                     PhoneEvent::Addresses { port, addrs } => {
@@ -738,6 +772,26 @@ impl Supervisor {
                     }
                     PhoneEvent::Bye(ByeReason::UpdateNeeded) => {
                         return SessionEnd::Terminal(EngineState::UpdateNeeded);
+                    }
+                    // The PC moves the session to our new connection (it says `Bye{Replaced}` on
+                    // the old one before the new one is ready), or the old path died while a
+                    // new connection is on its way: wait for it and carry on there.
+                    PhoneEvent::Bye(ByeReason::Replaced) | PhoneEvent::Closed
+                        if replacement.is_some() =>
+                    {
+                        let pending = replacement.take();
+                        let new = match tokio::time::timeout(REPLACEMENT_WAIT, maybe_owned(pending)).await {
+                            Ok(Ok(new)) => new,
+                            _ => return SessionEnd::Lost,
+                        };
+                        if !self.take_over(&mut s, new).await {
+                            return SessionEnd::Lost;
+                        }
+                        requested = true;
+                        rebind_check = None;
+                        if self.on_cable(&s) {
+                            upgrade.stop();
+                        }
                     }
                     PhoneEvent::Bye(_) | PhoneEvent::Closed => return SessionEnd::Lost,
                 },
@@ -769,13 +823,16 @@ impl Supervisor {
                         }
                     }
                     Some(Cmd::ScreenOn) => {}
+                    #[cfg(test)]
+                    Some(Cmd::ReplaceConnection) => {
+                        if replacement.is_none() {
+                            replacement = Some(self.attempt(self.candidates.clone()));
+                        }
+                    }
                 },
                 r = maybe(&mut replacement) => {
                     replacement = None;
-                    if let Ok(mut new) = r && self.adopt(&mut new).await {
-                        info!("moved to a better connection");
-                        // The new connection carries the Mic now; the old one goes.
-                        drop(std::mem::replace(&mut s, new));
+                    if let Ok(new) = r && self.take_over(&mut s, new).await {
                         requested = true;
                         rebind_check = None;
                         if self.on_cable(&s) {

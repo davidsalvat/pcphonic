@@ -38,7 +38,9 @@ pub enum InputPreset {
 }
 
 /// The phone's own certificate and private key (Kotlin stores them wrapped by the Keystore).
-#[derive(Clone, PartialEq, Eq, uniffi::Record)]
+/// Not `Clone` (outside tests): a clone would copy the key into a buffer nobody wipes.
+#[derive(PartialEq, Eq, uniffi::Record)]
+#[cfg_attr(test, derive(Clone))]
 pub struct Identity {
     /// PKCS#8 DER. Secret.
     pub key_pkcs8: Vec<u8>,
@@ -156,6 +158,8 @@ pub enum PairResult {
     Unreachable {
         diagnostic: Option<Diagnostic>,
     },
+    /// The stored phone identity is damaged: generate a new one and pair again.
+    IdentityDamaged,
 }
 
 impl fmt::Debug for PairResult {
@@ -168,6 +172,7 @@ impl fmt::Debug for PairResult {
             Self::UpdatePc => f.write_str("UpdatePc"),
             Self::UpdatePhone => f.write_str("UpdatePhone"),
             Self::UpdateNeeded => f.write_str("UpdateNeeded"),
+            Self::IdentityDamaged => f.write_str("IdentityDamaged"),
             Self::Unreachable { diagnostic } => f
                 .debug_struct("Unreachable")
                 .field("diagnostic", diagnostic)
@@ -195,7 +200,9 @@ pub enum DevCongestion {
 }
 
 /// What Kotlin passes to [`start`].
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+/// Not `Clone` (outside tests, it carries the identity key); `Debug` shows no name or key.
+#[derive(PartialEq, Eq, uniffi::Record)]
+#[cfg_attr(test, derive(Clone))]
 pub struct EngineConfig {
     pub input_preset: InputPreset,
     /// Frame length in milliseconds. Only 10.
@@ -211,6 +218,19 @@ pub struct EngineConfig {
     pub dev_congestion: DevCongestion,
 }
 
+impl fmt::Debug for EngineConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EngineConfig")
+            .field("input_preset", &self.input_preset)
+            .field("frame_ms", &self.frame_ms)
+            .field("pc", &self.pc.is_some())
+            .field("interfaces", &self.interfaces.len())
+            .field("dev_transport", &self.dev_transport)
+            .field("dev_congestion", &self.dev_congestion)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Coarse state for the status line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum EngineState {
@@ -222,7 +242,8 @@ pub enum EngineState {
     Streaming,
     /// The PC went away; searching again quietly (capture off after 5 s).
     PcAway,
-    /// Another phone is sending its voice to this PC; connected and waiting.
+    /// Another phone is sending its voice to this PC (or the PC closed the microphone);
+    /// connected and waiting for the PC to offer it again.
     Busy,
     /// The PC no longer trusts this phone: pair again. The search has stopped.
     Forgotten,
@@ -437,6 +458,8 @@ fn start_with(
     timing: Timing,
 ) -> Result<(), EngineError> {
     init_logging();
+    // First of all, move the key into a buffer that is wiped on drop (also on early returns).
+    let id = identity(config.identity);
     let frame_len = frame_len(config.frame_ms)?;
     if config.dev_transport == DevTransport::Quic && config.pc.is_none() {
         return Err(EngineError::InvalidConfig);
@@ -459,7 +482,7 @@ fn start_with(
         (DevTransport::Quic, Some(pc)) => {
             let preset = config.input_preset;
             let params = QuicParams {
-                identity: identity(config.identity)?,
+                identity: id?,
                 device_name: truncate_name(&config.device_name, MAX_DEVICE_NAME).to_owned(),
                 pc: pc_info(pc)?,
                 interfaces: parse_interfaces(&config.interfaces),
@@ -570,7 +593,7 @@ pub fn pair_once(
         Err(LinkError::UpdatePhone) => return PairResult::UpdatePhone,
     };
     let Ok(id) = self::identity(identity) else {
-        return PairResult::Unreachable { diagnostic: None };
+        return PairResult::IdentityDamaged;
     };
     pairing::pair_blocking(
         id,
@@ -737,5 +760,10 @@ mod tests {
             raw: "https://pcphonic.app/p#TOKEN".into(),
         };
         assert!(!format!("{link:?}").contains("TOKEN"));
+        let mut c = config(10, DevTransport::Quic);
+        c.device_name = "SECRET-PHONE".into();
+        c.identity.key_pkcs8 = vec![0xAB; 8];
+        let s = format!("{c:?}");
+        assert!(!s.contains("SECRET") && !s.contains("171"), "{s}");
     }
 }

@@ -536,3 +536,55 @@ fn pair_once_returns_trusted_pc_with_majors() {
     assert_eq!(trusted_pc.majors, SUPPORTED_MAJORS.to_vec());
     assert!(pc.trust.with_list(|l| l.phones().len()) == 1);
 }
+
+/// A fresh connection replaces the live one (the §4.7 rebind path, the §6 move to the cable):
+/// the PC sends `Bye{Replaced}` on the old connection before the new one is ready, yet the
+/// phone never shows "away", the PC's stream carries on and the microphone stays open.
+#[test]
+fn replacement_connection_takes_over_without_a_gap() {
+    let phone = Identity::generate().unwrap();
+    let mut pc = Pc::start(trusted(&[&phone]));
+    let (engine, mic) = streaming(&phone, &pc, Timing::PRODUCTION);
+    pc.events();
+    for _ in 0..3 {
+        let before = pc.sink.frames();
+        engine.command(Cmd::ReplaceConnection);
+        // Watch every state for a while: never away, never searching.
+        let end = Instant::now() + Duration::from_millis(1_500);
+        while Instant::now() < end {
+            let st = engine.state();
+            assert!(
+                matches!(st, EngineState::Streaming | EngineState::Connecting),
+                "{st:?}"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(engine.state(), EngineState::Streaming);
+        assert!(pc.sink.frames() >= before + 50);
+    }
+    // One stream throughout, the microphone never closed, no new "phone connected".
+    assert_eq!(pc.sink.get(|r| (r.started.len(), r.ended)), (1, 0));
+    assert_eq!(mic.opens(), 1);
+    assert!(mic.is_open());
+    assert!(!pc.events().iter().any(|e| matches!(
+        e,
+        ServerEvent::Connected { .. } | ServerEvent::MicStopped { .. }
+    )));
+    engine.shutdown();
+}
+
+#[test]
+fn pair_once_with_a_damaged_identity_says_so() {
+    let pc = Pc::start(TrustList::default());
+    let info = {
+        let _guard = pc.rt.enter();
+        pc.server().open_pairing(vec![IpAddr::from(LAN)])
+    };
+    let link = crate::api::parse_pairing_link(info.to_uri().unwrap()).unwrap();
+    let damaged = crate::api::Identity {
+        key_pkcs8: vec![1, 2, 3],
+        cert_der: vec![4, 5, 6],
+    };
+    let r = crate::api::pair_once(damaged, link, "Pixel".into(), vec![]);
+    assert_eq!(r, PairResult::IdentityDamaged);
+}
