@@ -40,8 +40,24 @@ Planned (see `docs/DESIGN.md` §9): `crates/transport`, `apps/desktop`, `apps/mo
 - Desktop in development: `/dev-desktop` (once `apps/desktop` exists)
 - Android on the phone: `/dev-android` (once `apps/mobile` exists)
 - New diagnostic check: `/new-diagnostic`
+- New feature (screen, gamepad…): `/new-module`
 - Measure delay: `/measure-latency` (once `tools/latency-rig` exists)
+- Audio that sounds bad: `/debug-audio`
+- Prepare a new PC for development: `/setup-env`
 
+## Mandatory reviews depending on what you touch
+
+| If you touch… | Run |
+|---|---|
+| UI text or i18n | `/review-copy` |
+| Manifest, permissions, Kotlin plugin | `/review-permissions` |
+| `crates/proto`, QR, any network format | `/review-protocol` |
+| Pairing, keys, transport, installer, firewall | `/review-security` |
+| Audio callbacks, jitter, DSP, frame sending, gamepad | `/review-realtime` |
+| Anything, before committing | `/tests` |
+
+General methodology (plans, TDD, systematic debugging, verifying before calling something done):
+the **Superpowers** plugin, if installed.
 
 ## Conventions
 
