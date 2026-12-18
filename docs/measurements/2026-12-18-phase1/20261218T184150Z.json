@@ -1,0 +1,84 @@
+{
+  "audio_stream_errors": 0,
+  "config": {
+    "capacity_frames": 32,
+    "correction_interval": 1000,
+    "frame_ms": 10,
+    "output_buffer": "Fixed(480)",
+    "output_callback_frames": 480,
+    "output_channels": 2,
+    "output_device": "CABLE Input (VB-Audio Virtual Cable)",
+    "output_format": "f32",
+    "output_ring_frames": 1056,
+    "target_frames": 4
+  },
+  "kind": "run",
+  "realtime_denied": false,
+  "started_utc": "20261218T184150Z",
+  "stopped_by": "ctrl+c",
+  "summary": {
+    "capture_to_send": {
+      "frames": 1642,
+      "max_ms": 33.12,
+      "mean_ms": 8.28448599269184,
+      "median_of_p50_ms": 5.1,
+      "worst_p95_ms": 18.5,
+      "worst_p99_ms": 33.1
+    },
+    "clock_rtt_us": 6097,
+    "connected_seconds": 23.0,
+    "drift_audio_ppm": 277833.8338398467,
+    "drift_buffer_ppm": 273.3310618890965,
+    "drift_clock_ppm": 247.14115371755824,
+    "duplicate": 0,
+    "frames_shed": 0,
+    "ignored": 0,
+    "jitter_wait": {
+      "frames": 1642,
+      "max_ms": 48.439,
+      "mean_ms": 34.040012180267965,
+      "median_of_p50_ms": 29.1,
+      "worst_p95_ms": 46.0,
+      "worst_p99_ms": 48.2
+    },
+    "late": 572,
+    "loss_pct": 21.647307286166843,
+    "lost": 615,
+    "network": {
+      "frames": 1642,
+      "max_ms": 48.382,
+      "mean_ms": 7.719179049939099,
+      "median_of_p50_ms": 5.4,
+      "worst_p95_ms": 46.4,
+      "worst_p99_ms": 48.3
+    },
+    "output": {
+      "frames": 1642,
+      "max_ms": 46.021,
+      "mean_ms": 44.494477466504264,
+      "median_of_p50_ms": 44.5,
+      "worst_p95_ms": 45.5,
+      "worst_p99_ms": 46.0
+    },
+    "process_seconds": 23.8174585,
+    "received": 2226,
+    "resyncs": 0,
+    "ring_full": 0,
+    "samples_dropped": 90,
+    "samples_duplicated": 612,
+    "silence_frames": 615,
+    "silence_frames_per_minute": 1604.3478260869565,
+    "total": {
+      "frames": 1642,
+      "max_ms": 99.199,
+      "mean_ms": 94.53815468940316,
+      "median_of_p50_ms": 95.9,
+      "worst_p95_ms": 98.7,
+      "worst_p99_ms": 99.1
+    },
+    "total_p95_first_minute_ms": 96.8,
+    "total_p95_first_minute_worst_ms": 98.7,
+    "total_p95_last_minute_ms": 96.8,
+    "total_p95_last_minute_worst_ms": 98.7
+  }
+}
