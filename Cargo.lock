@@ -114,6 +114,9 @@ version = "0.1.0"
 [[package]]
 name = "pcphonic-dsp"
 version = "0.1.0"
+dependencies = [
+ "proptest",
+]
 
 [[package]]
 name = "pcphonic-proto"

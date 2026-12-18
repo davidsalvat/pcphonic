@@ -1,88 +1,181 @@
-//! Jitter buffer: reorders frames that arrive out of order and reports missing ones
-//! so the decoder can perform packet loss concealment (Opus PLC).
+//! Fixed-capacity jitter buffer: reorders frames that arrive out of order and reports
+//! missing ones so the caller can conceal them.
 //!
-//! Initial version with a fixed delay in frames. The adaptive version will adjust `target`
-//! based on the measured jitter (see docs/DESIGN.md §4).
+//! Real-time contract: all memory is allocated in [`JitterBuffer::new`]. `push`,
+//! `pop_into`, `depth`, `reset` and the other methods never allocate, lock, log or do I/O,
+//! and their work is bounded by `frame_len` (or by the capacity for `reset`).
+//!
+//! Frames live in a ring of `capacity` slots indexed by `seq % capacity`. A frame is
+//! accepted only when its sequence number lies in `[next_seq, next_seq + capacity)`, which
+//! guarantees that two live frames never share a slot.
 
-use std::collections::BTreeMap;
+/// Result of [`JitterBuffer::push`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Push {
+    /// The frame was stored.
+    Stored,
+    /// The frame is older than the next one to play (already played or given up as missing).
+    Late,
+    /// A frame with this sequence number is already stored.
+    Duplicate,
+    /// The sequence number is `capacity` or more frames ahead of the next one to play.
+    TooFarAhead,
+}
 
-/// Result of requesting the next frame.
-#[derive(Debug, PartialEq, Eq)]
-pub enum Pop<T> {
-    /// Frame available in order.
-    Frame(T),
-    /// The expected frame did not arrive in time: generate concealment.
-    Lost,
-    /// Still filling the buffer: output silence.
+/// Result of [`JitterBuffer::pop_into`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pop {
+    /// The next frame was copied into the output.
+    Frame,
+    /// The expected frame did not arrive in time. The output is silence, and the sequence
+    /// number is skipped so the gap is reported exactly once.
+    Missing,
+    /// Still filling up to the target depth. The output is silence.
     Buffering,
 }
 
 #[derive(Debug)]
-pub struct JitterBuffer<T> {
-    frames: BTreeMap<u32, T>,
-    /// Number of frames accumulated before playback starts.
+pub struct JitterBuffer {
+    /// `capacity * frame_len` samples, slot `i` at `i * frame_len`.
+    slots: Vec<i16>,
+    /// Sequence number stored in each slot, `None` if the slot is free.
+    tags: Vec<Option<u32>>,
+    capacity: u32,
+    frame_len: usize,
     target: usize,
-    next_seq: Option<u32>,
+    /// Next sequence number to play. Meaningful only when `anchored`.
+    next_seq: u32,
+    /// Highest sequence number stored since anchoring (used only while buffering).
+    highest: u32,
+    /// Frames currently stored (all of them lie in `[next_seq, next_seq + capacity)`).
+    held: usize,
+    anchored: bool,
     playing: bool,
 }
 
-impl<T> JitterBuffer<T> {
-    pub fn new(target: usize) -> Self {
+impl JitterBuffer {
+    /// Allocates the whole buffer. `target_frames` is clamped to `1..=capacity_frames`.
+    pub fn new(capacity_frames: usize, frame_len: usize, target_frames: usize) -> Self {
+        let capacity_frames = capacity_frames.max(1);
+        let frame_len = frame_len.max(1);
         Self {
-            frames: BTreeMap::new(),
-            target: target.max(1),
-            next_seq: None,
+            slots: vec![0; capacity_frames * frame_len],
+            tags: vec![None; capacity_frames],
+            capacity: u32::try_from(capacity_frames).unwrap_or(u32::MAX),
+            frame_len,
+            target: target_frames.clamp(1, capacity_frames),
+            next_seq: 0,
+            highest: 0,
+            held: 0,
+            anchored: false,
             playing: false,
         }
     }
 
-    pub fn len(&self) -> usize {
-        self.frames.len()
+    /// Frames held from `next_seq` onwards.
+    pub fn depth(&self) -> usize {
+        self.held
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.frames.is_empty()
+    pub fn target(&self) -> usize {
+        self.target
     }
 
-    /// Inserts a frame. Late frames (already played or given up as lost) are dropped.
-    pub fn push(&mut self, seq: u32, frame: T) -> bool {
-        if let Some(next) = self.next_seq
-            && seq_lt(seq, next)
-        {
-            return false;
+    pub fn frame_len(&self) -> usize {
+        self.frame_len
+    }
+
+    /// Returns to the initial buffering state (used when a new phone session starts).
+    /// Work is bounded by the capacity.
+    pub fn reset(&mut self) {
+        self.tags.fill(None);
+        self.held = 0;
+        self.anchored = false;
+        self.playing = false;
+    }
+
+    /// Stores a frame. `samples.len()` must equal `frame_len`; a mismatch trips a
+    /// `debug_assert` and in release the frame is truncated or zero-padded (never a panic).
+    pub fn push(&mut self, seq: u32, samples: &[i16]) -> Push {
+        if !self.anchored {
+            self.anchored = true;
+            self.next_seq = seq;
+            self.highest = seq;
+        } else if seq_lt(seq, self.next_seq) {
+            // While still buffering, an out-of-order earlier frame may move the start back
+            // as long as everything stored still fits in the window.
+            if self.playing || self.highest.wrapping_sub(seq) >= self.capacity {
+                return Push::Late;
+            }
+            self.next_seq = seq;
+        } else if seq.wrapping_sub(self.next_seq) >= self.capacity {
+            return Push::TooFarAhead;
         }
-        self.frames.entry(seq).or_insert(frame);
-        true
+
+        let slot = self.slot_of(seq);
+        if self.tags[slot] == Some(seq) {
+            return Push::Duplicate;
+        }
+        debug_assert_eq!(samples.len(), self.frame_len, "frame length mismatch");
+        let dst = &mut self.slots[slot * self.frame_len..(slot + 1) * self.frame_len];
+        let n = samples.len().min(dst.len());
+        dst[..n].copy_from_slice(&samples[..n]);
+        dst[n..].fill(0);
+        self.tags[slot] = Some(seq);
+        self.held += 1;
+        if seq_lt(self.highest, seq) {
+            self.highest = seq;
+        }
+        Push::Stored
     }
 
-    /// Called once per frame period from the audio thread.
-    pub fn pop(&mut self) -> Pop<T> {
+    /// Writes the next frame (or silence) into `out`. `out.len()` must equal `frame_len`;
+    /// a mismatch trips a `debug_assert` and in release the output is truncated or
+    /// zero-padded (never a panic).
+    pub fn pop_into(&mut self, out: &mut [i16]) -> Pop {
+        debug_assert_eq!(out.len(), self.frame_len, "output length mismatch");
         if !self.playing {
-            if self.frames.len() < self.target {
+            if !self.anchored || self.held < self.target {
+                out.fill(0);
                 return Pop::Buffering;
             }
             self.playing = true;
-            // The oldest in circular order (the counter may have wrapped around).
-            self.next_seq = self
-                .frames
-                .keys()
-                .copied()
-                .find(|&k| !self.frames.keys().any(|&o| seq_lt(o, k)));
         }
-        let Some(next) = self.next_seq else {
-            return Pop::Buffering;
-        };
-        self.next_seq = Some(next.wrapping_add(1));
-        match self.frames.remove(&next) {
-            Some(f) => Pop::Frame(f),
-            None if self.frames.is_empty() => {
-                // Fully drained: refill instead of chaining losses.
-                self.playing = false;
-                self.next_seq = None;
-                Pop::Buffering
-            }
-            None => Pop::Lost,
+        let seq = self.next_seq;
+        let slot = self.slot_of(seq);
+        self.next_seq = seq.wrapping_add(1);
+        if self.tags[slot] == Some(seq) {
+            let src = &self.slots[slot * self.frame_len..(slot + 1) * self.frame_len];
+            let n = src.len().min(out.len());
+            out[..n].copy_from_slice(&src[..n]);
+            out[n..].fill(0);
+            self.tags[slot] = None;
+            self.held -= 1;
+            Pop::Frame
+        } else {
+            out.fill(0);
+            Pop::Missing
         }
+    }
+
+    /// Discards the oldest expected frame without playing it (stored or not). Used to shed
+    /// excess delay. Returns `false` when not playing.
+    pub fn skip_one(&mut self) -> bool {
+        if !self.playing {
+            return false;
+        }
+        let seq = self.next_seq;
+        let slot = self.slot_of(seq);
+        if self.tags[slot] == Some(seq) {
+            self.tags[slot] = None;
+            self.held -= 1;
+        }
+        self.next_seq = seq.wrapping_add(1);
+        true
+    }
+
+    fn slot_of(&self, seq: u32) -> usize {
+        (seq % self.capacity) as usize
     }
 }
 
@@ -94,54 +187,136 @@ fn seq_lt(a: u32, b: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
+
+    const FL: usize = 4;
+
+    fn frame(tag: i16) -> [i16; FL] {
+        [tag; FL]
+    }
+
+    fn pop(jb: &mut JitterBuffer) -> (Pop, [i16; FL]) {
+        let mut out = [7; FL];
+        let r = jb.pop_into(&mut out);
+        (r, out)
+    }
 
     #[test]
-    fn waits_until_filled() {
-        let mut jb = JitterBuffer::new(2);
-        jb.push(10, 'a');
-        assert_eq!(jb.pop(), Pop::Buffering);
-        jb.push(11, 'b');
-        assert_eq!(jb.pop(), Pop::Frame('a'));
-        assert_eq!(jb.pop(), Pop::Frame('b'));
+    fn waits_until_target() {
+        let mut jb = JitterBuffer::new(8, FL, 2);
+        assert_eq!(jb.push(10, &frame(1)), Push::Stored);
+        assert_eq!(pop(&mut jb), (Pop::Buffering, [0; FL]));
+        assert_eq!(jb.push(11, &frame(2)), Push::Stored);
+        assert_eq!(pop(&mut jb), (Pop::Frame, frame(1)));
+        assert_eq!(pop(&mut jb), (Pop::Frame, frame(2)));
     }
 
     #[test]
     fn reorders() {
-        let mut jb = JitterBuffer::new(3);
-        jb.push(2, 'c');
-        jb.push(0, 'a');
-        jb.push(1, 'b');
-        assert_eq!(jb.pop(), Pop::Frame('a'));
-        assert_eq!(jb.pop(), Pop::Frame('b'));
-        assert_eq!(jb.pop(), Pop::Frame('c'));
+        let mut jb = JitterBuffer::new(8, FL, 3);
+        jb.push(2, &frame(3));
+        jb.push(0, &frame(1));
+        jb.push(1, &frame(2));
+        assert_eq!(pop(&mut jb), (Pop::Frame, frame(1)));
+        assert_eq!(pop(&mut jb), (Pop::Frame, frame(2)));
+        assert_eq!(pop(&mut jb), (Pop::Frame, frame(3)));
     }
 
     #[test]
-    fn marks_gaps_as_lost() {
-        let mut jb = JitterBuffer::new(2);
-        jb.push(0, 'a');
-        jb.push(2, 'c');
-        assert_eq!(jb.pop(), Pop::Frame('a'));
-        assert_eq!(jb.pop(), Pop::Lost);
-        assert_eq!(jb.pop(), Pop::Frame('c'));
+    fn missing_frame_is_reported_once() {
+        let mut jb = JitterBuffer::new(8, FL, 2);
+        jb.push(0, &frame(1));
+        jb.push(2, &frame(3));
+        assert_eq!(pop(&mut jb), (Pop::Frame, frame(1)));
+        assert_eq!(pop(&mut jb), (Pop::Missing, [0; FL]));
+        assert_eq!(pop(&mut jb), (Pop::Frame, frame(3)));
     }
 
     #[test]
-    fn drops_late_frames() {
-        let mut jb = JitterBuffer::new(1);
-        jb.push(5, 'a');
-        assert_eq!(jb.pop(), Pop::Frame('a'));
-        assert!(!jb.push(4, 'z'));
-        assert!(!jb.push(5, 'z'));
-        assert!(jb.push(6, 'b'));
+    fn late_frame_is_rejected() {
+        let mut jb = JitterBuffer::new(8, FL, 1);
+        jb.push(5, &frame(1));
+        assert_eq!(pop(&mut jb).0, Pop::Frame);
+        assert_eq!(jb.push(4, &frame(9)), Push::Late);
+        assert_eq!(jb.push(5, &frame(9)), Push::Late);
+        assert_eq!(jb.push(6, &frame(2)), Push::Stored);
     }
 
     #[test]
-    fn counter_wraps_around() {
-        let mut jb = JitterBuffer::new(2);
-        jb.push(u32::MAX, 'a');
-        jb.push(0, 'b');
-        assert_eq!(jb.pop(), Pop::Frame('a'));
-        assert_eq!(jb.pop(), Pop::Frame('b'));
+    fn duplicate_is_rejected() {
+        let mut jb = JitterBuffer::new(8, FL, 2);
+        assert_eq!(jb.push(3, &frame(1)), Push::Stored);
+        assert_eq!(jb.push(3, &frame(9)), Push::Duplicate);
+        assert_eq!(jb.depth(), 1);
+    }
+
+    #[test]
+    fn too_far_ahead_is_rejected() {
+        let mut jb = JitterBuffer::new(4, FL, 1);
+        jb.push(0, &frame(1));
+        assert_eq!(jb.push(3, &frame(2)), Push::Stored);
+        assert_eq!(jb.push(4, &frame(3)), Push::TooFarAhead);
+        assert_eq!(pop(&mut jb).0, Pop::Frame);
+        // The window moved by one frame, so seq 4 now fits.
+        assert_eq!(jb.push(4, &frame(3)), Push::Stored);
+    }
+
+    #[test]
+    fn wraps_around_u32() {
+        let mut jb = JitterBuffer::new(8, FL, 3);
+        let seqs: Vec<u32> = (0..6).map(|i| (u32::MAX - 2).wrapping_add(i)).collect();
+        // Arrive out of order.
+        for &i in &[2usize, 0, 1, 5, 3, 4] {
+            assert_eq!(jb.push(seqs[i], &frame(i as i16)), Push::Stored);
+        }
+        for i in 0..6 {
+            assert_eq!(pop(&mut jb), (Pop::Frame, frame(i)));
+        }
+    }
+
+    #[test]
+    fn earlier_frame_while_buffering_moves_the_start_back() {
+        let mut jb = JitterBuffer::new(8, FL, 2);
+        jb.push(11, &frame(2));
+        jb.push(10, &frame(1));
+        assert_eq!(pop(&mut jb), (Pop::Frame, frame(1)));
+    }
+
+    #[test]
+    fn reset_returns_to_buffering() {
+        let mut jb = JitterBuffer::new(8, FL, 1);
+        jb.push(0, &frame(1));
+        assert_eq!(pop(&mut jb).0, Pop::Frame);
+        jb.reset();
+        assert_eq!(jb.depth(), 0);
+        assert_eq!(pop(&mut jb).0, Pop::Buffering);
+        // A new session may restart the numbering.
+        assert_eq!(jb.push(0, &frame(5)), Push::Stored);
+        assert_eq!(pop(&mut jb), (Pop::Frame, frame(5)));
+    }
+
+    proptest! {
+        #[test]
+        fn any_arrival_order_never_panics_or_repeats(
+            base in any::<u32>(),
+            ops in proptest::collection::vec((any::<bool>(), 0u8..64), 0..200),
+        ) {
+            let mut jb = JitterBuffer::new(16, 2, 3);
+            let mut last: Option<i16> = None;
+            for (do_pop, off) in ops {
+                if do_pop {
+                    let mut out = [0i16; 2];
+                    if jb.pop_into(&mut out) == Pop::Frame {
+                        if let Some(prev) = last {
+                            prop_assert!(out[0] > prev, "{} then {}", prev, out[0]);
+                        }
+                        last = Some(out[0]);
+                    }
+                } else {
+                    jb.push(base.wrapping_add(u32::from(off)), &[i16::from(off), 0]);
+                }
+                prop_assert!(jb.depth() <= 16);
+            }
+        }
     }
 }
