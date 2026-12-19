@@ -420,6 +420,17 @@ impl Server {
         Some(ip.to_canonical())
     }
 
+    /// The phone's address on the Mic owner's current connection (as the PC sees it; canonical
+    /// IPv4 like [`Server::mic_local_ip`]). With [`Server::mic_local_ip`] it tells a phone's
+    /// USB tethering (the phone is the link's gateway) from any other wired network. `None`
+    /// without a streaming phone. Personal data: never log it.
+    pub fn mic_peer_ip(&self) -> Option<IpAddr> {
+        let reg = lock(&self.shared.reg);
+        let owner = reg.owner.as_ref().filter(|o| o.open.is_some())?;
+        let addr = reg.phones.get(&owner.fp)?.conn.remote_address();
+        Some(addr.ip().to_canonical())
+    }
+
     /// Datagrams dropped: before `Ready`, unknown or unopened modules, or not from the Mic owner.
     /// Pongs to the PC's own liveness pings are not counted.
     pub fn dropped_datagrams(&self) -> u64 {

@@ -49,6 +49,11 @@ describe("contrast", () => {
     }
   });
 
+  it("focus_marks_stand_out_from_the_background", () => {
+    // Focus rings are --accent on the page (3:1).
+    expect(ratio(token("accent"), token("bg"))).toBeGreaterThanOrEqual(3);
+  });
+
   it("mic_ring_stands_out_from_the_background", () => {
     // The resting button's edge is what says "this is a control": 3:1 (WCAG 1.4.11).
     expect(ratio(token("ring"), token("bg"))).toBeGreaterThanOrEqual(3);

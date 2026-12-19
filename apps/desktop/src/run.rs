@@ -82,6 +82,9 @@ pub struct NetShared {
     pub connected: AtomicBool,
     /// Bumped when a phone session starts or ends; the stats loop resets its estimators on change.
     pub session: AtomicU64,
+    /// Bumped when the Mic owner's connection moves to another path (wifi to cable) while the
+    /// stream carries on (no session change): the window forgets the old path's loss.
+    pub path: AtomicU64,
     pub last_audio_us: AtomicU64,
     /// `f64` bits of the clock drift in ppm; NaN when unknown.
     pub clock_drift_bits: AtomicU64,
@@ -109,6 +112,7 @@ impl NetShared {
             route: AtomicU8::new(0),
             connected: AtomicBool::new(false),
             session: AtomicU64::new(0),
+            path: AtomicU64::new(0),
             last_audio_us: AtomicU64::new(0),
             clock_drift_bits: AtomicU64::new(f64::NAN.to_bits()),
             clock_rtt_us: AtomicI64::new(-1),

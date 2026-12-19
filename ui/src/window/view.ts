@@ -57,7 +57,8 @@ export function viewOf(s: UiSnapshot, showNumbers: boolean, extra: ViewExtra = {
     return { lineKey, routeIcon: null, bars: 0, mic: quiet, level: 0, pairing, numbers };
   }
 
-  const weak = s.connection === "unstable" || s.bars <= 1;
+  // 0 bars while connected: the round trip is not known yet (just connected), not a weak link.
+  const weak = s.connection === "unstable" || s.bars === 1;
   // The advice depends on the route: "closer to the router" is wrong on a cable.
   const weakKey = s.route === "cable" ? "window.voiceMayCutCable" : "window.voiceMayCut";
   return {

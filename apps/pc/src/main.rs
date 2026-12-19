@@ -32,6 +32,8 @@ use crate::bridge::{Bridge, Emit, HintKey, StartError, TrayState, tray_state};
 const MAIN: &str = "main";
 /// How often the window gets the snapshot (and the tray its colour).
 const SNAPSHOT_EVERY: Duration = Duration::from_millis(100);
+/// The taskbar's theme is read every this many snapshots (once a second).
+const TASKBAR_EVERY_TICKS: u32 = 10;
 
 /// What the commands and the app's threads share.
 struct App {
@@ -136,19 +138,27 @@ fn open_window(handle: &AppHandle<Wry>) {
     }
 }
 
-/// 10 times a second: the snapshot to the window, the colour to the tray.
+/// 10 times a second: the snapshot to the window, the colour to the tray. Once a second the
+/// taskbar's theme is read again, so the icon's ink follows a switch between light and dark
+/// (Windows tells the app only about its own theme, not the taskbar's).
 fn snapshot_loop(handle: AppHandle<Wry>, app: Arc<App>) {
-    let mut shown: Option<TrayState> = None;
+    let mut shown: Option<(TrayState, tray::Taskbar)> = None;
+    let mut taskbar = tray::taskbar();
+    let mut ticks: u32 = 0;
     while !app.quitting.load(Ordering::Relaxed) {
+        ticks = ticks.wrapping_add(1);
+        if ticks.is_multiple_of(TASKBAR_EVERY_TICKS) {
+            taskbar = tray::taskbar();
+        }
         let snap = app.bridge.snapshot();
         // No receiver (it could not start): red until the user fixes it and reopens the app.
         let state = snap.as_ref().map_or(TrayState::Bad, tray_state);
-        if shown != Some(state)
+        if shown != Some((state, taskbar))
             && let Some(tray) = handle.tray_by_id(tray::TRAY_ID)
-            && let Ok(icon) = tray::icon(state)
+            && let Ok(icon) = tray::icon(state, taskbar)
             && tray.set_icon(Some(icon)).is_ok()
         {
-            shown = Some(state);
+            shown = Some((state, taskbar));
         }
         if let Some(snap) = snap {
             let _ = handle.emit("snapshot", snap);

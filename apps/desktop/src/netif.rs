@@ -21,13 +21,20 @@ pub struct NetIf {
     pub has_gateway: bool,
     /// The gateway is a home-network address (a tethering phone is its subnet's gateway).
     pub gateway_private: bool,
+    /// The gateways' addresses (a tethering phone is its link's gateway). Personal data:
+    /// never logged.
+    pub gateways: Vec<IpAddr>,
     /// Windows' default route goes out through this interface.
     pub is_default: bool,
 }
 
+/// The RNDIS adapter Windows installs for a phone's USB tethering: only phones present it (USB
+/// docks use NCM or a vendor driver).
+const RNDIS_DESCRIPTION: &str = "remote ndis";
+
 /// Description fragments of the USB tethering adapters Windows installs for a phone (RNDIS and
 /// NCM), compared case-insensitively.
-const TETHER_DESCRIPTIONS: [&str; 2] = ["remote ndis", "usbncm"];
+const TETHER_DESCRIPTIONS: [&str; 2] = [RNDIS_DESCRIPTION, "usbncm"];
 
 /// Name or description fragments of virtual adapters, compared case-insensitively.
 const VIRTUAL_MARKERS: [&str; 8] = [
@@ -69,6 +76,7 @@ pub fn list() -> Vec<NetIf> {
                 addrs,
                 has_gateway: !gateways.is_empty(),
                 gateway_private: gateways.iter().any(|g| is_lan_addr(*g)),
+                gateways,
                 is_default: i.default,
             }
         })
@@ -130,9 +138,17 @@ pub fn advertised_addrs(ifs: &[NetIf], max: usize) -> Vec<IpAddr> {
 }
 
 /// Windows sends this PC's internet traffic through a tethered phone (it may spend the phone's
-/// mobile data).
-pub fn tether_carries_default_route(ifs: &[NetIf]) -> bool {
-    ifs.iter().any(|i| i.is_default && is_tether(i))
+/// mobile data). `phone`: the streaming phone's address, if any.
+/// An RNDIS adapter is always a phone; an NCM one (the driver also runs USB-C docks' network
+/// ports) only when `phone` is its gateway, as Android's USB tethering makes it.
+pub fn tether_carries_default_route(ifs: &[NetIf], phone: Option<IpAddr>) -> bool {
+    let phone = phone.map(|p| p.to_canonical());
+    ifs.iter().any(|i| {
+        i.is_default
+            && is_tether(i)
+            && (contains_any(&i.description, &[RNDIS_DESCRIPTION])
+                || phone.is_some_and(|p| i.gateways.contains(&p)))
+    })
 }
 
 #[cfg(test)]
@@ -151,6 +167,7 @@ mod tests {
             addrs: addrs.iter().map(|a| ip(a)).collect(),
             has_gateway: gateway.is_some(),
             gateway_private: gateway == Some(true),
+            gateways: Vec::new(),
             is_default: false,
         }
     }
@@ -267,12 +284,40 @@ mod tests {
     #[test]
     fn default_route_on_tether_is_detected() {
         let mut ifs = fixture();
-        assert!(!tether_carries_default_route(&ifs));
+        assert!(!tether_carries_default_route(&ifs, None));
         ifs[1].is_default = true;
-        assert!(!tether_carries_default_route(&ifs), "wifi carries it");
+        assert!(!tether_carries_default_route(&ifs, None), "wifi carries it");
         ifs[1].is_default = false;
         ifs[2].is_default = true;
-        assert!(tether_carries_default_route(&ifs));
+        // RNDIS is only ever a phone: no streaming phone needed to tell.
+        assert!(tether_carries_default_route(&ifs, None));
+    }
+
+    /// Review M4: Windows' NCM driver also drives USB-C docks' network ports. An NCM adapter
+    /// carrying the default route is the phone's tethering only when the phone is its gateway
+    /// (as for the route icon); a dock's gateway is the router.
+    #[test]
+    fn a_dock_carrying_the_default_route_is_not_a_tethered_phone() {
+        let mut dock = netif(
+            "Ethernet 5",
+            "UsbNcm Host Device",
+            &["192.168.1.30"],
+            Some(true),
+        );
+        dock.gateways = vec![ip("192.168.1.1")];
+        dock.is_default = true;
+        let ifs = [dock];
+        assert!(!tether_carries_default_route(&ifs, None));
+        assert!(!tether_carries_default_route(
+            &ifs,
+            Some(ip("192.168.1.44"))
+        ));
+        let mut phone = ifs[0].clone();
+        phone.gateways = vec![ip("10.42.0.1")];
+        assert!(tether_carries_default_route(
+            &[phone],
+            Some(ip("10.42.0.1"))
+        ));
     }
 
     #[test]

@@ -3274,6 +3274,7 @@ dependencies = [
  "tempfile",
  "tracing",
  "tracing-subscriber",
+ "winreg",
 ]
 
 [[package]]
