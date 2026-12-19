@@ -1,0 +1,20 @@
+[package]
+name = "pcphonic-input"
+description = "Input safety: key, mouse and gamepad state and the PC-side input gate"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+thiserror.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+# Counts heap allocations in the real-time test. It replaces the global allocator, but only in
+# the test binary that uses it (MIT OR Apache-2.0).
+allocation-counter = "0.8.1"
+
+[lints]
+workspace = true

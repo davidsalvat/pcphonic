@@ -1,0 +1,29 @@
+{
+  "name": "pcphonic-ui",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "check": "bun check --no-script && svelte-check --tsconfig ./tsconfig.json",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@fontsource/onest": "5.3.2",
+    "@tauri-apps/api": "2.13.0",
+    "svelte": "5.61.1",
+    "uqr": "0.1.3"
+  },
+  "devDependencies": {
+    "@sveltejs/vite-plugin-svelte": "7.3.3",
+    "@tsconfig/svelte": "5.0.9",
+    "@types/node": "26.6.12",
+    "jsdom": "31.3.0",
+    "svelte-check": "4.8.1",
+    "typescript": "5.9.3",
+    "vite": "8.4.4",
+    "vitest": "5.1.2"
+  }
+}

@@ -2,7 +2,7 @@
 
 **PCphonic** connects an Android phone and a Windows PC so the phone acts as a peripheral of the PC.
 It starts with microphone and speaker (aimed at Discord) and will grow through **modules**: screen, gamepad, and whatever comes next.
-All code is Rust except the desktop frontend (Svelte + TypeScript, pending) and the Android shell (Kotlin + Jetpack Compose, which only drives the Rust engine).
+All code is Rust except the desktop frontend (Svelte + TypeScript) and the Android shell (Kotlin + Jetpack Compose, which only drives the Rust engine).
 The full design is in `docs/DESIGN.md`: read it before changing architecture, protocol or UX.
 
 ## Product principles (non-negotiable)
@@ -38,7 +38,10 @@ Already exists:
 - `crates/diagnostics` checks for the assistants
 - `apps/desktop` headless Windows receiver: plays the phone's microphone into VB-CABLE and measures delay; runs the
   voice stage on its own `pcphonic-voice` thread (`--voice`, `--less-delay`, the `c` compare key) and has the
-  offline `voice-file` command
+  offline `voice-file` command; also a library (`ReceiverHandle`) used by the console tool and by `apps/pc`
+- `apps/pc` Tauri 2 window and tray that runs the receiver library in-process (minimal window: mic button with live
+  level, connection bars, settings, pairing QR)
+- `ui/` the window's frontend: Svelte 5 + TypeScript + Vite + Vitest, built with Bun; strings in `ui/src/i18n/es.json`
 - `apps/mobile/rust` the phone engine (`cdylib`): AAudio capture, UDP sender, UniFFI API (`start`, `stop`, `stats`);
   built by `apps/mobile/build-rust.ps1` (cargo-ndk, arm64-v8a)
 - `apps/mobile/android` Gradle project: Kotlin + Jetpack Compose, one activity (`MainActivity`) and one foreground
@@ -55,9 +58,9 @@ Already exists:
   `-- --check` verifies them. It writes the Android outputs only (Tokens.kt, colors.xml, drawables, launcher and
   notification icons, `strings_shared.xml`)
 
-Planned (see `docs/DESIGN.md` §9): `ui/` (Tauri desktop UI) and the generator's CSS/TS/i18n outputs for it,
-`tools/netsim`, `tools/latency-rig`. Planned phone ↔ PC messages (`PcState`, `PhoneWish`, `PhoneState` with `mic_off`,
-PC-owned mute and noise removal, protocol minor 3) are not built yet; see `docs/DESIGN.md` §7.
+Planned (see `docs/DESIGN.md` §9): the generator's CSS/TS/i18n outputs for `ui/`, `tools/netsim`, `tools/latency-rig`.
+Planned phone ↔ PC messages (`PcState`, `PhoneWish`, `PhoneState` with `mic_off`, PC-owned mute and noise removal,
+protocol minor 3) are not built yet; see `docs/DESIGN.md` §7.
 
 ## Commands
 
@@ -98,7 +101,7 @@ Versions are pinned: when updating them, review the package changelog.
 - `unsafe` forbidden in the crates under `crates/`. If an app needs it (audio FFI), it is isolated and commented.
 - Errors with `thiserror` in libraries and `anyhow` only in binaries.
 - Logging with `tracing`. Never log public IPs, network names or tokens.
-- UI strings are never literal text in components. Desktop (Tauri, future): `ui/src/i18n/es.json` (Spanish first).
+- UI strings are never literal text in components. Desktop (Tauri): `ui/src/i18n/es.json` (Spanish first).
   Android: `apps/mobile/android/app/src/main/res/values-es/strings.xml` (Spanish, the primary locale) and
   `res/values/strings.xml` (English default, so other locales never crash). Keys in English.
   Strings both apps show live in `design/i18n/{es,en}.json` and are generated into `strings_shared.xml` (never edit that

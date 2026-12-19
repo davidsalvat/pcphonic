@@ -1,6 +1,6 @@
 ---
 name: setup-env
-description: Prepares a Windows PC for developing PCphonic (Rust, Build Tools, Node, Android SDK/NDK, cargo tools, environment variables) and checks what is missing. Use it on a new computer or when a build fails because of missing tools.
+description: Prepares a Windows PC for developing PCphonic (Rust, Build Tools, Bun, Node, Android SDK/NDK, cargo tools, environment variables) and checks what is missing. Use it on a new computer or when a build fails because of missing tools.
 ---
 
 **Check** first, then install only what is missing (with `winget`, accepting agreements only for those packages). Refresh `PATH` from the registry in every command: new installs do not show up in the already-open session.
@@ -11,7 +11,8 @@ description: Prepares a Windows PC for developing PCphonic (Rust, Build Tools, N
 | Stable Rust | `rustup show` | `winget install Rustlang.Rustup` |
 | MSVC Build Tools | `vswhere -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64` | `winget install Microsoft.VisualStudio.BuildTools` with `--override "--quiet --wait --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"` |
 | WebView2 | EdgeUpdate registry | Ships with Windows 11 |
-| Node LTS | `node --version` | `winget install OpenJS.NodeJS.LTS` |
+| Bun (package manager, scripts, type check) | `bun --version` | `winget install Oven-sh.Bun` |
+| Node LTS (Vite and Vitest still run on it) | `node --version` | `winget install OpenJS.NodeJS.LTS` |
 | Cargo tools | `cargo nextest --version`, `cargo deny --version`, `cargo tauri --version`, `cargo ndk --version` | `cargo install cargo-nextest cargo-deny tauri-cli cargo-ndk --locked` |
 | Android Studio | `C:\Program Files\Android\Android Studio\bin\studio64.exe` | `winget install Google.AndroidStudio` |
 | Android SDK | `%LOCALAPPDATA%\Android\Sdk\platform-tools\adb.exe` | The user opens Android Studio once and accepts the setup wizard |

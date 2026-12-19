@@ -25,6 +25,7 @@ pcphonic-engine = { path = "../../../crates/engine" }
 pcphonic-transport = { path = "../../../crates/transport" }
 pcphonic-proto = { path = "../../../crates/proto" }
 pcphonic-diagnostics = { path = "../../../crates/diagnostics" }
+pcphonic-access = { path = "../../../crates/access" }
 tokio = { workspace = true, features = ["rt", "net", "time", "sync", "macros"] }
 bytes.workspace = true
 quinn.workspace = true
@@ -54,3 +55,4 @@ base64.workspace = true
 # Counts heap allocations in the mute real-time test. It replaces the global allocator, but only
 # in the test binary that uses it (MIT OR Apache-2.0).
 allocation-counter = "0.8.1"
+ring.workspace = true

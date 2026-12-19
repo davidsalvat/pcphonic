@@ -70,6 +70,7 @@ Rule: **no permission when the app opens**. Each one is requested at the moment 
 | Bluetooth | Only if the user chooses "Bluetooth headphones" | "To check whether you have headphones connected." |
 | Camera | **Never** with Play Services (Google scanner). Only as a last resort on phones without Play Services | "To read the code shown on the computer." |
 | Sensors (proximity, motion) | No permission required | — |
+| Confirm it's you (`USE_BIOMETRIC`, game streaming administrators) | Install-time, no dialog; the system prompt appears only when an administrator proof is needed (§6.6 of the game streaming spec) | "Confirma que eres tú…" (the system prompt's title) |
 | Location | **Never** | — |
 
 Install-time permissions (no dialog, granted with the app): `INTERNET`, `ACCESS_WIFI_STATE`, `ACCESS_NETWORK_STATE`, `WAKE_LOCK`, `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_MICROPHONE`, and `VIBRATE` (one short vibration for the long-mute question when the phone is on silent, the only way to vibrate there).
@@ -284,8 +285,9 @@ They launch **on their own** when something fails (and also from "Something not 
 │  │                acoustic test signal; shared by both apps
 │  └─ diagnostics/  assistant checks (platform-independent)
 ├─ apps/
-│  ├─ desktop/      phase 1: headless receiver (WASAPI via cpal, VB-CABLE, measurements);
-│  │                later Tauri 2 (Windows): tray, window, loopback
+│  ├─ desktop/      receiver library (`ReceiverHandle`) + console tool (WASAPI via cpal, VB-CABLE, measurements)
+│  ├─ pc/           Tauri 2 (Windows): window and tray running the receiver in-process (minimal window: mic
+│  │                button with live level, connection bars, settings, pairing QR); loopback later
 │  └─ mobile/
 │     ├─ rust/      phone engine (cdylib): AAudio capture, UDP sender, clock-sync responder,
 │     │             UniFFI API (start / stop / stats); built with cargo-ndk (build-rust.ps1)
@@ -293,9 +295,9 @@ They launch **on their own** when something fails (and also from "Something not 
 │                   and problem pages, permissions on demand) and one foreground service
 │                   (type microphone) that owns the Rust engine and the low-latency Wifi lock; a debug-only
 │                   developer page; Roborazzi screenshot tests. Later: Google scanner, quick settings tile
-├─ ui/              desktop frontend (Svelte + TypeScript) for the Tauri app
 ├─ design/          the shared design source: tokens.json (colours, type, sizes, motion), icons.json,
 │                   logo.json and i18n/{es,en}.json (the strings both apps show)
+├─ ui/              desktop frontend (Svelte 5 + TypeScript) for apps/pc
 └─ tools/
    ├─ design-tokens/ Rust generator: `cargo run -p design-tokens` writes the files derived from design/,
    │                `-- --check` fails when they are stale (part of /tests). Today it writes the Android outputs
@@ -318,7 +320,7 @@ from the generated `Tokens.kt`.
 
 ## 10. Development, debugging and tests
 
-**Tools:** stable Rust (rustup), MSVC Build Tools, Node LTS, Android Studio (SDK + NDK), `cargo-tauri`, `cargo-ndk`, `cargo-nextest`, `cargo-deny`.
+**Tools:** stable Rust (rustup), MSVC Build Tools, Bun, Node LTS (Vite and Vitest run on it), Android Studio (SDK + NDK), `cargo-tauri`, `cargo-ndk`, `cargo-nextest`, `cargo-deny`.
 
 **Tests:**
 | Type | What it covers | Tool |

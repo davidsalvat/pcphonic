@@ -9,7 +9,7 @@
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU16, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::time::Duration;
 
 use pcphonic_proto::{Discovery, Majors, PcId, decode_discovery, encode_discovery};
@@ -72,6 +72,25 @@ pub async fn run_responder(
     quic_port: Arc<AtomicU16>,
     majors: Majors,
 ) {
+    run_responder_noting(
+        socket,
+        pc_id,
+        quic_port,
+        majors,
+        Arc::new(AtomicBool::new(false)),
+    )
+    .await;
+}
+
+/// [`run_responder`], and sets `probed` on every `Probe` it answers: a phone reached this PC
+/// (the PC's hints need to know; nothing about the phone is kept).
+pub async fn run_responder_noting(
+    socket: UdpSocket,
+    pc_id: PcId,
+    quic_port: Arc<AtomicU16>,
+    majors: Majors,
+    probed: Arc<AtomicBool>,
+) {
     // Large enough for any UDP datagram: an oversized one must be a decode failure, not a
     // receive error (Windows reports a truncated datagram as an error).
     let mut buf = vec![0u8; RECV_BUF];
@@ -95,6 +114,7 @@ pub async fn run_responder(
         if id != pc_id {
             continue;
         }
+        probed.store(true, Ordering::Relaxed);
         let reply = Discovery::ProbeReply {
             nonce,
             quic_port: quic_port.load(Ordering::Relaxed),

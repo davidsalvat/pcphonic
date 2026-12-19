@@ -1,0 +1,20 @@
+[package]
+name = "pcphonic-access"
+description = "Home devices, roles, grants, admission and administrator proofs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+thiserror.workspace = true
+serde.workspace = true
+getrandom.workspace = true
+ring.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

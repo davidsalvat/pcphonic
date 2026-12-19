@@ -1,4 +1,22 @@
 {
+  "app": { "name": "PCphonic" },
+  "tray": { "open": "Abrir", "quit": "Salir" },
+  "startError": {
+    "cableMissing": "Falta una pieza para que el ordenador te oiga. Vuelve a instalar PCphonic.",
+    "alreadyOpen": "PCphonic ya está abierto en otra ventana. Ciérrala y vuelve a intentarlo.",
+    "other": "PCphonic no ha podido arrancar. Cierra la app y vuelve a abrirla."
+  },
+  "hint": {
+    "noNetwork": "Conecta el ordenador a tu wifi para ver el código.",
+    "firewallMaybe": "¿Has escaneado el código y no conecta? Puede que Windows esté bloqueando PCphonic. Marca tu wifi como red privada.",
+    "noPhoneYet": "Abre PCphonic en tu móvil."
+  },
+  "position": {
+    "ear": "En la oreja",
+    "hand": "En la mano",
+    "table": "En la mesa",
+    "far": "Lejos de ti"
+  },
   "diagnostics": {
     "phone_no_wifi": {
       "message": "Tu móvil no está conectado a ningún wifi.",
@@ -49,5 +67,51 @@
     "battery": { "reason": "Para que no se corte cuando apagues la pantalla." },
     "local_network": { "reason": "Para encontrar tu ordenador en tu wifi." },
     "bluetooth": { "reason": "Para saber si tienes auriculares conectados." }
+  },
+  "window": {
+    "searching": "Buscando tu móvil…",
+    "outputStopped": "El ordenador ha dejado de oírte. Sal de PCphonic y vuelve a abrirlo.",
+    "voiceMayCut": "Tu voz puede cortarse. Acerca el móvil al router.",
+    "voiceMayCutCable": "Tu voz puede cortarse. Revisa que el cable esté bien conectado.",
+    "mute": "Silenciar",
+    "route": "Cómo está conectado tu móvil",
+    "settings": "Ajustes"
+  },
+  "route": { "wifi": "Wifi", "cable": "Cable" },
+  "pairing": {
+    "scan": "Escanea este código con tu móvil",
+    "code": "Código para conectar tu móvil"
+  },
+  "settings": {
+    "back": "Volver",
+    "where": "Dónde está el móvil",
+    "auto": "Automático",
+    "chooseYourself": "Elegir yo",
+    "whichPosition": "Elige dónde está",
+    "denoise": "Quitar ruidos de fondo",
+    "phones": "Tus móviles",
+    "remove": "Quitar",
+    "removeNamed": "Quitar {name}",
+    "removeAsk": "¿Quitar este móvil?",
+    "yes": "Sí",
+    "no": "No",
+    "connectAnother": "Conectar otro móvil",
+    "advanced": "Opciones avanzadas",
+    "showNumbers": "Mostrar números",
+    "compare": "Comparar",
+    "compareNote": "Mantén pulsado «Original» y se oirá tu voz sin limpiar",
+    "compareHold": "Original"
+  },
+  "advanced": {
+    "numbers": {
+      "delay": "Retraso",
+      "loss": "Pérdidas",
+      "jitter": "Variación",
+      "drift": "Desfase del reloj",
+      "ms": "{value} ms",
+      "pct": "{value} %",
+      "ppm": "{value} ppm",
+      "unknown": "—"
+    }
   }
 }

@@ -5,6 +5,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use pcphonic_proto::control::{self, Decoded};
 use pcphonic_proto::datagram::{self, Datagram};
+use pcphonic_proto::game_datagram::{self as gd, GameDatagram};
 use pcphonic_proto::pairing::{PAIRING_BASE, PairingInfo};
 use pcphonic_proto::probe;
 use pcphonic_proto::wire::pcm_samples;
@@ -17,6 +18,34 @@ fn hex(s: &str) -> Vec<u8> {
         .step_by(2)
         .map(|i| u8::from_str_radix(&s[i..i + 2], 16).expect("hex digit"))
         .collect()
+}
+
+/// A minor-4 datagram: the phase-2 decoder must call it unknown, the game decoder must take it.
+fn reencode_game(name: &str, bytes: &[u8]) -> Vec<u8> {
+    assert!(
+        matches!(
+            datagram::decode(bytes),
+            Err(datagram::DatagramError::Unknown { .. })
+        ),
+        "{name}: the phase-2 decoder must report it as unknown"
+    );
+    let mut out = [0u8; 1500];
+    let n = match gd::decode(bytes).expect("game datagram vector decodes") {
+        GameDatagram::PathProbe { nonce } => gd::encode_path_probe(nonce, 0, &mut out),
+        GameDatagram::PathEcho { nonce } => gd::encode_path_echo(nonce, &mut out),
+        GameDatagram::PathBurst(b) => gd::encode_path_burst(&b, 0, &mut out),
+        GameDatagram::PathBurstAck(a) => gd::encode_path_burst_ack(&a, &mut out),
+        GameDatagram::VideoFragment { header, payload } => {
+            gd::encode_video_fragment(&header, payload, &mut out)
+        }
+        GameDatagram::VideoReport(r) => gd::encode_video_report(&r, &mut out),
+        GameDatagram::GamepadState(g) => gd::encode_gamepad_state(&g, &mut out),
+        GameDatagram::GamepadRumble(g) => gd::encode_gamepad_rumble(&g, &mut out),
+        GameDatagram::KeyState(k) => gd::encode_key_state(&k, &mut out),
+        GameDatagram::MouseState(m) => gd::encode_mouse_state(&m, &mut out),
+    }
+    .expect("game datagram vector re-encodes");
+    out[..n].to_vec()
 }
 
 fn reencode(name: &str, bytes: &[u8]) -> Vec<u8> {
@@ -40,7 +69,10 @@ fn reencode(name: &str, bytes: &[u8]) -> Vec<u8> {
         out
     } else if name.starts_with("dg_") {
         let mut out = [0u8; 1500];
-        let n = match datagram::decode(bytes).expect("datagram vector decodes") {
+        let Ok(dg) = datagram::decode(bytes) else {
+            return reencode_game(name, bytes);
+        };
+        let n = match dg {
             Datagram::ClockPing { id, t0 } => datagram::encode_clock_ping(id, t0, &mut out),
             Datagram::ClockPong { id, t0, t1, t2 } => {
                 datagram::encode_clock_pong(id, t0, t1, t2, &mut out)
@@ -77,7 +109,7 @@ fn vectors_decode_and_reencode() {
         count += 1;
     }
     // One vector per QR payload, control message, datagram kind and probe kind.
-    assert_eq!(count, 14);
+    assert_eq!(count, 35);
 }
 
 /// The minor-1 MicEvent vector, checked field by field (not only re-encoded).

@@ -4,7 +4,15 @@
 //! Adding a new feature = adding a variant here and its implementation on each side,
 //! without touching transport, pairing or the other modules.
 
+/// Wire value of the keyboard, mouse and touch module (spec §7.2), reserved for `ModuleId::Input`.
+///
+/// Its datagrams are already defined ([`crate::game_datagram`]); the enum variant joins with the
+/// integration plan that wires it, together with `transport::scheduler::tier` (an exhaustive match
+/// that a new variant would break). No other module may ever take this value.
+pub const RESERVED_INPUT_MODULE: u8 = 5;
+
 /// Stable module identifier. The numeric value goes on the wire: never reuse one.
+/// Value 5 is reserved for Input ([`RESERVED_INPUT_MODULE`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[repr(u8)]
 pub enum ModuleId {
@@ -76,6 +84,17 @@ mod tests {
             assert_eq!(ModuleId::from_wire(m as u8), Some(m));
         }
         assert_eq!(ModuleId::from_wire(200), None);
+    }
+
+    #[test]
+    fn input_value_5_is_reserved() {
+        assert_eq!(RESERVED_INPUT_MODULE, 5);
+        assert_eq!(ModuleId::from_wire(RESERVED_INPUT_MODULE), None);
+        assert!(
+            ModuleId::ALL
+                .iter()
+                .all(|m| *m as u8 != RESERVED_INPUT_MODULE)
+        );
     }
 
     #[test]

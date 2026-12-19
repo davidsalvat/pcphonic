@@ -62,4 +62,11 @@
     <string name="mute_reminder_keep">Dejarlo encendido</string>
     <string name="notif_mic_off">Micrófono apagado</string>
     <string name="notif_open_app">Abre PCphonic para volver a hablar.</string>
+
+    <!-- Clave de administrador (juegos, spec §6.6). El título del aviso es todo el mensaje. -->
+    <string name="admin_key_prompt_start">Confirma que eres tú para usar el mando en el ordenador</string>
+    <string name="admin_key_prompt_reauth">Por seguridad, vuelve a confirmar que eres tú</string>
+    <string name="admin_key_prompt_action">Confirma que eres tú</string>
+    <string name="admin_key_invalidated">Este móvil ya no puede usar el mando. Vuelve a hacerlo administrador en el ordenador.</string>
+    <string name="admin_key_needs_screen_lock">Para ser administrador, pon un bloqueo de pantalla en el móvil.</string>
 </resources>

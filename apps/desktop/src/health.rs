@@ -2,7 +2,7 @@
 //!
 //! Callbacks only touch atomics here (real-time safe); the main thread reads and reports.
 
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -81,6 +81,9 @@ pub struct StreamHealth {
     intervals: Histogram,
     long_intervals: AtomicU64,
     long_log: LongLog,
+    /// RMS of the last output callback's samples (linear, full scale 1.0) as `f32` bits: what
+    /// goes to VB-CABLE, after the voice chain (the window's voice meter).
+    out_level: AtomicU32,
 }
 
 impl StreamHealth {
@@ -96,6 +99,21 @@ impl StreamHealth {
                 self.fatal
                     .compare_exchange(0, code(kind), Ordering::Relaxed, Ordering::Relaxed);
         }
+    }
+
+    /// From the output data callback: the RMS of what it wrote (linear, full scale 1.0). Keeps
+    /// the largest since the last [`take_out_level`](Self::take_out_level), so peaks between
+    /// stats ticks are not missed. Real-time safe: one atomic `fetch_max` (the bits of a
+    /// non-negative `f32` order like its values).
+    pub fn raise_out_level(&self, rms: f32) {
+        self.out_level
+            .fetch_max(rms.max(0.0).to_bits(), Ordering::Relaxed);
+    }
+
+    /// The largest callback RMS since the last call (linear, full scale 1.0), and starts over;
+    /// 0 when no callback ran.
+    pub fn take_out_level(&self) -> f32 {
+        f32::from_bits(self.out_level.swap(0, Ordering::Relaxed))
     }
 
     /// From the data callback with its size in frames. Real-time safe: atomics only.
@@ -154,6 +172,11 @@ impl StreamHealth {
             0 => None,
             c => KINDS.get(usize::from(c) - 1).copied(),
         }
+    }
+
+    /// Output callbacks so far.
+    pub fn callbacks(&self) -> u64 {
+        self.callbacks.load(Ordering::Relaxed)
     }
 
     pub fn errors(&self) -> u64 {
@@ -239,6 +262,17 @@ mod tests {
         assert_eq!(i.long_at_us, vec![1_041_000], "when the late callback ran");
         assert_eq!(h.ring_frames(), Some(480));
         assert_eq!(h.take_intervals().count, 0, "take starts over");
+    }
+
+    #[test]
+    fn out_level_keeps_the_peak_until_taken() {
+        let h = StreamHealth::default();
+        assert_eq!(h.take_out_level(), 0.0);
+        h.raise_out_level(0.25);
+        h.raise_out_level(0.5);
+        h.raise_out_level(0.1);
+        assert_eq!(h.take_out_level(), 0.5);
+        assert_eq!(h.take_out_level(), 0.0, "take starts over");
     }
 
     #[test]

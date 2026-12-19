@@ -19,7 +19,7 @@ use std::io::{BufWriter, Write as _};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -63,6 +63,12 @@ const NO_PHONE_HINT_AFTER: Duration = Duration::from_secs(15);
 const NO_PHONE_HINT: &str = "No phone yet. Check that this wifi is set to Private and that the \
 firewall allows pcphonic-desktop, and that phone and PC are on the same network (not a guest \
 network).";
+/// `i16` full scale, for the output level.
+const OUT_FULL_SCALE: f32 = 32_768.0;
+/// The null output pulls this many frames (10 ms) per tick.
+const NULL_FRAMES: usize = 480;
+/// How often the stats loop wakes between its one-second rows (and feeds the window's meter).
+const STATS_TICK: Duration = Duration::from_millis(20);
 /// Points kept by the audio and buffer drift estimators (one per second).
 const DRIFT_WINDOW: usize = 300;
 /// Seconds of points before a drift estimate is shown.
@@ -84,11 +90,21 @@ pub struct NetShared {
     /// The pairing code is on screen: the per-second line is not printed (it would scroll the
     /// code away). The CSV is still written.
     pub quiet: AtomicBool,
+    /// How the Mic owner's connection reaches this PC, for the window's route icon (written by
+    /// the control thread every second): [`crate::route::encode_route`].
+    pub route: AtomicU8,
+}
+
+impl Default for NetShared {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl NetShared {
     pub fn new() -> Self {
         Self {
+            route: AtomicU8::new(0),
             connected: AtomicBool::new(false),
             session: AtomicU64::new(0),
             last_audio_us: AtomicU64::new(0),
@@ -109,6 +125,59 @@ impl NetShared {
     }
 }
 
+/// The mute at the output: a linear gain ramp of 10 ms (`rate / 100` samples) toward 0 (muted)
+/// or 1, driven by an `AtomicBool` target the window flips. Integer ramp position, so both ends
+/// are exact: a muted output is exact zeros and an unmuted one is untouched. No allocation,
+/// lock or syscall in [`apply`](Self::apply).
+#[derive(Debug)]
+pub struct MuteGain {
+    target: Arc<AtomicBool>,
+    /// Ramp position, `0` (silent) to `len` (full).
+    pos: u32,
+    len: u32,
+}
+
+impl MuteGain {
+    /// Starts unmuted.
+    pub fn new(rate: u32) -> Self {
+        let len = (rate / 100).max(1);
+        Self {
+            target: Arc::new(AtomicBool::new(false)),
+            pos: len,
+            len,
+        }
+    }
+
+    /// The shared target: `true` mutes.
+    pub fn target(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.target)
+    }
+
+    /// Applies the gain in place. Each sample is scaled by the ramp position before it moves one
+    /// step toward the target, so the sample `len` after a mute is the first exact zero.
+    pub fn apply(&mut self, samples: &mut [i16]) {
+        let muted = self.target.load(Ordering::Relaxed);
+        let goal = if muted { 0 } else { self.len };
+        if self.pos == goal {
+            if muted {
+                samples.fill(0);
+            }
+            return;
+        }
+        let len = i64::from(self.len);
+        for s in samples {
+            // |s| <= 32768 and pos <= len: the product fits an i64 with room, and the quotient
+            // is never larger than |s|.
+            *s = (i64::from(*s) * i64::from(self.pos) / len) as i16;
+            if self.pos < goal {
+                self.pos += 1;
+            } else if self.pos > goal {
+                self.pos -= 1;
+            }
+        }
+    }
+}
+
 /// Audio-callback state: the engine's audio half plus a preallocated mono scratch buffer.
 pub struct Renderer {
     audio: AudioSide,
@@ -116,6 +185,7 @@ pub struct Renderer {
     channels: usize,
     rate: u32,
     health: Arc<StreamHealth>,
+    mute: MuteGain,
 }
 
 impl Renderer {
@@ -133,7 +203,13 @@ impl Renderer {
             channels: channels.max(1),
             rate,
             health,
+            mute: MuteGain::new(rate),
         }
+    }
+
+    /// The mute target: `true` fades what is rendered to silence in 10 ms, `false` back up.
+    pub fn mute_target(&self) -> Arc<AtomicBool> {
+        self.mute.target()
     }
 
     /// cpal entry point. Real-time safe: no allocation, lock, log or I/O.
@@ -158,18 +234,27 @@ impl Renderer {
     {
         let ch = self.channels;
         let mut done: u64 = 0;
+        // Sum of squares of what is written (the voice meter).
+        let mut energy = 0.0f32;
         for chunk in out.chunks_mut(self.mono.len() * ch) {
             let frames = chunk.len() / ch;
             let mono = &mut self.mono[..frames];
             let device_us = callback_us + clock::frames_us(done, self.rate);
             self.audio.fill(mono, device_us, latency_us);
+            self.mute.apply(mono);
             for (frame, &s) in chunk.chunks_exact_mut(ch).zip(mono.iter()) {
+                let f = f32::from(s);
+                energy += f * f;
                 let v = T::from_sample(s);
                 for x in frame {
                     *x = v;
                 }
             }
             done += frames as u64;
+        }
+        if done > 0 {
+            self.health
+                .raise_out_level((energy / done as f32).sqrt() / OUT_FULL_SCALE);
         }
     }
 }
@@ -267,17 +352,102 @@ pub fn engine(args: &RunArgs, voice: Option<VoiceConfig>) -> anyhow::Result<Engi
     })
 }
 
-/// The running output stream on VB-CABLE and the PC clock anchored to it.
+/// The running output (VB-CABLE, or the null sink) and the PC clock anchored to it.
 pub struct Output {
-    stream: cpal::Stream,
+    sink: Sink,
     pub stream_cfg: cpal::StreamConfig,
     pub health: Arc<StreamHealth>,
     pub clock: PcClock,
+    /// The mute target the renderer follows (`true` mutes, with a 10 ms fade).
+    pub mute: Arc<AtomicBool>,
+    /// For the session JSON: the device played into, and its sample format.
+    pub device_name: String,
+    pub format: String,
+}
+
+/// What plays the audio side. Dropping it stops it.
+enum Sink {
+    Cable(#[expect(dead_code, reason = "held to keep the stream playing")] cpal::Stream),
+    Null(#[expect(dead_code, reason = "held to keep the pulling thread running")] NullSink),
+}
+
+/// The `pcphonic-null-out` thread: pulls the audio side every 10 ms at 48 kHz like a device
+/// would, and throws the samples away. No audio device is opened (tests, CI without VB-CABLE).
+struct NullSink {
+    stop: Arc<AtomicBool>,
+    thread: Option<thread::JoinHandle<()>>,
+}
+
+impl Drop for NullSink {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(t) = self.thread.take()
+            && t.join().is_err()
+        {
+            warn!("the null output thread panicked");
+        }
+    }
+}
+
+/// Starts the null output: the real [`Renderer`] (mono, 480 frames every 10 ms) into a buffer
+/// nobody plays. Its clock is anchored at 1 s (there is no device clock to follow).
+pub fn open_null(audio: AudioSide) -> anyhow::Result<Output> {
+    let health = Arc::new(StreamHealth::default());
+    let clock = PcClock::anchored(cpal::StreamInstant::new(1, 0));
+    let mut renderer = Renderer::new(audio, 1, SAMPLE_RATE, NULL_FRAMES, Arc::clone(&health));
+    let mute = renderer.mute_target();
+    let stop = Arc::new(AtomicBool::new(false));
+    let thread = {
+        let stop = Arc::clone(&stop);
+        let health = Arc::clone(&health);
+        thread::Builder::new()
+            .name("pcphonic-null-out".into())
+            .spawn(move || {
+                let mut buf = vec![0.0f32; NULL_FRAMES];
+                let period = Duration::from_millis(10);
+                let mut next = Instant::now();
+                while !stop.load(Ordering::Relaxed) {
+                    let now_us = clock.now_us();
+                    health.on_callback_at(NULL_FRAMES, now_us);
+                    renderer.render(&mut buf, now_us, 0);
+                    next += period;
+                    let now = Instant::now();
+                    if next > now {
+                        thread::sleep(next - now);
+                    } else {
+                        // Fell behind (a busy test machine): start the pace again from now.
+                        next = now;
+                    }
+                }
+            })
+            .context("cannot start the null output")?
+    };
+    Ok(Output {
+        sink: Sink::Null(NullSink {
+            stop,
+            thread: Some(thread),
+        }),
+        stream_cfg: cpal::StreamConfig {
+            channels: 1,
+            sample_rate: SAMPLE_RATE,
+            buffer_size: cpal::BufferSize::Fixed(NULL_FRAMES as u32),
+        },
+        health,
+        clock,
+        mute,
+        device_name: "none (null output)".to_owned(),
+        format: "f32".to_owned(),
+    })
 }
 
 /// Opens and starts the output stream on "CABLE Input" (never another device), logs it and
-/// waits for its first callbacks.
-pub fn start_output(devs: &Devices, audio: AudioSide, args: &RunArgs) -> anyhow::Result<Output> {
+/// waits for its first callbacks. `print`: say its sizes on the console.
+pub fn start_output(
+    devs: &Devices,
+    audio: AudioSide,
+    args: &RunArgs,
+    print: bool,
+) -> anyhow::Result<Output> {
     let output = open_output(devs, audio, args.output_frames)?;
     info!(
         device = %devs.out_name,
@@ -289,7 +459,9 @@ pub fn start_output(devs: &Devices, audio: AudioSide, args: &RunArgs) -> anyhow:
         devs.cap_name
     );
     output.health.wait_for_callbacks(Duration::from_secs(1));
-    println!("VB-CABLE output: {}", output.health.sizes_text());
+    if print {
+        println!("VB-CABLE output: {}", output.health.sizes_text());
+    }
     Ok(output)
 }
 
@@ -309,6 +481,7 @@ pub fn open_output(
         devices::scratch_frames(&stream_cfg),
         Arc::clone(&health),
     );
+    let mute = renderer.mute_target();
     let stream = build_output(
         &devs.out_dev,
         &stream_cfg,
@@ -321,10 +494,13 @@ pub fn open_output(
         .context("cannot start the VB-CABLE output stream")?;
     let clock = PcClock::anchored(stream.now());
     Ok(Output {
-        stream,
+        sink: Sink::Cable(stream),
         stream_cfg,
         health,
         clock,
+        mute,
+        device_name: devs.out_name.clone(),
+        format: devs.out_mix.sample_format().to_string(),
     })
 }
 
@@ -376,33 +552,36 @@ impl Recording {
         })
     }
 
-    /// The stats loop on this thread until Ctrl+C or the output stream dies. Sets `stop` in
-    /// the second case so the network side ends too.
+    /// The stats loop on this thread until `stop` or the output stream dies (it sets `stop` in
+    /// the second case so the network side ends too). Prints the per-second line and writes the
+    /// CSV row; `observer` sees every tick and row.
     pub fn record(
         &mut self,
         stats: &Stats,
         shared: &NetShared,
-        output: &Output,
+        health: &StreamHealth,
+        clock: PcClock,
         stop: &AtomicBool,
+        observer: &mut dyn StatsObserver,
     ) -> anyhow::Result<Vec<Snapshot>> {
         let (rows, voice_checks) = stats_loop(
-            stats,
-            shared,
-            &output.health,
-            output.clock,
-            self.started,
+            &StatsInputs {
+                stats,
+                shared,
+                health,
+                clock,
+                started: self.started,
+            },
             stop,
-            &mut self.csv,
+            Some(&mut self.csv as &mut dyn std::io::Write),
+            observer,
         )?;
         self.voice_checks = voice_checks;
         if self.auto_on {
             // The session started `started.elapsed()` ago on the PC clock of the switch log.
-            let start_us = session_start_us(output.clock, self.started);
+            let start_us = session_start_us(clock, self.started);
             let (log, total) = stats.voice.auto_switch_log();
             self.auto = Some(report::auto_timeline(&log, total, start_us));
-        }
-        if output.health.fatal().is_some() {
-            stop.store(true, Ordering::Relaxed);
         }
         Ok(rows)
     }
@@ -412,19 +591,20 @@ impl Recording {
     pub fn finish(
         mut self,
         args: &RunArgs,
-        devs: &Devices,
         output: Output,
         rows: &[Snapshot],
         transport: serde_json::Value,
     ) -> anyhow::Result<()> {
         let Output {
-            stream,
+            sink,
             stream_cfg,
             health,
+            device_name,
+            format,
             ..
         } = output;
         let fatal = health.fatal();
-        drop(stream);
+        drop(sink);
         self.csv.flush()?;
         let seconds = self.started.elapsed().as_secs_f64();
         let summary = report::summarize(rows, seconds, u64::from(args.target_frames));
@@ -438,9 +618,9 @@ impl Recording {
                 "target_frames": args.target_frames,
                 "capacity_frames": CAPACITY_FRAMES,
                 "correction_interval": CORRECTION_INTERVAL,
-                "output_device": devs.out_name,
+                "output_device": device_name,
                 "output_channels": stream_cfg.channels,
-                "output_format": devs.out_mix.sample_format().to_string(),
+                "output_format": format,
                 "output_buffer": format!("{:?}", stream_cfg.buffer_size),
                 "output_ring_frames": health.ring_frames(),
                 "output_callback_frames": health.callback_frames(),
@@ -492,7 +672,7 @@ pub fn run_legacy(args: &RunArgs, dir: &DataDir, stop: &Arc<AtomicBool>) -> anyh
     }
 
     // 3. Output stream on VB-CABLE.
-    let output = start_output(&devs, audio, args)?;
+    let output = start_output(&devs, audio, args, true)?;
 
     // 4. Net thread.
     let shared = Arc::new(NetShared::new());
@@ -508,7 +688,14 @@ pub fn run_legacy(args: &RunArgs, dir: &DataDir, stop: &Arc<AtomicBool>) -> anyh
 
     // 5. Stats loop on this thread until Ctrl+C.
     let mut rec = Recording::start(&args.out_dir, None, false)?;
-    let rows = rec.record(&stats, &shared, &output, stop)?;
+    let rows = rec.record(
+        &stats,
+        &shared,
+        &output.health,
+        output.clock,
+        stop,
+        &mut NoObserver,
+    )?;
 
     // 6. Shutdown.
     if net_thread.join().is_err() {
@@ -516,7 +703,6 @@ pub fn run_legacy(args: &RunArgs, dir: &DataDir, stop: &Arc<AtomicBool>) -> anyh
     }
     rec.finish(
         args,
-        &devs,
         output,
         &rows,
         serde_json::json!({ "kind": "udp-legacy" }),
@@ -994,15 +1180,59 @@ fn session_start_us(clock: PcClock, started: Instant) -> u64 {
     clock.now_us().saturating_sub(elapsed_us)
 }
 
-fn stats_loop(
-    stats: &Stats,
-    shared: &NetShared,
-    health: &StreamHealth,
-    clock: PcClock,
-    started: Instant,
+/// Sees the stats loop: every tick (about 50 a second) and every one-second row. Runs on the
+/// stats thread, never on an audio or voice thread.
+pub trait StatsObserver {
+    /// Between rows, every [`STATS_TICK`], and once more when the output dies.
+    fn tick(&mut self, stats: &Stats, shared: &NetShared, health: &StreamHealth, now_us: u64);
+    /// A one-second row.
+    fn second(&mut self, row: &Snapshot);
+}
+
+/// Sees nothing (the console paths that have no window).
+pub struct NoObserver;
+
+impl StatsObserver for NoObserver {
+    fn tick(&mut self, _: &Stats, _: &NetShared, _: &StreamHealth, _: u64) {}
+    fn second(&mut self, _: &Snapshot) {}
+}
+
+/// What the stats loop reads.
+pub struct StatsInputs<'a> {
+    pub stats: &'a Stats,
+    pub shared: &'a NetShared,
+    pub health: &'a StreamHealth,
+    pub clock: PcClock,
+    /// When the session started (the rows' `elapsed_s`).
+    pub started: Instant,
+}
+
+/// The stats loop without the console (the desktop app): no line printed, no CSV, no rows
+/// kept; only `observer` sees the stats. Until `stop` or the output dies (then it sets `stop`).
+pub fn watch(
+    inputs: &StatsInputs<'_>,
     stop: &AtomicBool,
-    csv: &mut impl std::io::Write,
+    observer: &mut dyn StatsObserver,
+) -> anyhow::Result<()> {
+    stats_loop(inputs, stop, None, observer).map(|_| ())
+}
+
+/// The stats loop. `csv`: the console's session record (the per-second line printed, the CSV row
+/// written and the rows kept for the summary); `None` keeps nothing and prints nothing.
+fn stats_loop(
+    inputs: &StatsInputs<'_>,
+    stop: &AtomicBool,
+    mut csv: Option<&mut dyn std::io::Write>,
+    observer: &mut dyn StatsObserver,
 ) -> anyhow::Result<(Vec<Snapshot>, Vec<&'static str>)> {
+    let StatsInputs {
+        stats,
+        shared,
+        health,
+        clock,
+        started,
+    } = *inputs;
+    let console = csv.is_some();
     let mut rows = Vec::new();
     let mut checks = VoiceChecks::default();
     let mut prev = Counters::read(stats);
@@ -1017,13 +1247,16 @@ fn stats_loop(
     let mut realtime_reported = false;
     let mut next = Instant::now() + Duration::from_secs(1);
     while !stop.load(Ordering::Relaxed) {
+        observer.tick(stats, shared, health, clock.now_us());
         if let Some(kind) = health.fatal() {
-            // cpal's stream loop has ended: nothing will play any more.
+            // cpal's stream loop has ended: nothing will play any more. The network side ends
+            // too.
             warn!("the VB-CABLE output stopped ({kind}); ending the session");
+            stop.store(true, Ordering::Relaxed);
             break;
         }
         if Instant::now() < next {
-            thread::sleep(Duration::from_millis(20));
+            thread::sleep(STATS_TICK);
             continue;
         }
         next += Duration::from_secs(1);
@@ -1078,12 +1311,15 @@ fn stats_loop(
             voice: voice.then(|| voice_snapshot(&stats.voice, &mut prev_voice)),
         };
         prev = now;
-        if !shared.quiet.load(Ordering::Relaxed) {
-            println!("{}", report::line(&snap));
+        observer.second(&snap);
+        if let Some(csv) = csv.as_mut() {
+            if !shared.quiet.load(Ordering::Relaxed) {
+                println!("{}", report::line(&snap));
+            }
+            writeln!(csv, "{}", report::csv_row(&snap))?;
+            csv.flush()?;
+            rows.push(snap);
         }
-        writeln!(csv, "{}", report::csv_row(&snap))?;
-        csv.flush()?;
-        rows.push(snap);
 
         if voice {
             let v = &stats.voice;
@@ -1094,7 +1330,9 @@ fn stats_loop(
                 )
             });
             for id in checks.second(speech, v.profile()) {
-                println!("Voice check: {id}");
+                if console {
+                    println!("Voice check: {id}");
+                }
             }
             // One line per automatic switch (Task 14 watches them), printed here on the stats
             // thread, never by the voice thread.
@@ -1102,8 +1340,10 @@ fn stats_loop(
             if total != switches_seen {
                 let (log, total) = v.auto_switch_log();
                 let new = new_auto_switches(&log, total, switches_seen);
-                for s in &report::auto_timeline(new, total, start_us).switches {
-                    println!("{}", report::auto_switch_line(s));
+                if console {
+                    for s in &report::auto_timeline(new, total, start_us).switches {
+                        println!("{}", report::auto_switch_line(s));
+                    }
                 }
                 switches_seen = total;
             }
@@ -1186,6 +1426,139 @@ mod tests {
         let played = out.iter().filter(|&&s| s == 1_000).count();
         assert!(played >= 480 * 2, "played {played}");
         assert!(out.as_chunks::<2>().0.iter().all(|f| f[0] == f[1]));
+    }
+
+    /// A full-scale 440 Hz sine at 48 kHz.
+    fn sine(n: usize) -> Vec<i16> {
+        (0..n)
+            .map(|i| {
+                let t = i as f32 / 48_000.0;
+                (f32::sin(2.0 * std::f32::consts::PI * 440.0 * t) * 32_767.0) as i16
+            })
+            .collect()
+    }
+
+    fn max_step(x: &[i16]) -> i32 {
+        x.windows(2)
+            .map(|w| (i32::from(w[1]) - i32::from(w[0])).abs())
+            .max()
+            .unwrap_or(0)
+    }
+
+    #[test]
+    fn mute_reaches_zero_in_10_ms() {
+        let mut g = MuteGain::new(48_000);
+        let target = g.target();
+        let input = sine(2_000);
+        let mut out = input.clone();
+        // Unmuted: untouched.
+        g.apply(&mut out[..500]);
+        assert_eq!(out[..500], input[..500]);
+        target.store(true, Ordering::Relaxed);
+        let mut ramp = input[500..].to_vec();
+        g.apply(&mut ramp);
+        for (k, (&o, &i)) in ramp.iter().zip(&input[500..]).enumerate() {
+            if k >= 480 {
+                assert_eq!(o, 0, "sample {k} after the mute call");
+            } else if i32::from(i).abs() * (480 - k as i32) >= 480 {
+                // The scaled value is at least 1: it must not have been cut to zero early.
+                assert_ne!(o, 0, "sample {k} of the fade");
+            }
+        }
+    }
+
+    #[test]
+    fn mute_fade_has_no_step_larger_than_signal() {
+        let mut g = MuteGain::new(48_000);
+        let target = g.target();
+        let input = sine(1_000);
+        let mut out = input.clone();
+        target.store(true, Ordering::Relaxed);
+        g.apply(&mut out);
+        assert!(
+            max_step(&out[..=480]) <= max_step(&input[..=480]) + 1,
+            "fade {} vs signal {}",
+            max_step(&out[..=480]),
+            max_step(&input[..=480])
+        );
+    }
+
+    #[test]
+    fn unmute_ramps_up_the_same_way() {
+        let mut g = MuteGain::new(48_000);
+        let target = g.target();
+        target.store(true, Ordering::Relaxed);
+        g.apply(&mut sine(1_000));
+        target.store(false, Ordering::Relaxed);
+        let input = sine(1_000);
+        let mut out = input.clone();
+        g.apply(&mut out);
+        for (k, (&o, &i)) in out.iter().zip(&input).enumerate() {
+            if k == 0 {
+                assert_eq!(o, 0, "starts from silence");
+            } else if k >= 480 {
+                assert_eq!(o, i, "sample {k} is back to full");
+            } else if i32::from(i).abs() * k as i32 >= 480 {
+                assert_ne!(o, 0, "sample {k} of the fade");
+            }
+        }
+        assert!(max_step(&out[..=480]) <= max_step(&input[..=480]) + 1);
+    }
+
+    #[test]
+    fn mute_flip_mid_fade_reverses_from_where_it_is() {
+        let mut g = MuteGain::new(48_000);
+        let target = g.target();
+        let ones = [1_000i16; 960];
+        target.store(true, Ordering::Relaxed);
+        let mut a = ones;
+        g.apply(&mut a[..240]);
+        target.store(false, Ordering::Relaxed);
+        g.apply(&mut a[240..]);
+        // Halfway down, then straight back up: no jump above one step of the ramp.
+        assert!(a.windows(2).all(|w| (w[1] - w[0]).abs() <= 3), "{a:?}");
+        assert_eq!(a[959], 1_000);
+    }
+
+    /// The renderer applies it after the ring read, and the meter sees the faded output.
+    #[test]
+    fn muted_renderer_outputs_exact_zeros() {
+        let (mut net, mut r) = renderer(1, 4096);
+        for seq in 0..16 {
+            feed(&mut net, seq, 10_000);
+        }
+        let mute = r.mute_target();
+        let mut out = vec![0.0f32; 480];
+        r.render(&mut out, 1_000_000, 0);
+        assert!(out.iter().any(|&x| x > 0.1), "audio plays unmuted");
+        mute.store(true, Ordering::Relaxed);
+        r.render(&mut out, 1_010_000, 0);
+        r.render(&mut out, 1_020_000, 0);
+        assert!(out.iter().all(|&x| x == 0.0), "exact zeros once faded");
+        mute.store(false, Ordering::Relaxed);
+        r.render(&mut out, 1_030_000, 0);
+        r.render(&mut out, 1_040_000, 0);
+        assert!(out.iter().all(|&x| x > 0.1), "back at full level");
+    }
+
+    #[test]
+    fn out_level_is_the_peak_between_reads() {
+        let (mut net, audio, _stats) = receiver(ReceiverConfig {
+            frame_len: FRAME_LEN,
+            target_frames: 1,
+            capacity_frames: 16,
+            correction_interval: CORRECTION_INTERVAL,
+        });
+        let health = Arc::new(StreamHealth::default());
+        let mut r = Renderer::new(audio, 1, SAMPLE_RATE, 4096, Arc::clone(&health));
+        feed(&mut net, 0, 16_384);
+        feed(&mut net, 1, 4_096);
+        let mut out = vec![0.0f32; 480];
+        r.render(&mut out, 1_000_000, 0);
+        r.render(&mut out, 1_010_000, 0);
+        let peak = health.take_out_level();
+        assert!((peak - 0.5).abs() < 0.01, "the loud callback wins: {peak}");
+        assert_eq!(health.take_out_level(), 0.0, "reading starts over");
     }
 
     #[test]

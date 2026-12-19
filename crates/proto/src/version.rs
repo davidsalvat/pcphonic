@@ -12,7 +12,24 @@ pub const SUPPORTED_MAJORS: &[u8] = &[2];
 ///
 /// - 0: phase 2.
 /// - 1: Mic datagram kind 1, [`crate::datagram::MicEvent`] (phone → PC).
+/// - 2: reserved for the phase-4 speaker plan (Speaker datagrams, `ModuleOpen`/`ModuleState` tags).
+/// - 3: reserved for the mobile-app plan (control types 10–12).
+/// - 4: game streaming ([`GAME_MIN_MINOR`]): control types 16–41 ([`crate::game_control`]), Control
+///   datagram kinds 2–5, Video kinds 0–1, Gamepad kinds 0–1 and the Input module's kinds 0–1
+///   ([`crate::game_datagram`]).
+///
+/// Minors are cumulative. This build *implements* minor 1: the formats of minor 4 are defined
+/// here, but the apps raise this constant only once they handle them (and once 2 and 3 are in, or
+/// renumbered while still unshipped).
 pub const PROTO_MINOR: u8 = 1;
+/// Nothing of game streaming (control types 16–41, the new datagram kinds) is sent to a peer whose
+/// `Hello.minor` is below this: an older peer would count every one as unknown.
+pub const GAME_MIN_MINOR: u8 = 4;
+
+/// Whether a peer that said `Hello { minor }` decodes the game streaming formats.
+pub const fn peer_takes_game(minor: u8) -> bool {
+    minor >= GAME_MIN_MINOR
+}
 /// The phone sends [`crate::datagram::MicEvent`]s only to a PC whose `Hello.minor` is at least
 /// this: an older PC would count them as unknown datagrams.
 pub const MIC_EVENT_MIN_MINOR: u8 = 1;
@@ -99,6 +116,18 @@ mod tests {
         assert!(pc_takes_mic_events(1));
         assert!(pc_takes_mic_events(7));
         assert!(pc_takes_mic_events(PROTO_MINOR));
+    }
+
+    #[test]
+    fn game_messages_go_only_to_minor_4_and_later() {
+        assert_eq!(GAME_MIN_MINOR, 4);
+        for minor in 0..4 {
+            assert!(!peer_takes_game(minor), "minor {minor}");
+        }
+        assert!(peer_takes_game(4));
+        assert!(peer_takes_game(255));
+        // This build does not handle them yet, so it never claims minor 4.
+        assert!(!peer_takes_game(PROTO_MINOR));
     }
 
     #[test]

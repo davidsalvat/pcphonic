@@ -1,0 +1,23 @@
+/* Visual identity v1 (dark). Values from spec §8; contrast.test.ts parses this file. */
+:root {
+  --bg: #1b2532;
+  --bg-raised: #223042;
+  --bg-sunken: #16202b;
+  --line: #33455b;
+  /* The resting mic button's ring: 3.36:1 on --bg (measured; 3:1 is the floor), so the
+     button reads as a control. */
+  --ring: #64778d;
+  --text: #e6ecf2;
+  --text-2: #9fb0c3;
+  --accent: #f28a3c;
+  --on-accent: #2a1405;
+  --ok: #34c98b;
+  --on-ok: #0d2a1e;
+  --warn: #f2c94c;
+  --bad: #eb5757;
+  /* A faint lift under a hovered control, and the shadow under a menu that folds out. */
+  --hover: rgb(255 255 255 / 0.05);
+  --menu-shadow: 0 20px 40px -10px rgb(0 0 0 / 0.6);
+
+  --font: "Onest", system-ui, "Segoe UI", sans-serif;
+}

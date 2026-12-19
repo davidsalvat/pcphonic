@@ -18,6 +18,9 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- Install-time (no dialog): one short vibration for the long-mute question when the phone is on silent (spec 6.6). -->
     <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- Install-time (no dialog): the system "Confirma que eres tú" prompt before an administrator proof
+         (AdminKeyPrompt, game streaming §6.6). It reads no biometric data; the system checks it. -->
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
     <!-- No CAMERA: the QR code is read by the Google Play services scanner, in its own screen. -->
 
     <application
