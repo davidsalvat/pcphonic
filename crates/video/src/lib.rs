@@ -35,3 +35,4 @@ pub const MAX_DATA_FRAGMENTS: usize = 512;
 pub const MAX_PARITY_FRAGMENTS: usize = 103;
 /// Largest access unit that fits in [`MAX_DATA_FRAGMENTS`] fragments.
 pub const MAX_ACCESS_UNIT: usize = MAX_DATA_FRAGMENTS * MAX_FRAGMENT_PAYLOAD - AU_LEN_PREFIX;
+pub mod fec;
