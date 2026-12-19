@@ -86,4 +86,43 @@ describe("deviceToScene", () => {
       close(sceneToDevice(deviceToScene(q, yawZero), yawZero), q, 1e-6);
     }
   });
+
+  it("yaw_is_stable_upside_down_portrait", () => {
+    // Upright portrait facing the user is the scene identity; upside down is a half turn
+    // about the screen normal (scene +Z).
+    const pose = fromAxisAngle([0, 0, 1], Math.PI);
+    expectStableYaw(pose);
+    expect(Math.abs(yawOf(pose))).toBeLessThan(1e-9);
+  });
+
+  it("yaw_is_stable_flat", () => {
+    for (const heading of [0, 1, -2.5]) {
+      const turn = fromAxisAngle([0, 1, 0], heading);
+      // Screen up, then screen down.
+      expectStableYaw(mul(turn, fromAxisAngle([1, 0, 0], -Math.PI / 2)));
+      expectStableYaw(mul(turn, fromAxisAngle([1, 0, 0], Math.PI / 2)));
+    }
+  });
 });
+
+const TILT_AXES: Vec3[] = [
+  [1, 0, 0],
+  [0, 1, 0],
+  [0, 0, 1],
+  [Math.SQRT1_2, 0, Math.SQRT1_2],
+  [0, Math.SQRT1_2, -Math.SQRT1_2],
+];
+
+/** 0.01 rad tilts about several axes, on either side, barely move the heading. */
+function expectStableYaw(pose: Quat) {
+  const base = yawOf(pose);
+  for (const axis of TILT_AXES) {
+    for (const angle of [-0.01, 0.01]) {
+      const tilt = fromAxisAngle(axis, angle);
+      for (const q of [mul(tilt, pose), mul(pose, tilt)]) {
+        const d = Math.atan2(Math.sin(yawOf(q) - base), Math.cos(yawOf(q) - base));
+        expect(Math.abs(d)).toBeLessThan(0.05);
+      }
+    }
+  }
+}

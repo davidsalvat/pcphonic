@@ -7,17 +7,22 @@ import { conj, fromAxisAngle, mul, normalize, type Quat, type Vec3 } from "./ori
 
 /** Never predict further than this past the newest sample. */
 export const MAX_HORIZON_MS = 100;
-/** A gap longer than this between samples starts over: no velocity, the new sample as is. */
+/**
+ * A gap longer than this between samples starts over: the new sample is taken whatever its
+ * sequence number (the phone may have restarted its count), as is, with no velocity.
+ */
 export const STALE_MS = 1000;
-/** Samples closer than this in capture time give no usable velocity. */
+/** Samples closer than this in time give no usable velocity: the previous one is kept. */
 const MIN_DT_MS = 5;
 /** Largest shake offset (metres), at motion 1. */
 export const SHAKE_MAX_M = 0.006;
+/** The shake's size goes from none to full (or back) in this long; it never steps. */
+export const SHAKE_RAMP_MS = 100;
 
 interface Sample {
   seq: number;
   q: Quat;
-  /** Capture time on this PC's clock, ms. */
+  /** When it reached this PC, on the webview's clock, ms. */
   t: number;
   motion: number;
 }
@@ -73,8 +78,39 @@ export class Predictor {
    * pose jumped without a glide, and the caller should re-zero the heading.
    */
   epoch = 0;
+  /** Shake size, 0..1 of `SHAKE_MAX_M`, slewing toward the newest sample's motion. */
+  private shakeLevel = 0;
+  /** Time `shakeLevel` was last brought up to date, ms; null before the first update. */
+  private shakeAtMs: number | null = null;
 
-  /** A reading that arrived at `nowMs`; it was captured `ageUs` earlier. */
+  /** Forgets every sample (another phone, or a new session): the next one is taken as is. */
+  reset(): void {
+    this.last = null;
+    this.velocity = null;
+    this.shakeLevel = 0;
+    this.shakeAtMs = null;
+    this.epoch++;
+  }
+
+  /** Moves the shake size toward `target` (0..1) at most 1 per `SHAKE_RAMP_MS`. */
+  private slewShake(nowMs: number, target: number): void {
+    const dt = this.shakeAtMs === null ? 0 : Math.max(0, nowMs - this.shakeAtMs);
+    this.shakeAtMs = this.shakeAtMs === null ? nowMs : Math.max(this.shakeAtMs, nowMs);
+    const step = dt / SHAKE_RAMP_MS;
+    const d = target - this.shakeLevel;
+    this.shakeLevel += Math.max(-step, Math.min(step, d));
+  }
+
+  /** The newest sample's shake target at `nowMs` (none once it is stale). */
+  private shakeTarget(nowMs: number): number {
+    const last = this.last;
+    return last && nowMs - last.t <= STALE_MS ? last.motion : 0;
+  }
+
+  /**
+   * A reading handed over at `nowMs`. `ageUs` is how long ago it reached this PC, so the
+   * sample's time is `nowMs - ageUs/1000` and bursts keep their real spacing.
+   */
   push(r: PoseReading, nowMs: number): void {
     const sample: Sample = {
       seq: r.seq & 0xffff,
@@ -83,18 +119,18 @@ export class Predictor {
       motion: Math.min(1, Math.max(0, Number.isFinite(r.motion) ? r.motion : 0)),
     };
     const prev = this.last;
-    if (prev && !isNewer(sample.seq, prev.seq)) return;
+    const stale = prev !== null && sample.t - prev.t > STALE_MS;
+    if (prev && !stale && !isNewer(sample.seq, prev.seq)) return;
+    // The shake follows the old motion up to now, then ramps toward the new one.
+    this.slewShake(nowMs, this.shakeTarget(nowMs));
     this.last = sample;
-    if (!prev || sample.t - prev.t > STALE_MS) {
+    if (!prev || stale) {
       this.velocity = null;
       this.epoch++;
       return;
     }
     const dt = sample.t - prev.t;
-    if (dt < MIN_DT_MS) {
-      this.velocity = null;
-      return;
-    }
+    if (dt < MIN_DT_MS) return;
     // World-frame step from the previous sample to this one, the short way round.
     let d = mul(sample.q, conj(prev.q));
     if (d[0] < 0) d = [-d[0], -d[1], -d[2], -d[3]];
@@ -107,7 +143,10 @@ export class Predictor {
     this.velocity = { axis: [d[1] / s, d[2] / s, d[3] / s], rate: angle / dt };
   }
 
-  /** The pose at `nowMs`, and the shake offset in scene metres (zero if `reducedMotion`). */
+  /**
+   * The pose at `nowMs`, and the shake offset in scene metres (zero if `reducedMotion`, which
+   * leaves the shake's ramp as it was). Only the shake ramps; the orientation never does.
+   */
   at(nowMs: number, reducedMotion = false): { q: Quat; shake: Vec3 } {
     const last = this.last;
     if (!last) return { q: [1, 0, 0, 0], shake: [0, 0, 0] };
@@ -117,8 +156,8 @@ export class Predictor {
       const h = Math.min(ahead, MAX_HORIZON_MS);
       q = mul(fromAxisAngle(this.velocity.axis, this.velocity.rate * h), last.q);
     }
-    const fresh = ahead <= STALE_MS;
-    const amplitude = reducedMotion || !fresh ? 0 : SHAKE_MAX_M * last.motion;
-    return { q: [...q], shake: shakeAt(nowMs, amplitude) };
+    if (reducedMotion) return { q: [...q], shake: [0, 0, 0] };
+    this.slewShake(nowMs, this.shakeTarget(nowMs));
+    return { q: [...q], shake: shakeAt(nowMs, SHAKE_MAX_M * this.shakeLevel) };
   }
 }

@@ -60,20 +60,27 @@ function yaw(angle: number): Quat {
   return fromAxisAngle([0, 1, 0], angle);
 }
 
-/** Wraps an angle into (−π, π]. */
-function wrap(a: number): number {
-  const t = a - 2 * Math.PI * Math.floor((a + Math.PI) / (2 * Math.PI));
-  return t === -Math.PI ? Math.PI : t;
-}
+/**
+ * The device direction whose horizontal projection defines the heading: half screen normal,
+ * half bottom edge (device Z − Y). Its projection onto the plane level with the floor is the
+ * screen normal when the phone stands upright (either way up) and the bottom edge when it
+ * lies flat (either face), so both common poses have a steady heading of 0 when they face the
+ * user. A heading that is continuous for every orientation cannot exist (the yaw circle bundle
+ * over the up direction is not trivial), so the one unstable pose is put where a phone rarely
+ * is: this direction vertical, i.e. tilted 45° between "screen up" and "top edge down" (or the
+ * opposite). Upright landscape facing the user reads as ±45°.
+ */
+const HEADING_REF: Vec3 = [0, -Math.SQRT1_2, Math.SQRT1_2];
 
 /**
- * Heading of a scene orientation: the twist about scene up (+Y) of its swing-twist
- * decomposition, in (−π, π]. 0 when the swing is a half turn (no defined heading).
+ * Heading of a scene orientation, in (−π, π]: the angle about scene up (+Y, counter-clockwise
+ * seen from above) of `HEADING_REF`'s horizontal projection, 0 toward the user (+Z). Turning
+ * the scene orientation by `a` about +Y adds `a`. 0 at the singular pose.
  */
 export function yawOf(q: Quat): number {
-  const [w, , y] = q;
-  if (Math.hypot(w, y) < 1e-12) return 0;
-  return wrap(2 * Math.atan2(y, w));
+  const [x, , z] = rotate(q, HEADING_REF);
+  if (Math.hypot(x, z) < 1e-12) return 0;
+  return Math.atan2(x, z);
 }
 
 /**
