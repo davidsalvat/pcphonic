@@ -36,7 +36,7 @@ Plan approved as written. Decisions taken here:
    and the PC key is the pinned fingerprint Kotlin stores (`TrustedPc.fp`): never bytes from the challenge.
    An unknown purpose (`ProofPurpose::Other`) is refused (WS6 hand-over).
 5. **Invalidated key** (new fingerprint/face): `KeyPermanentlyInvalidatedException` → delete the key, report
-   `Invalidated`; the UI shows "Este móvil ya no puede usar el mando en el PC. Confírmalo de nuevo en el PC." Re-making
+   `Invalidated`; the UI shows `admin_key_invalidated`. Re-making
    the phone administrator on the PC creates and registers a fresh key. **Lost phone:** handled on the PC ("Olvidar
    este móvil" / `pc_clear_administrator`, already in WS1); nothing on the lost phone can be relied on.
 6. Framework `BiometricPrompt`, not androidx.biometric: no new dependency, works with `ComponentActivity`.
@@ -123,11 +123,11 @@ Plan approved as written. Decisions taken here:
 - `AndroidAdminKeyBackend(ctx: Context) : AdminKeyBackend` — Ruling 2 and 3; `create()` checks `KeyguardManager.isDeviceSecure` first.
 - `object AdminKeyPrompt { fun sign(activity: Activity, key: AdminKey, purpose: AdminPurpose, message: ByteArray, onResult: (AdminSignResult) -> Unit) }`
 - `sealed interface AdminSignResult { class Signed(val der: ByteArray); Cancelled; Invalidated; Missing; Failed }` (`Signed.toString()` prints no bytes).
-- Strings (es / en): `admin_key_prompt_start` "Confirma que eres tú para usar el mando en el PC" / "Confirm it's you to use the controller on the PC";
+- Strings (es / en): `admin_key_prompt_start` "Confirma que eres tú para usar el mando en el ordenador" / "Confirm it's you to use the controller on the computer";
   `admin_key_prompt_reauth` "Por seguridad, vuelve a confirmar que eres tú" / "For your security, confirm it's you again";
   `admin_key_prompt_action` "Confirma que eres tú" / "Confirm it's you";
-  `admin_key_invalidated` "Este móvil ya no puede usar el mando en el PC. Confírmalo de nuevo en el PC." / "This phone can no longer use the controller on the PC. Confirm it again on the PC.";
-  `admin_key_needs_screen_lock` "Para esto, pon un bloqueo de pantalla en el móvil." / "To do this, set a screen lock on your phone."
+  `admin_key_invalidated` "Este móvil ya no puede usar el mando. Vuelve a hacerlo administrador en el ordenador." / "This phone can no longer use the controller. Make it an administrator again on the computer.";
+  `admin_key_needs_screen_lock` "Para ser administrador, pon un bloqueo de pantalla en el móvil." / "To be an administrator, set a screen lock on your phone." (after `/review-copy`: the app says "ordenador", never "PC")
 
 - [ ] `gradlew :app:compileDebugKotlin` and the unit tests pass. Commit `feat(android): Keystore administrator key and biometric prompt`.
 

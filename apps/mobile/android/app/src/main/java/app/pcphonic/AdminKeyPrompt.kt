@@ -18,6 +18,13 @@ import uniffi.pcphonic_mobile.AdminPurpose
  * to the screen lock, never to a PCphonic password. Call from the main thread, only from the
  * app's own screen in the foreground (sessions never start from a link or an intent, §6.4).
  * [onResult] runs on the main thread. Keystore work runs on one background thread.
+ *
+ * Security rule for the caller: show the prompt only for a challenge the user caused, that is a
+ * `StartSession` or `AdminAction` challenge right after the user's own tap in the foreground, or a
+ * `Reauth` challenge during this phone's own session with input. Drop any other `ProofChallenge`
+ * silently, so a paired PC cannot make the prompt appear and collect a reflex confirmation.
+ * Build the message with `adminProofMessage` from the *pinned* PC fingerprint and this phone's own
+ * certificate, never from bytes the challenge carries.
  */
 object AdminKeyPrompt {
 
