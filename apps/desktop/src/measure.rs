@@ -61,7 +61,7 @@ struct PlayEvent {
 
 /// Start of an input block: sample index in the recording and its capture instant.
 #[derive(Debug, Clone, Copy, Default)]
-struct Block {
+pub struct Block {
     index: u64,
     capture_us: u64,
 }
@@ -115,7 +115,7 @@ impl ChirpPlayer {
 }
 
 /// Input callback state: first channel only.
-struct Recorder {
+pub struct Recorder {
     channels: usize,
     index: u64,
     samples: Producer<f32>,
@@ -124,6 +124,23 @@ struct Recorder {
 }
 
 impl Recorder {
+    /// Records the first of `channels` into `samples` and each callback's start into `blocks`;
+    /// a full ring counts in `overflow`.
+    pub fn new(
+        channels: usize,
+        samples: Producer<f32>,
+        blocks: Producer<Block>,
+        overflow: Arc<AtomicU64>,
+    ) -> Self {
+        Self {
+            channels: channels.max(1),
+            index: 0,
+            samples,
+            blocks,
+            overflow,
+        }
+    }
+
     /// Real-time safe: no allocation, lock, log or I/O.
     fn on_callback<T>(&mut self, data: &[T], info: &InputCallbackInfo)
     where
@@ -261,7 +278,7 @@ pub fn measure(kind: &MeasureKind, stop: &Arc<AtomicBool>) -> anyhow::Result<()>
         recorder,
         &in_health,
     )?;
-    let out_cfg = devices::low_latency_config(&out_mix);
+    let out_cfg = devices::config_with_frames(&out_mix, args.output_frames);
     let player = ChirpPlayer {
         chirp: reference.clone().into_boxed_slice(),
         channels: usize::from(out_cfg.channels.max(1)),
@@ -394,6 +411,8 @@ pub fn measure(kind: &MeasureKind, stop: &Arc<AtomicBool>) -> anyhow::Result<()>
             "input_device": in_name,
             "output_ring_frames": out_health.ring_frames(),
             "output_callback_frames": out_health.callback_frames(),
+            "output_buffer": format!("{:?}", out_cfg.buffer_size),
+            "output_frames_requested": args.output_frames,
         }),
         attempts,
         &raw,
@@ -472,7 +491,7 @@ fn build_output(
     stream.context("cannot open the output stream")
 }
 
-fn build_input(
+pub fn build_input(
     device: &cpal::Device,
     cfg: &cpal::StreamConfig,
     format: SampleFormat,

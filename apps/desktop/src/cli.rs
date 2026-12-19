@@ -46,6 +46,33 @@ pub enum Command {
     /// Run a WAV file through the voice processing into another WAV (16-bit mono 48 kHz). Never
     /// plays anything.
     VoiceFile(VoiceFileArgs),
+    /// Experiment E1: a test tone from an in-process fake phone through the real output into
+    /// "CABLE Input", recorded on "CABLE Output" and checked for dropouts. Only VB-CABLE is
+    /// opened (never the speakers). Stop `run`/`pair` first.
+    #[command(hide = true)]
+    Soak(SoakArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct SoakArgs {
+    /// How long to play and record.
+    #[arg(long, default_value_t = 30, value_parser = clap::value_parser!(u32).range(1..=600))]
+    pub minutes: u32,
+    /// Frames requested for the output stream instead of the default (experiment E1).
+    #[arg(long, hide = true, value_parser = parse_output_frames)]
+    pub output_frames: Option<u32>,
+    /// Where the result JSON is written.
+    #[arg(long, default_value = "target/measurements")]
+    pub out_dir: PathBuf,
+}
+
+/// `--output-frames`: 16 to 4 800 frames (0.3 to 100 ms at 48 kHz).
+fn parse_output_frames(s: &str) -> Result<u32, String> {
+    match s.trim().parse::<u32>() {
+        Ok(n) if (16..=4_800).contains(&n) => Ok(n),
+        Ok(n) => Err(format!("{n} frames: use 16 to 4800")),
+        Err(_) => Err(format!("`{s}` is not a number of frames")),
+    }
 }
 
 /// The voice processing of `run`/`pair`: a way of holding the phone, or none.
@@ -209,6 +236,9 @@ pub struct RunArgs {
     /// audio.
     #[arg(long)]
     pub less_delay: bool,
+    /// Frames requested for the VB-CABLE output stream instead of the default (experiment E1).
+    #[arg(long, hide = true, value_parser = parse_output_frames)]
+    pub output_frames: Option<u32>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -228,6 +258,9 @@ pub struct MeasureArgs {
     /// Where the result JSON is written.
     #[arg(long, default_value = "target/measurements")]
     pub out_dir: PathBuf,
+    /// Frames requested for the output stream instead of the default (experiment E1, `cable`).
+    #[arg(long, hide = true, value_parser = parse_output_frames)]
+    pub output_frames: Option<u32>,
 }
 
 /// Accepts only 10 ms frames (480 samples at 48 kHz) in phase 1.
@@ -518,6 +551,50 @@ mod tests {
             parse(&["voice-file", "in.wav", "out.wav", "--voice", "off"]).expect_err("off refused");
         assert!(err.to_string().contains("off"), "{err}");
         assert!(parse(&["voice-file", "in.wav"]).is_err(), "output needed");
+    }
+
+    #[test]
+    fn output_frames_flag_is_hidden_and_parses() {
+        use clap::CommandFactory as _;
+        assert_eq!(parse_run_default().output_frames, None);
+        let Command::Run(a) = parse(&["run", "--output-frames", "240"]).unwrap().command else {
+            panic!("run expected")
+        };
+        assert_eq!(a.output_frames, Some(240));
+        let Command::Measure {
+            kind: MeasureKind::Cable(m),
+        } = parse(&["measure", "cable", "--output-frames", "240"])
+            .unwrap()
+            .command
+        else {
+            panic!("measure cable expected")
+        };
+        assert_eq!(m.output_frames, Some(240));
+        let Command::Soak(s) = parse(&["soak", "--minutes", "30", "--output-frames", "240"])
+            .unwrap()
+            .command
+        else {
+            panic!("soak expected")
+        };
+        assert_eq!((s.minutes, s.output_frames), (30, Some(240)));
+        let Command::Soak(s) = parse(&["soak"]).unwrap().command else {
+            panic!("soak expected")
+        };
+        assert_eq!((s.minutes, s.output_frames), (30, None));
+        assert!(parse(&["run", "--output-frames", "0"]).is_err());
+        assert!(parse(&["soak", "--minutes", "0"]).is_err());
+
+        let mut cmd = Cli::command();
+        let top = cmd.render_long_help().to_string();
+        assert!(!top.contains("soak"), "{top}");
+        for path in [&["run"][..], &["measure", "cable"], &["soak"]] {
+            let mut sub = &mut cmd;
+            for name in path {
+                sub = sub.find_subcommand_mut(name).unwrap();
+            }
+            let help = sub.render_long_help().to_string();
+            assert!(!help.contains("--output-frames"), "{path:?}: {help}");
+        }
     }
 
     #[test]

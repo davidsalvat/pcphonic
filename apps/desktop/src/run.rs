@@ -49,9 +49,9 @@ use crate::report::{self, Snapshot, VoiceSnapshot};
 
 pub const FRAME_LEN: usize = MAX_FRAME_SAMPLES;
 /// Jitter-buffer capacity (and ring size between the net and audio threads), in frames.
-const CAPACITY_FRAMES: usize = 32;
+pub const CAPACITY_FRAMES: usize = 32;
 /// Output samples between sample-level drift corrections (corrects up to ±1 000 ppm).
-const CORRECTION_INTERVAL: u32 = 1_000;
+pub const CORRECTION_INTERVAL: u32 = 1_000;
 const RECV_TIMEOUT: Duration = Duration::from_millis(100);
 const PING_FAST: Duration = Duration::from_millis(100);
 const PING_SLOW: Duration = Duration::from_millis(500);
@@ -176,9 +176,12 @@ impl Renderer {
 /// The VB-CABLE devices, checked before anything is opened.
 pub struct Devices {
     out_dev: cpal::Device,
-    out_name: String,
+    pub out_name: String,
     out_mix: cpal::SupportedStreamConfig,
-    cap_name: String,
+    pub cap_name: String,
+    /// "CABLE Output": `run` only names it; `soak` records from it.
+    pub cap_dev: cpal::Device,
+    pub cap_mix: cpal::SupportedStreamConfig,
 }
 
 /// Step 1 of `run`/`pair`: VB-CABLE present at 48 kHz on both ends. A setup problem is a
@@ -202,6 +205,8 @@ pub fn check_devices() -> anyhow::Result<Devices> {
         out_name,
         out_mix,
         cap_name,
+        cap_dev,
+        cap_mix,
     })
 }
 
@@ -261,14 +266,37 @@ pub fn engine(args: &RunArgs, voice: Option<VoiceConfig>) -> anyhow::Result<Engi
 /// The running output stream on VB-CABLE and the PC clock anchored to it.
 pub struct Output {
     stream: cpal::Stream,
-    stream_cfg: cpal::StreamConfig,
+    pub stream_cfg: cpal::StreamConfig,
     pub health: Arc<StreamHealth>,
     pub clock: PcClock,
 }
 
-/// Opens and starts the output stream on "CABLE Input" (never another device).
+/// Opens and starts the output stream on "CABLE Input" (never another device), logs it and
+/// waits for its first callbacks.
 pub fn start_output(devs: &Devices, audio: AudioSide, args: &RunArgs) -> anyhow::Result<Output> {
-    let stream_cfg = devices::low_latency_config(&devs.out_mix);
+    let output = open_output(devs, audio, args.output_frames)?;
+    info!(
+        device = %devs.out_name,
+        channels = output.stream_cfg.channels,
+        format = %devs.out_mix.sample_format(),
+        buffer = ?output.stream_cfg.buffer_size,
+        target_frames = args.target_frames,
+        "playing into VB-CABLE; Discord should use \"{}\" as its microphone",
+        devs.cap_name
+    );
+    output.health.wait_for_callbacks(Duration::from_secs(1));
+    println!("VB-CABLE output: {}", output.health.sizes_text());
+    Ok(output)
+}
+
+/// Opens and starts the real [`Renderer`] on "CABLE Input" (never another device), with
+/// `output_frames` requested instead of the default when given (experiment E1).
+pub fn open_output(
+    devs: &Devices,
+    audio: AudioSide,
+    output_frames: Option<u32>,
+) -> anyhow::Result<Output> {
+    let stream_cfg = devices::config_with_frames(&devs.out_mix, output_frames);
     let health = Arc::new(StreamHealth::default());
     let renderer = Renderer::new(
         audio,
@@ -288,17 +316,6 @@ pub fn start_output(devs: &Devices, audio: AudioSide, args: &RunArgs) -> anyhow:
         .play()
         .context("cannot start the VB-CABLE output stream")?;
     let clock = PcClock::anchored(stream.now());
-    info!(
-        device = %devs.out_name,
-        channels = stream_cfg.channels,
-        format = %devs.out_mix.sample_format(),
-        buffer = ?stream_cfg.buffer_size,
-        target_frames = args.target_frames,
-        "playing into VB-CABLE; Discord should use \"{}\" as its microphone",
-        devs.cap_name
-    );
-    health.wait_for_callbacks(Duration::from_secs(1));
-    println!("VB-CABLE output: {}", health.sizes_text());
     Ok(Output {
         stream,
         stream_cfg,
