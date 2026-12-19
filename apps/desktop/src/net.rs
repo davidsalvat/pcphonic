@@ -11,7 +11,9 @@
 //!   shows the pairing code through the [`PairingView`], prints events on the console, saves
 //!   paired/seen phones in `phones.json`, polls that file every second (a `phones forget`
 //!   drops the phone within ~1 s), polls the interfaces every 2 s (`Addresses`, mDNS, cable
-//!   warning) and says the firewall hint. It also takes the handle's requests ([`ControlMsg`]).
+//!   warning) and says the firewall hint. It keeps the Mic owner's pose, size and route for the
+//!   window ([`PhoneTracker`], one slot write per Pose sample) and takes the handle's requests
+//!   ([`ControlMsg`]).
 //! - **voice** (`pcphonic-voice`, phase 3, unless `--voice off`): the engine's voice stage between
 //!   the network and the audio side ([`crate::voice`]), started and warmed up before the server.
 //! - **keys** (`pcphonic-keys`, console only, when stdin is a terminal): `c` then Enter compares
@@ -43,7 +45,9 @@ use crate::cli::Cc;
 use crate::netif::{self, NetIf};
 use crate::paths::DataDir;
 use crate::phones::{self, SeenOnDisk, printable_name};
+use crate::pose::{PhoneTracker, PoseState};
 use crate::qr;
+use crate::route::{encode_route, route_of};
 use crate::run::{NetShared, SILENT_PHONE_US, end_phone_session};
 use crate::view::{Hint, PairingView};
 
@@ -67,6 +71,9 @@ pub enum ControlMsg {
     Server(ServerEvent),
     /// Open a pairing window (the window's "add a phone").
     OpenPairing,
+    /// The window asked for the phone's pose (or stopped): the server was told already; the
+    /// slot is emptied so a stale pose never shows.
+    PoseWanted,
 }
 
 /// The engine's network half behind the QUIC server ([`MicSink`]): Mic frames and ClockPongs
@@ -230,6 +237,8 @@ pub struct ControlSetup {
     pub pc_id: PcId,
     pub port: u16,
     pub majors: Majors,
+    /// The Mic owner's pose, size and Pose support, for the handle.
+    pub pose: Arc<PoseState>,
 }
 
 /// The control thread's state.
@@ -265,6 +274,10 @@ pub struct Control {
     expecting_since: Instant,
     heard: bool,
     firewall_said: bool,
+    /// The phones' Pose events, kept for the Mic owner only.
+    tracker: PhoneTracker,
+    /// The interfaces last listed (every 2 s), for the route.
+    ifs: Vec<NetIf>,
 }
 
 impl Control {
@@ -297,6 +310,8 @@ impl Control {
             expecting_since: Instant::now(),
             heard: false,
             firewall_said: false,
+            tracker: PhoneTracker::new(s.pose),
+            ifs: Vec::new(),
         }
     }
 
@@ -318,6 +333,7 @@ impl Control {
                 next_trust = now + TRUST_POLL;
                 self.poll_trust();
                 self.publish_quic_rtt();
+                self.publish_route();
                 self.maybe_firewall_hint();
             }
             if now >= next_addrs {
@@ -352,6 +368,7 @@ impl Control {
                 let ifs = netif::list();
                 self.update_pairing(&ifs);
             }
+            ControlMsg::PoseWanted => self.tracker.on_pose_wanted(),
         }
     }
 
@@ -391,15 +408,28 @@ impl Control {
             ServerEvent::Disconnected { fp, name } => {
                 self.print(&format!("Phone disconnected: {}", printable_name(&name)));
                 self.save_seen(&fp);
+                self.tracker.on_disconnected(&fp);
             }
-            ServerEvent::MicStarted { .. } => self.print("The phone's microphone is on"),
-            ServerEvent::MicStopped { .. } => self.print("The phone's microphone is off"),
-            // Nobody asks for Pose yet (`set_pose_wanted` is never called; the desktop app's
-            // pose arrives with Task 4) and nothing draws the phone: drained here so the event
-            // channel never grows. Never logged (the model is personal data).
-            ServerEvent::PoseSample { .. }
-            | ServerEvent::PhoneShape { .. }
-            | ServerEvent::PoseUnsupported { .. } => {}
+            ServerEvent::MicStarted { fp } => {
+                self.print("The phone's microphone is on");
+                self.tracker.on_mic_started(fp);
+                self.publish_route();
+            }
+            ServerEvent::MicStopped { fp } => {
+                self.print("The phone's microphone is off");
+                self.tracker.on_mic_stopped(fp);
+                self.publish_route();
+            }
+            // Up to 30 a second: one slot write, nothing that blocks, so the channel never
+            // grows. Never logged, nor is the model (personal data).
+            ServerEvent::PoseSample { fp, sample } => self.tracker.on_sample(&fp, &sample),
+            ServerEvent::PhoneShape {
+                fp,
+                model,
+                screen_w,
+                screen_h,
+            } => self.tracker.on_shape(fp, &model, screen_w, screen_h),
+            ServerEvent::PoseUnsupported { fp } => self.tracker.on_unsupported(fp),
         }
     }
 
@@ -481,6 +511,18 @@ impl Control {
         self.shared.quic_rtt_us.store(rtt, Ordering::Relaxed);
     }
 
+    /// The route of the Mic owner's connection (none without one): the cable when it arrived
+    /// on a phone's USB tethering adapter. The address itself is never logged.
+    fn publish_route(&self) {
+        let route = self
+            .server
+            .mic_local_ip()
+            .map(|local| route_of(local, &self.ifs));
+        self.shared
+            .route
+            .store(encode_route(route), Ordering::Relaxed);
+    }
+
     fn maybe_firewall_hint(&mut self) {
         let expected = self.pairing_open || !self.trust.with_list(|l| l.phones().is_empty());
         if !expected {
@@ -502,14 +544,12 @@ impl Control {
         let ifs = netif::list();
         self.update_addresses(&ifs);
         self.update_pairing(&ifs);
-        self.shared
-            .tether
-            .store(ifs.iter().any(netif::is_tether), Ordering::Relaxed);
         let tether_default = netif::tether_carries_default_route(&ifs);
         if tether_default && !self.tether_default {
             self.print(CABLE_DATA_WARNING);
         }
         self.tether_default = tether_default;
+        self.ifs = ifs;
     }
 
     fn update_addresses(&mut self, ifs: &[NetIf]) {

@@ -71,6 +71,8 @@ windows = { version = "0.62", features = [
 
 [dev-dependencies]
 tempfile = "3"
+# `PoseSample` buffers for the fake phone in `tests/pose_e2e.rs`.
+bytes.workspace = true
 
 # Not `workspace = true`: the workspace forbids `unsafe`, and DPAPI and `cable protect` need it in
 # isolated, commented modules (`#[allow(unsafe_code)]` there only). Otherwise the same as the

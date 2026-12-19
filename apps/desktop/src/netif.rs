@@ -81,9 +81,14 @@ fn contains_any(text: &str, fragments: &[&str]) -> bool {
     fragments.iter().any(|f| text.contains(f))
 }
 
+/// A phone's USB tethering adapter (RNDIS or NCM), whatever its gateway.
+pub fn is_usb_phone(i: &NetIf) -> bool {
+    contains_any(&i.description, &TETHER_DESCRIPTIONS)
+}
+
 /// A phone sharing its connection over USB (RNDIS or NCM) with a home-network gateway.
 pub fn is_tether(i: &NetIf) -> bool {
-    i.gateway_private && contains_any(&i.description, &TETHER_DESCRIPTIONS)
+    i.gateway_private && is_usb_phone(i)
 }
 
 /// A virtual adapter (Hyper-V/WSL switch, VM host-only networks, VPN tunnels): a phone can

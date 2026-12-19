@@ -19,7 +19,7 @@ use std::io::{BufWriter, Write as _};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -90,9 +90,9 @@ pub struct NetShared {
     /// The pairing code is on screen: the per-second line is not printed (it would scroll the
     /// code away). The CSV is still written.
     pub quiet: AtomicBool,
-    /// A phone shares its connection over USB with this PC (polled every 2 s): the window's
-    /// route is the cable.
-    pub tether: AtomicBool,
+    /// How the Mic owner's connection reaches this PC, for the window's route icon (written by
+    /// the control thread every second): [`crate::route::encode_route`].
+    pub route: AtomicU8,
 }
 
 impl Default for NetShared {
@@ -104,7 +104,7 @@ impl Default for NetShared {
 impl NetShared {
     pub fn new() -> Self {
         Self {
-            tether: AtomicBool::new(false),
+            route: AtomicU8::new(0),
             connected: AtomicBool::new(false),
             session: AtomicU64::new(0),
             last_audio_us: AtomicU64::new(0),

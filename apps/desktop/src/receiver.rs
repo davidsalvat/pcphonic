@@ -32,7 +32,9 @@ use crate::net::{
 };
 use crate::paths::DataDir;
 use crate::phones::{self, Forget};
+use crate::pose::{PhoneShapeInfo, PoseReading, PoseState};
 use crate::report::Snapshot;
+use crate::route::{bars, decode_route};
 use crate::run::{
     self, Engine, NetShared, Output, Recording, SILENT_PHONE_US, StatsInputs, StatsObserver,
 };
@@ -231,18 +233,6 @@ fn connection_of(fatal: bool, session: bool, audio_age_us: u64, loss_pct: f32) -
     }
 }
 
-/// Connection quality bars: 0 without a phone, 1 unstable, 2 to 4 by loss and jitter.
-fn bars_of(connection: Connection, loss_pct: f32, jitter_ms: Option<f32>) -> u8 {
-    let jitter = jitter_ms.unwrap_or(0.0);
-    match connection {
-        Connection::Searching | Connection::Problem => 0,
-        Connection::Unstable => 1,
-        Connection::Connected if loss_pct < 1.0 && jitter < 10.0 => 4,
-        Connection::Connected if loss_pct < 2.0 && jitter < 20.0 => 3,
-        Connection::Connected => 2,
-    }
-}
-
 /// A level in dBFS on the meter's 0..1 scale.
 fn meter_01(db: f32) -> f32 {
     ((db - METER_FLOOR_DB) / -METER_FLOOR_DB).clamp(0.0, 1.0)
@@ -360,13 +350,14 @@ impl StatsObserver for UiObserver {
         } else {
             None
         };
-        let route = session.then(|| {
-            if shared.tether.load(Ordering::Relaxed) {
-                Route::Cable
-            } else {
-                Route::Wifi
-            }
-        });
+        let route = decode_route(shared.route.load(Ordering::Relaxed)).filter(|_| session);
+        // QUIC's round trip on the Mic owner's connection (-1: not known yet).
+        let rtt_ms = shared.quic_rtt_us.load(Ordering::Relaxed).max(0) as f32 / 1_000.0;
+        let bars = match connection {
+            Connection::Searching | Connection::Problem => 0,
+            Connection::Unstable => 1,
+            Connection::Connected => bars(self.numbers.loss_pct, rtt_ms),
+        };
         let next = UiSnapshot {
             connection,
             muted: false,
@@ -375,7 +366,7 @@ impl StatsObserver for UiObserver {
             voice_level: level,
             speaking,
             route,
-            bars: bars_of(connection, self.numbers.loss_pct, self.numbers.jitter_ms),
+            bars,
             numbers: self.numbers,
         };
         match self.ui.snap.lock() {
@@ -440,6 +431,10 @@ pub struct ReceiverHandle {
     control: mpsc::Sender<ControlMsg>,
     dir: DataDir,
     stop: Arc<AtomicBool>,
+    /// The Mic owner's pose, size and Pose support (written by the control thread).
+    pose: Arc<PoseState>,
+    /// The secure server's UDP port.
+    port: u16,
     running: Option<Running>,
 }
 
@@ -555,6 +550,7 @@ pub fn start(cfg: ReceiverConfig, view: Arc<dyn PairingView>) -> anyhow::Result<
         None
     };
 
+    let pose = Arc::new(PoseState::new());
     let (ctl_tx, ctl_rx) = mpsc::channel();
     {
         let ctl_tx = ctl_tx.clone();
@@ -580,6 +576,7 @@ pub fn start(cfg: ReceiverConfig, view: Arc<dyn PairingView>) -> anyhow::Result<
             pc_id,
             port,
             majors,
+            pose: Arc::clone(&pose),
         });
         let stop = Arc::clone(&stop);
         let handle = rt.handle().clone();
@@ -610,6 +607,8 @@ pub fn start(cfg: ReceiverConfig, view: Arc<dyn PairingView>) -> anyhow::Result<
         control: ctl_tx,
         dir,
         stop: Arc::clone(&stop),
+        pose,
+        port,
         running: Some(Running {
             args,
             stats: None,
@@ -758,6 +757,39 @@ impl ReceiverHandle {
         self.command(VoiceCommand::SetBypass(on));
     }
 
+    /// The streaming phone's latest pose (`None`: no phone streams, Pose is not wanted, or none
+    /// arrived yet). Reads a lock-free slot: call it at the display rate from any thread.
+    pub fn latest_pose(&self) -> Option<PoseReading> {
+        self.pose.slot.latest()
+    }
+
+    /// Whether the window wants the phone's pose (it is visible). The phone streams it only
+    /// while this is `true` and its microphone runs; older phones never do.
+    pub fn set_pose_wanted(&self, on: bool) {
+        if let Some(r) = &self.running {
+            r.server.set_pose_wanted(on);
+        }
+        // Empties the slot on the control thread, its only writer.
+        let _ = self.control.send(ControlMsg::PoseWanted);
+    }
+
+    /// The streaming phone's size and name (`None`: no phone streams, or it did not say).
+    pub fn phone_shape(&self) -> Option<PhoneShapeInfo> {
+        self.pose.shape()
+    }
+
+    /// `false` when the streaming phone has no usable motion sensor: draw it without live
+    /// tilt. `true` until it says so, and again for each new session.
+    pub fn pose_supported(&self) -> bool {
+        self.pose.supported()
+    }
+
+    /// The UDP port the secure server listens on (phones find it by themselves; tests,
+    /// diagnostics).
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
     /// Opens a pairing window (its code goes to the view).
     pub fn open_pairing(&self) {
         if self.control.send(ControlMsg::OpenPairing).is_err() {
@@ -887,17 +919,6 @@ mod tests {
             connection_of(false, true, SILENT_PHONE_US, 0.0),
             Connection::Unstable
         );
-    }
-
-    #[test]
-    fn bars_follow_the_connection() {
-        assert_eq!(bars_of(Connection::Searching, 0.0, None), 0);
-        assert_eq!(bars_of(Connection::Problem, 0.0, None), 0);
-        assert_eq!(bars_of(Connection::Unstable, 0.0, None), 1);
-        assert_eq!(bars_of(Connection::Connected, 0.0, Some(3.0)), 4);
-        assert_eq!(bars_of(Connection::Connected, 1.5, Some(3.0)), 3);
-        assert_eq!(bars_of(Connection::Connected, 0.0, Some(15.0)), 3);
-        assert_eq!(bars_of(Connection::Connected, 3.0, Some(3.0)), 2);
     }
 
     #[test]
