@@ -21,6 +21,9 @@ pub struct NetIf {
     pub has_gateway: bool,
     /// The gateway is a home-network address (a tethering phone is its subnet's gateway).
     pub gateway_private: bool,
+    /// The gateways' addresses (a tethering phone is its link's gateway). Personal data:
+    /// never logged.
+    pub gateways: Vec<IpAddr>,
     /// Windows' default route goes out through this interface.
     pub is_default: bool,
 }
@@ -69,6 +72,7 @@ pub fn list() -> Vec<NetIf> {
                 addrs,
                 has_gateway: !gateways.is_empty(),
                 gateway_private: gateways.iter().any(|g| is_lan_addr(*g)),
+                gateways,
                 is_default: i.default,
             }
         })
@@ -151,6 +155,7 @@ mod tests {
             addrs: addrs.iter().map(|a| ip(a)).collect(),
             has_gateway: gateway.is_some(),
             gateway_private: gateway == Some(true),
+            gateways: Vec::new(),
             is_default: false,
         }
     }

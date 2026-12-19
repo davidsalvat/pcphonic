@@ -549,12 +549,14 @@ impl Control {
     }
 
     /// The route of the Mic owner's connection (none without one): the cable when it arrived
-    /// on a phone's USB tethering adapter. The address itself is never logged.
+    /// on a phone's USB tethering adapter from the phone itself. The addresses are never
+    /// logged.
     fn publish_route(&self) {
         let route = self
             .server
             .mic_local_ip()
-            .map(|local| route_of(local, &self.ifs));
+            .zip(self.server.mic_peer_ip())
+            .map(|(local, peer)| route_of(local, peer, &self.ifs));
         self.shared
             .route
             .store(encode_route(route), Ordering::Relaxed);
