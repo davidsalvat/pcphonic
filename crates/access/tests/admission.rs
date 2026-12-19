@@ -60,7 +60,8 @@ impl Home {
         let phone = phone_seed.unwrap_or(&self.admin);
         let (request, challenge) = proof_needed(self.a.request_play(ask, T0, &mut self.rng));
         let sig = phone.answer(&challenge);
-        self.a.submit_play_proof(request, challenge.id, &sig, T0)
+        self.a
+            .submit_play_proof(phone.key, request, challenge.id, &sig, T0)
     }
 
     fn set_admin_input(&mut self, kinds: InputRights, p: InputPolicy) {
@@ -257,7 +258,7 @@ fn administrator_starts_without_the_pc_after_proof() {
     assert_eq!(h.a.grants(&h.admin.key, h.app).view, ViewPolicy::Ask);
     let (r, c) = proof_needed(h.request(ask(h.admin.key, h.app, InputRights::GAMEPAD)));
     assert!(h.a.pc_prompts().is_empty());
-    let ok = admitted(h.a.submit_play_proof(r, c.id, &h.admin.answer(&c), T0));
+    let ok = admitted(h.a.submit_play_proof(h.admin.key, r, c.id, &h.admin.answer(&c), T0));
     assert_eq!(ok.granted, InputRights::GAMEPAD);
     assert_eq!(ok.notice, None);
     assert!(h.a.pc_prompts().is_empty());
@@ -268,7 +269,7 @@ fn administrator_starts_without_the_pc_after_proof() {
 fn administrator_view_only_also_needs_proof() {
     let mut h = home();
     let (r, c) = proof_needed(h.request(ask(h.admin.key, h.app, InputRights::NONE)));
-    let ok = admitted(h.a.submit_play_proof(r, c.id, &h.admin.answer(&c), T0));
+    let ok = admitted(h.a.submit_play_proof(h.admin.key, r, c.id, &h.admin.answer(&c), T0));
     assert_eq!(ok.granted, InputRights::NONE);
     assert_eq!(h.a.input_holder(), None);
 }
@@ -378,13 +379,13 @@ fn bad_start_proof_drops_the_request() {
     let (r, c) = proof_needed(h.request(ask(h.admin.key, h.app, InputRights::GAMEPAD)));
     let thief = TestPhone::new(1);
     assert_eq!(
-        h.a.submit_play_proof(r, c.id, &thief.answer(&c), T0),
+        h.a.submit_play_proof(h.admin.key, r, c.id, &thief.answer(&c), T0),
         Err(AccessError::BadSignature)
     );
     assert!(h.a.pc_prompts().is_empty());
     assert_eq!(h.a.input_holder(), None);
     assert_eq!(
-        h.a.submit_play_proof(r, c.id, &h.admin.answer(&c), T0),
+        h.a.submit_play_proof(h.admin.key, r, c.id, &h.admin.answer(&c), T0),
         Err(AccessError::UnknownRequest)
     );
 }
@@ -400,7 +401,7 @@ fn start_proof_must_be_for_starting_a_session() {
         &c.nonce,
     ));
     assert_eq!(
-        h.a.submit_play_proof(r, c.id, &sig, T0),
+        h.a.submit_play_proof(h.admin.key, r, c.id, &sig, T0),
         Err(AccessError::BadSignature)
     );
 }
@@ -415,7 +416,13 @@ fn unanswered_proof_expires() {
         vec![(r, Err(AccessError::ChallengeExpired))]
     );
     assert_eq!(
-        h.a.submit_play_proof(r, c.id, &h.admin.answer(&c), T0 + CHALLENGE_TTL_US),
+        h.a.submit_play_proof(
+            h.admin.key,
+            r,
+            c.id,
+            &h.admin.answer(&c),
+            T0 + CHALLENGE_TTL_US
+        ),
         Err(AccessError::UnknownRequest)
     );
 }
@@ -549,6 +556,7 @@ fn second_tap_replaces_the_pending_request() {
     let (r2, _) = proof_needed(h.request(ask(h.admin.key, h.app, InputRights::NONE)));
     assert_eq!(
         h.a.submit_play_proof(
+            h.admin.key,
             r2,
             first_challenge.id,
             &h.admin.answer(&first_challenge),
@@ -581,13 +589,17 @@ fn session_ids_are_distinct() {
 
 #[test]
 fn answer_uses_the_grants_as_they_are_now() {
-    // Demoted while the prompt was open: the late "Sí" grants no input.
+    // Demoted while the prompt was open: the prompt goes, a late "Sí" finds nothing.
     let mut h = home();
     h.set_admin_input(InputRights::GAMEPAD, InputPolicy::Ask);
     let r = awaiting(h.request_and_prove(None, ask(h.admin.key, h.app, InputRights::GAMEPAD)));
     h.a.pc_clear_administrator(h.admin.key).expect("clear");
-    let ok = admitted(h.a.pc_answer(r, PcAnswer::Once, InputRights::GAMEPAD, T0));
-    assert_eq!(ok.granted, InputRights::NONE);
+    assert!(h.a.pc_prompts().is_empty());
+    assert_eq!(
+        h.a.pc_answer(r, PcAnswer::Always, InputRights::GAMEPAD, T0),
+        Err(AccessError::UnknownRequest)
+    );
+    assert_eq!(h.a.grants(&h.admin.key, h.app).gamepad, InputPolicy::No);
 
     // A kind switched to No while the prompt was open is not granted either.
     let mut h = home();
@@ -611,7 +623,88 @@ fn unsharing_the_app_drops_its_open_prompts() {
         Err(AccessError::UnknownRequest)
     );
     assert_eq!(
-        h.a.submit_play_proof(r2, c.id, &h.admin.answer(&c), T0),
+        h.a.submit_play_proof(h.admin.key, r2, c.id, &h.admin.answer(&c), T0),
         Err(AccessError::UnknownRequest)
     );
+}
+
+#[test]
+fn another_device_cannot_spend_my_proof_attempts() {
+    let mut h = home();
+    let b = add_admin(&mut h.a, 3);
+    let (r, c) = proof_needed(h.request(ask(h.admin.key, h.app, InputRights::NONE)));
+    for _ in 0..MAX_FAILED_PROOFS {
+        assert_eq!(
+            h.a.submit_play_proof(b.key, r, c.id, b"garbage", T0),
+            Err(AccessError::UnknownRequest)
+        );
+    }
+    assert!(!h.a.is_locked(&h.admin.key));
+    assert_eq!(h.a.device(&h.admin.key).expect("rec").failed_proofs, 0);
+    // The owner's request is untouched.
+    admitted(h.a.submit_play_proof(h.admin.key, r, c.id, &h.admin.answer(&c), T0));
+}
+
+#[test]
+fn executable_changed_while_waiting_for_proof_grants_no_unprompted_input() {
+    let mut h = home();
+    h.set_admin_input(InputRights::GAMEPAD, InputPolicy::Yes);
+    let (r, c) = proof_needed(h.request(ask(h.admin.key, h.app, InputRights::GAMEPAD)));
+    // Yes → Ask meanwhile (the owner, or a changed executable): no input without the PC.
+    h.set_admin_input(InputRights::GAMEPAD, InputPolicy::Ask);
+    let ok = admitted(h.a.submit_play_proof(h.admin.key, r, c.id, &h.admin.answer(&c), T0));
+    assert_eq!(ok.granted, InputRights::NONE);
+
+    let mut h = home();
+    h.set_admin_input(InputRights::GAMEPAD, InputPolicy::Yes);
+    let (r, c) = proof_needed(h.request(ask(h.admin.key, h.app, InputRights::GAMEPAD)));
+    h.a.pc_check_app(h.app, &identity(r"C:\Games\gta5.exe", Some("Evil"), 1))
+        .expect("check");
+    assert_eq!(
+        h.a.submit_play_proof(h.admin.key, r, c.id, &h.admin.answer(&c), T0),
+        Err(AccessError::UnknownRequest)
+    );
+}
+
+#[test]
+fn unprompted_kinds_turned_ask_are_not_granted_on_no() {
+    let mut h = home();
+    h.set_admin_input(InputRights::GAMEPAD, InputPolicy::Yes);
+    h.set_admin_input(InputRights::TOUCH, InputPolicy::Ask);
+    let r = awaiting(h.request_and_prove(None, ask(h.admin.key, h.app, InputRights::ALL)));
+    h.set_admin_input(InputRights::GAMEPAD, InputPolicy::Ask);
+    let ok = admitted(h.a.pc_answer(r, PcAnswer::No, InputRights::NONE, T0));
+    assert_eq!(ok.granted, InputRights::NONE);
+}
+
+#[test]
+fn view_no_while_waiting_drops_the_request() {
+    let mut h = home();
+    let (r, c) = proof_needed(h.request(ask(h.admin.key, h.app, InputRights::NONE)));
+    let normal = awaiting(h.request(ask(h.normal.key, h.app, InputRights::NONE)));
+    h.a.pc_set_view_policy(h.admin.key, h.app, ViewPolicy::No)
+        .expect("view no");
+    h.a.pc_set_view_policy(h.normal.key, h.app, ViewPolicy::No)
+        .expect("view no");
+    assert_eq!(
+        h.a.submit_play_proof(h.admin.key, r, c.id, &h.admin.answer(&c), T0),
+        Err(AccessError::UnknownRequest)
+    );
+    assert_eq!(
+        h.a.pc_answer(normal, PcAnswer::Always, InputRights::NONE, T0),
+        Err(AccessError::UnknownRequest)
+    );
+    assert_eq!(h.a.grants(&h.normal.key, h.app).view, ViewPolicy::No);
+    assert_eq!(h.a.sessions().count(), 0);
+}
+
+#[test]
+fn always_does_not_overwrite_a_no_set_meanwhile() {
+    let mut h = home();
+    h.set_admin_input(InputRights::GAMEPAD, InputPolicy::Ask);
+    let r = awaiting(h.request_and_prove(None, ask(h.admin.key, h.app, InputRights::GAMEPAD)));
+    h.set_admin_input(InputRights::GAMEPAD, InputPolicy::No);
+    let ok = admitted(h.a.pc_answer(r, PcAnswer::Always, InputRights::GAMEPAD, T0));
+    assert_eq!(ok.granted, InputRights::NONE);
+    assert_eq!(h.a.grants(&h.admin.key, h.app).gamepad, InputPolicy::No);
 }

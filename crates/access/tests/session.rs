@@ -41,9 +41,13 @@ fn live(away: bool) -> Live {
     let Ok(PlayStep::ProofNeeded { request, challenge }) = a.request_play(ask, T0, &mut rng) else {
         panic!("proof needed");
     };
-    let Ok(PlayStep::Admitted(ok)) =
-        a.submit_play_proof(request, challenge.id, &phone.answer(&challenge), T0)
-    else {
+    let Ok(PlayStep::Admitted(ok)) = a.submit_play_proof(
+        phone.key,
+        request,
+        challenge.id,
+        &phone.answer(&challenge),
+        T0,
+    ) else {
         panic!("admitted");
     };
     Live {
@@ -59,18 +63,21 @@ const BOTH: InputRights = InputRights::from_bits(0b011);
 
 impl Live {
     fn reauth(&mut self, now: u64) -> Result<(), AccessError> {
-        let c = self.a.begin_reauth(self.session, now, &mut self.rng)?;
+        let c = self
+            .a
+            .begin_reauth(self.phone.key, self.session, now, &mut self.rng)?;
         let sig = self.phone.answer(&c);
-        self.a.submit_reauth(self.session, c.id, &sig, now)
+        self.a
+            .submit_reauth(self.phone.key, self.session, c.id, &sig, now)
     }
 
     fn bad_reauth(&mut self, now: u64) -> AccessError {
         let c = self
             .a
-            .begin_reauth(self.session, now, &mut self.rng)
+            .begin_reauth(self.phone.key, self.session, now, &mut self.rng)
             .expect("challenge");
         self.a
-            .submit_reauth(self.session, c.id, b"bad", now)
+            .submit_reauth(self.phone.key, self.session, c.id, b"bad", now)
             .expect_err("must fail")
     }
 }
@@ -195,7 +202,7 @@ fn failed_reauths_lock_the_phone() {
 fn reauth_proof_must_be_for_reauth() {
     let mut l = live(true);
     let c =
-        l.a.begin_reauth(l.session, T0, &mut l.rng)
+        l.a.begin_reauth(l.phone.key, l.session, T0, &mut l.rng)
             .expect("challenge");
     let sig = l.phone.sign(&pcphonic_access::proof_message(
         &common::PC,
@@ -204,11 +211,12 @@ fn reauth_proof_must_be_for_reauth() {
         &c.nonce,
     ));
     assert_eq!(
-        l.a.submit_reauth(l.session, c.id, &sig, T0),
+        l.a.submit_reauth(l.phone.key, l.session, c.id, &sig, T0),
         Err(AccessError::BadSignature)
     );
     assert_eq!(
-        l.a.begin_reauth(SessionId(999), T0, &mut l.rng).err(),
+        l.a.begin_reauth(l.phone.key, SessionId(999), T0, &mut l.rng)
+            .err(),
         Some(AccessError::UnknownSession)
     );
 }
@@ -243,9 +251,13 @@ fn view_only_sessions_are_never_due() {
     let Ok(PlayStep::ProofNeeded { request, challenge }) = a.request_play(ask, T0, &mut rng) else {
         panic!("proof needed");
     };
-    let Ok(PlayStep::Admitted(ok)) =
-        a.submit_play_proof(request, challenge.id, &phone.answer(&challenge), T0)
-    else {
+    let Ok(PlayStep::Admitted(ok)) = a.submit_play_proof(
+        phone.key,
+        request,
+        challenge.id,
+        &phone.answer(&challenge),
+        T0,
+    ) else {
         panic!("admitted");
     };
     assert_eq!(
@@ -367,4 +379,27 @@ fn removing_view_ends_the_live_session() {
     assert!(l.a.session(l.session).is_none());
     assert_eq!(l.a.input_holder(), None);
     assert_eq!(l.a.sessions().count(), 0);
+}
+
+#[test]
+fn another_device_cannot_reauth_or_burn_my_session() {
+    let mut l = live(true);
+    let other = common::add_admin(&mut l.a, 3);
+    assert_eq!(
+        l.a.begin_reauth(other.key, l.session, T0, &mut l.rng).err(),
+        Some(AccessError::UnknownSession)
+    );
+    let c =
+        l.a.begin_reauth(l.phone.key, l.session, T0, &mut l.rng)
+            .expect("challenge");
+    for _ in 0..MAX_FAILED_PROOFS {
+        assert_eq!(
+            l.a.submit_reauth(other.key, l.session, c.id, b"garbage", T0),
+            Err(AccessError::UnknownSession)
+        );
+    }
+    assert!(!l.a.is_locked(&l.phone.key));
+    let sig = l.phone.answer(&c);
+    l.a.submit_reauth(l.phone.key, l.session, c.id, &sig, T0)
+        .expect("owner reauth");
 }

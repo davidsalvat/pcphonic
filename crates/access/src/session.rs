@@ -131,39 +131,37 @@ impl Access {
         Ok(())
     }
 
-    /// Sends the session's phone a re-proof challenge.
+    /// Sends the session's phone a re-proof challenge. `device` is the authenticated sender: only
+    /// the session's own phone may ask.
     ///
     /// # Errors
     /// [`AccessError::UnknownSession`], and the challenge errors (`NotAdministrator`,
     /// `LockedOut`, `Randomness`).
     pub fn begin_reauth(
         &mut self,
+        device: DeviceKey,
         session: SessionId,
         now_us: u64,
         rng: &mut dyn NonceSource,
     ) -> Result<Challenge, AccessError> {
-        let device = self
-            .session(session)
-            .ok_or(AccessError::UnknownSession)?
-            .device;
+        self.own_session(device, session)?;
         self.issue_challenge(device, ProofPurpose::Reauth, now_us, rng)
     }
 
     /// The phone's re-proof. Success restarts both clocks; failures count toward the lockout.
+    /// `device` is the authenticated sender: another device gets `UnknownSession`, uncounted.
     ///
     /// # Errors
     /// [`AccessError::UnknownSession`] and the proof errors.
     pub fn submit_reauth(
         &mut self,
+        device: DeviceKey,
         session: SessionId,
         challenge: ChallengeId,
         signature: &[u8],
         now_us: u64,
     ) -> Result<(), AccessError> {
-        let device = self
-            .session(session)
-            .ok_or(AccessError::UnknownSession)?
-            .device;
+        self.own_session(device, session)?;
         self.verify_proof(device, challenge, ProofPurpose::Reauth, signature, now_us)?;
         let s = self.session_mut(session)?;
         s.last_proof_us = s.last_proof_us.max(now_us);
@@ -214,5 +212,15 @@ impl Access {
     pub fn pc_resume_input(&mut self, session: SessionId) -> Result<(), AccessError> {
         self.session_mut(session)?.suspended = false;
         Ok(())
+    }
+}
+
+impl Access {
+    /// The session exists and belongs to `device`.
+    fn own_session(&self, device: DeviceKey, session: SessionId) -> Result<(), AccessError> {
+        match self.session(session) {
+            Some(s) if s.device == device => Ok(()),
+            _ => Err(AccessError::UnknownSession),
+        }
     }
 }

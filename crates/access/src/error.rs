@@ -9,6 +9,9 @@ pub enum AccessError {
     /// The device is already paired.
     #[error("device already paired")]
     AlreadyPaired,
+    /// The device was forgotten; only a new QR pairing on the PC brings it back.
+    #[error("device was forgotten")]
+    Revoked,
     /// The device's role does not allow this.
     #[error("wrong role for this action")]
     WrongRole,

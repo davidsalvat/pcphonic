@@ -150,6 +150,8 @@ impl Access {
             record.grants.set_kinds(InputRights::ALL, InputPolicy::No);
         }
         self.narrow_sessions(|s| s.device == key, InputRights::ALL);
+        self.drop_pending_of(&key);
+        self.drop_challenge_of(&key);
         Ok(())
     }
 
@@ -212,6 +214,7 @@ impl Access {
             // A different executable may be a different program: no input until the PC grants it
             // again, even for kinds granted "this time" by a prompt.
             self.narrow_sessions(|s| s.app == app, InputRights::ALL);
+            self.drop_pending_for_app(app);
             for record in self.state.grants.iter_mut().filter(|g| g.app == app) {
                 let g = &mut record.grants;
                 if g.view == ViewPolicy::Yes {
@@ -286,6 +289,7 @@ impl Access {
         self.grantable(&device, app)?;
         self.grants_mut(device, app).view = policy;
         if policy == ViewPolicy::No {
+            self.drop_pending_for(device, app);
             self.runtime
                 .sessions
                 .retain(|s| !(s.device == device && s.app == app));

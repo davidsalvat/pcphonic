@@ -58,7 +58,8 @@ impl Access {
     ///
     /// # Errors
     /// [`AccessError::WrongRole`] unless `role` is `Screen` or `Car`; [`AccessError::NotAdministrator`]
-    /// or [`AccessError::LockedOut`] for the proof's phone; [`AccessError::AlreadyPaired`].
+    /// or [`AccessError::LockedOut`] for the proof's phone; [`AccessError::AlreadyPaired`];
+    /// [`AccessError::Revoked`] for a forgotten key (only the PC pairs it again).
     pub fn add_screen(
         &mut self,
         proof: AdminProof,
@@ -70,6 +71,9 @@ impl Access {
             return Err(AccessError::WrongRole);
         }
         let admin = self.check_proof(&proof)?;
+        if self.is_revoked(&screen) {
+            return Err(AccessError::Revoked);
+        }
         self.pair_device(screen, role, name)?;
         let introduce_to = self.sorted_devices(|k| k != screen && k != admin);
         Ok(Introduced {

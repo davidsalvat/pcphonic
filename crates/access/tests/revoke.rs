@@ -59,7 +59,13 @@ impl Home {
         match step {
             PlayStep::ProofNeeded { request, challenge } => self
                 .a
-                .submit_play_proof(request, challenge.id, &phone.answer(&challenge), T0)
+                .submit_play_proof(
+                    phone.key,
+                    request,
+                    challenge.id,
+                    &phone.answer(&challenge),
+                    T0,
+                )
                 .expect("proof"),
             other => other,
         }
@@ -246,7 +252,13 @@ fn forget_drops_an_outstanding_start_proof() {
     };
     h.a.forget(Actor::Pc, h.admin.key).expect("forget");
     assert_eq!(
-        h.a.submit_play_proof(request, challenge.id, &h.admin.answer(&challenge), T0),
+        h.a.submit_play_proof(
+            h.admin.key,
+            request,
+            challenge.id,
+            &h.admin.answer(&challenge),
+            T0
+        ),
         Err(AccessError::UnknownRequest)
     );
     assert!(h.a.sessions().next().is_none());
@@ -346,4 +358,18 @@ fn revocations_survive_a_restart() {
     let a = Access::from_state(state).expect("restore");
     assert!(a.is_revoked(&h.normal.key));
     assert_eq!(a.pending_revocations_for(&TV), vec![h.normal.key]);
+}
+
+#[test]
+fn an_administrator_cannot_bring_back_a_forgotten_device() {
+    let mut h = home();
+    h.a.forget(Actor::Pc, h.normal.key).expect("forget");
+    let proof = h.proof_of(None);
+    assert_eq!(
+        h.a.add_screen(proof, h.normal.key, Role::Screen, name("Tele"))
+            .err(),
+        Some(AccessError::Revoked)
+    );
+    assert!(h.a.is_revoked(&h.normal.key));
+    assert!(h.a.device(&h.normal.key).is_none());
 }

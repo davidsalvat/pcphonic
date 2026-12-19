@@ -224,11 +224,16 @@ impl Access {
     /// The administrator phone's signature for a `ProofNeeded` request. Any proof error drops the
     /// request.
     ///
+    /// `device` is the authenticated sender (the connection's pinned key): a request of another
+    /// device is `UnknownRequest` and left untouched, so no device can burn another's proof
+    /// attempts or lock it out.
+    ///
     /// # Errors
     /// [`AccessError::UnknownRequest`], the proof errors of the administrator challenge, and
     /// `Refused(Busy)`.
     pub fn submit_play_proof(
         &mut self,
+        device: DeviceKey,
         request: RequestId,
         challenge: ChallengeId,
         signature: &[u8],
@@ -238,7 +243,9 @@ impl Access {
             .runtime
             .pending
             .iter()
-            .position(|p| p.id == request && matches!(p.stage, Stage::Proof(_)))
+            .position(|p| {
+                p.id == request && p.ask.device == device && matches!(p.stage, Stage::Proof(_))
+            })
             .ok_or(AccessError::UnknownRequest)?;
         let mut pending = self.runtime.pending.remove(index);
         let Stage::Proof(expected) = pending.stage else {
@@ -256,7 +263,7 @@ impl Access {
             now_us,
         )?;
         if pending.asked.is_empty() {
-            return self.admit_input(pending.ask, pending.candidate, now_us);
+            return self.admit_input(pending.ask, pending.candidate, InputRights::NONE, now_us);
         }
         pending.stage = Stage::Pc;
         pending.since_us = now_us;
@@ -355,59 +362,77 @@ impl Access {
     ) -> Result<PlayStep, AccessError> {
         let ask = pending.ask;
         if pending.view_asked {
-            return match answer {
-                PcAnswer::No => Err(AccessError::Refused(denied)),
-                PcAnswer::Once => Ok(PlayStep::Admitted(self.admit(
-                    ask,
-                    InputRights::NONE,
-                    now_us,
-                ))),
-                PcAnswer::Always => {
-                    if self.app(ask.app).is_some() {
-                        self.grants_mut(ask.device, ask.app).view = ViewPolicy::Yes;
-                    }
-                    Ok(PlayStep::Admitted(self.admit(
-                        ask,
-                        InputRights::NONE,
-                        now_us,
-                    )))
-                }
-            };
-        }
-        let unasked = pending.candidate.difference(pending.asked);
-        let allowed = pending.asked.intersection(allow_input);
-        let granted = match answer {
-            PcAnswer::No => unasked,
-            PcAnswer::Once => unasked.union(allowed),
-            PcAnswer::Always => {
-                if self.app(ask.app).is_some() {
-                    self.grants_mut(ask.device, ask.app)
-                        .set_kinds(allowed, InputPolicy::Yes);
-                }
-                unasked.union(allowed)
+            if answer == PcAnswer::No {
+                return Err(AccessError::Refused(denied));
             }
+            self.check_view(&ask)?;
+            if answer == PcAnswer::Always {
+                // Only an open question becomes "Yes": a "No" set meanwhile stays.
+                let g = self.grants_mut(ask.device, ask.app);
+                if g.view == ViewPolicy::Ask {
+                    g.view = ViewPolicy::Yes;
+                }
+            }
+            return Ok(PlayStep::Admitted(self.admit(
+                ask,
+                InputRights::NONE,
+                now_us,
+            )));
+        }
+        let unprompted = pending.candidate.difference(pending.asked);
+        let approved = match answer {
+            PcAnswer::No => InputRights::NONE,
+            PcAnswer::Once | PcAnswer::Always => pending.asked.intersection(allow_input),
         };
-        self.admit_input(ask, granted, now_us)
+        if answer == PcAnswer::Always && self.is_trusted_admin(&ask.device) {
+            // Only kinds still on "Ask" become "Yes": a "No" or a demotion meanwhile stays.
+            let still_asked = self
+                .grants(&ask.device, ask.app)
+                .kinds_with(InputPolicy::Ask)
+                .intersection(approved);
+            if self.app(ask.app).is_some() {
+                self.grants_mut(ask.device, ask.app)
+                    .set_kinds(still_asked, InputPolicy::Yes);
+            }
+        }
+        self.admit_input(ask, unprompted, approved, now_us)
     }
 
-    /// Admits with input, re-checking what may have changed while the request waited: the phone
-    /// must still be an unlocked administrator and each kind still `Yes` or `Ask`, and nobody
-    /// else may hold input.
+    fn is_trusted_admin(&self, device: &DeviceKey) -> bool {
+        self.device(device)
+            .is_some_and(|d| d.admin_key.is_some() && !d.locked)
+    }
+
+    /// The application is still shared and the phone may still view it.
+    fn check_view(&self, ask: &PlayAsk) -> Result<(), AccessError> {
+        if self.app(ask.app).is_none() {
+            return Err(AccessError::UnknownApp);
+        }
+        if self.grants(&ask.device, ask.app).view == ViewPolicy::No {
+            return Err(AccessError::Refused(Refusal::ViewNotAllowed));
+        }
+        Ok(())
+    }
+
+    /// Admits with input, re-checking what may have changed while the request waited: viewing
+    /// must still be allowed, the phone must still be an unlocked administrator, kinds nobody
+    /// approved on the PC (`unprompted`) must still be `Yes`, kinds the PC just approved must still
+    /// be `Yes` or `Ask`, and nobody else may hold input.
     fn admit_input(
         &mut self,
         ask: PlayAsk,
-        granted: InputRights,
+        unprompted: InputRights,
+        approved: InputRights,
         now_us: u64,
     ) -> Result<PlayStep, AccessError> {
-        let still_admin = self
-            .device(&ask.device)
-            .is_some_and(|d| d.admin_key.is_some() && !d.locked);
-        let g = self.grants(&ask.device, ask.app);
-        let allowed = g
-            .kinds_with(InputPolicy::Yes)
-            .union(g.kinds_with(InputPolicy::Ask));
-        let granted = if still_admin {
-            granted.intersection(allowed)
+        self.check_view(&ask)?;
+        let granted = if self.is_trusted_admin(&ask.device) {
+            let g = self.grants(&ask.device, ask.app);
+            let yes = g.kinds_with(InputPolicy::Yes);
+            let open = yes.union(g.kinds_with(InputPolicy::Ask));
+            unprompted
+                .intersection(yes)
+                .union(approved.intersection(open))
         } else {
             InputRights::NONE
         };
@@ -472,6 +497,11 @@ impl Access {
     pub(crate) fn drop_pending_of(&mut self, device: &DeviceKey) {
         let device = *device;
         self.drop_pending_where(|p| p.ask.device == device);
+    }
+
+    /// Drops every pending request of one (device, application) pair.
+    pub(crate) fn drop_pending_for(&mut self, device: DeviceKey, app: AppId) {
+        self.drop_pending_where(|p| p.ask.device == device && p.ask.app == app);
     }
 
     /// Drops every pending request for an application.
