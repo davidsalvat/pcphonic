@@ -158,7 +158,7 @@ impl KeyTracker {
     }
 }
 
-/// A refused push is counted by the gate, which compares the list length before and after.
+/// A refused push is counted by `Actions` itself; the gate adds it to `GateStats`.
 fn push(out: &mut Actions, a: InjectAction) {
     let _ = out.push(a);
 }

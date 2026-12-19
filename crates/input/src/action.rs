@@ -67,6 +67,8 @@ pub const ACTIONS_CAP: usize = 48;
 #[derive(Clone, Debug)]
 pub struct Actions {
     len: usize,
+    /// Pushes refused since the gate last took the count.
+    refused: u32,
     buf: [InjectAction; ACTIONS_CAP],
 }
 
@@ -74,6 +76,7 @@ impl Actions {
     pub const fn new() -> Self {
         Self {
             len: 0,
+            refused: 0,
             buf: [InjectAction::MouseWheel { delta: 0 }; ACTIONS_CAP],
         }
     }
@@ -102,8 +105,21 @@ impl Actions {
                 self.len += 1;
                 true
             }
-            None => false,
+            None => {
+                self.refused = self.refused.saturating_add(1);
+                false
+            }
         }
+    }
+
+    /// The pushes refused and not yet taken.
+    pub(crate) fn refused(&self) -> u32 {
+        self.refused
+    }
+
+    /// The pushes refused since the last call; resets the count.
+    pub(crate) fn take_refused(&mut self) -> u32 {
+        core::mem::take(&mut self.refused)
     }
 }
 

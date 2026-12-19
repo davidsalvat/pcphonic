@@ -10,11 +10,8 @@
 //! Times are microseconds on the shared clock, always passed in. The crate never reads a clock,
 //! never performs I/O, never allocates after construction and never logs: it only counts.
 
-// Crate-private pieces are wired together by `InputGate` (gate.rs); until then they are
-// only exercised by their unit tests.
-#![cfg_attr(not(test), allow(dead_code))]
-
 pub mod action;
+mod gate;
 mod keys;
 pub mod mask;
 mod mouse;
@@ -25,6 +22,7 @@ pub mod state;
 pub mod target;
 
 pub use action::{ACTIONS_CAP, Actions, InjectAction, MouseButton};
+pub use gate::{DEADMAN_AFTER_US, GateConfig, GateStats, InputGate, STALE_AFTER_US};
 pub use mask::InputMask;
 pub use scancode::{ScanCode, is_alt, is_ctrl, is_win, sc};
 pub use state::{

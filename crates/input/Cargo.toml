@@ -12,6 +12,9 @@ thiserror.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
+# Counts heap allocations in the real-time test. It replaces the global allocator, but only in
+# the test binary that uses it (MIT OR Apache-2.0).
+allocation-counter = "0.8.1"
 
 [lints]
 workspace = true
