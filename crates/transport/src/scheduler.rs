@@ -1119,4 +1119,131 @@ mod tests {
         assert_eq!(p.tx.stats().frame_tx.datagram, sent);
         assert!(p.tx.close_reason().is_none());
     }
+
+    // ---- Acceptance: the Mic guarantee (spec §8) ----
+
+    fn mic_fields(dg: &[u8]) -> (u32, u64) {
+        (
+            u32::from_le_bytes(dg[1..5].try_into().unwrap()),
+            u64::from_le_bytes(dg[5..13].try_into().unwrap()),
+        )
+    }
+
+    /// The Mic datagrams received: sequence numbers in arrival order and one-way delays (µs).
+    fn mic_received(log: &Log) -> (Vec<u32>, Vec<u64>) {
+        log.lock()
+            .unwrap()
+            .iter()
+            .filter(|(d, _)| d[0] == ModuleId::Mic as u8)
+            .map(|(d, at)| {
+                let (seq, sent) = mic_fields(d);
+                (seq, at.saturating_sub(sent))
+            })
+            .unzip()
+    }
+
+    /// (p50, p99) of `v`.
+    fn p50_p99(mut v: Vec<u64>) -> (u64, u64) {
+        v.sort_unstable();
+        (v[v.len() / 2], v[v.len() * 99 / 100])
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn unscheduled_video_queues_ahead_of_mic() {
+        // Control experiment, no scheduler: the hazard the scheduler removes, and proof that
+        // the measurement below sees it.
+        let p = loopback().await;
+        let len = frag_len(&p.tx);
+        assert!(len >= 1_100, "path carries only {len} bytes");
+        let log = spawn_receiver(p.rx.clone());
+        for i in 0..3 {
+            p.tx.send_datagram(frag(1, i, len)).unwrap();
+        }
+        assert_eq!(used(&p.tx), 3 * (len + QUIC_ENTRY_OVERHEAD));
+        assert!(used(&p.tx) > VIDEO_ALLOWANCE + QUIC_ENTRY_OVERHEAD);
+        // No room for the Mic frame: quinn drops the oldest video, and the Mic frame still has
+        // two video datagrams ahead of it.
+        p.tx.send_datagram(mic(0, 0)).unwrap();
+        assert!(eventually(Duration::from_secs(2), || log.lock().unwrap().len() >= 3).await);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let order: Vec<u8> = log.lock().unwrap().iter().map(|(d, _)| d[0]).collect();
+        let (v, m) = (ModuleId::Video as u8, ModuleId::Mic as u8);
+        assert_eq!(order, [v, v, m]);
+    }
+
+    /// Sends 200 Mic frames, one every 10 ms, the way `MicSender` does (`send_datagram` on the
+    /// caller's thread); after each send, checks quinn's queue against `bound` when given.
+    /// Returns the delays (p50, p99) in µs.
+    async fn run_mic(p: &Pair, log: &Log, bound: Option<usize>) -> (u64, u64) {
+        let clock = monotonic_clock();
+        for seq in 0..200 {
+            p.tx.send_datagram(mic(seq, clock())).unwrap();
+            if let Some(b) = bound {
+                let u = used(&p.tx);
+                assert!(u <= b, "quinn holds {u} bytes after Mic frame {seq}");
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(
+            eventually(Duration::from_secs(2), || mic_received(log).0.len() == 200).await,
+            "Mic frames lost: {} of 200 arrived",
+            mic_received(log).0.len()
+        );
+        let (seqs, delays) = mic_received(log);
+        assert_eq!(seqs, (0..200).collect::<Vec<_>>());
+        p50_p99(delays)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn mic_waits_behind_at_most_one_video_datagram() {
+        let base = {
+            let p = loopback().await;
+            let log = spawn_receiver(p.rx.clone());
+            run_mic(&p, &log, None).await
+        };
+        let p = loopback().await;
+        let len = frag_len(&p.tx);
+        let log = spawn_receiver(p.rx.clone());
+        let s = Arc::new(Scheduler::start(p.tx.clone(), monotonic_clock()));
+        s.set_video_rate(25_000_000);
+        let producer = spawn_overfeeding_producer(Arc::clone(&s), len);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let bound = (MIC_LEN + QUIC_ENTRY_OVERHEAD) + (VIDEO_ALLOWANCE + QUIC_ENTRY_OVERHEAD);
+        let t0 = Instant::now();
+        let loaded = run_mic(&p, &log, Some(bound)).await;
+        let secs = t0.elapsed().as_secs_f64() + 0.1;
+        producer.abort();
+        let video_mbps = bytes_of(&log, ModuleId::Video) as f64 * 8.0 / secs / 1e6;
+        eprintln!(
+            "Mic delay p50/p99: {} / {} µs alone, {} / {} µs with video ({video_mbps:.1} Mbit/s, {:?})",
+            base.0,
+            base.1,
+            loaded.0,
+            loaded.1,
+            s.stats()
+        );
+        assert!(s.stats().video_sent > 0);
+        assert!(loaded.0 <= base.0 + 1_000, "p50 {loaded:?} vs {base:?}");
+        assert!(loaded.1 <= base.1 + 1_000, "p99 {loaded:?} vs {base:?}");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn mic_path_unchanged_without_video() {
+        let p = loopback().await;
+        let log = spawn_receiver(p.rx.clone());
+        let s = Scheduler::start(p.tx.clone(), monotonic_clock());
+        for seq in 0..500 {
+            s.send_now(ModuleId::Mic, mic(seq, 0)).unwrap();
+            // Let quinn send it before the next one (no drop-oldest in this test).
+            while used(&p.tx) > 0 {
+                tokio::task::yield_now().await;
+            }
+        }
+        assert!(eventually(Duration::from_secs(2), || mic_received(&log).0.len() == 500).await);
+        assert_eq!(mic_received(&log).0, (0..500).collect::<Vec<_>>());
+        assert_eq!(p.tx.stats().frame_tx.datagram, 500);
+        let st = s.stats();
+        assert_eq!(st.pacer_wakes, 0);
+        assert_eq!(st.video_sent, 0);
+    }
 }
