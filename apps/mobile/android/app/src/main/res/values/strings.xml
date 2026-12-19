@@ -74,4 +74,10 @@
     <string name="dev_close">Close</string>
     <!-- Localized: the user may see it before the proper screen of phase 5. -->
     <string name="forget_pc">Forget this computer</string>
+    <!-- Administrator key (game streaming, spec §6.6). The prompt title is the whole message. -->
+    <string name="admin_key_prompt_start">Confirm it\'s you to use the controller on the computer</string>
+    <string name="admin_key_prompt_reauth">For your security, confirm it\'s you again</string>
+    <string name="admin_key_prompt_action">Confirm it\'s you</string>
+    <string name="admin_key_invalidated">This phone can no longer use the controller. Make it an administrator again on the computer.</string>
+    <string name="admin_key_needs_screen_lock">To be an administrator, set a screen lock on your phone.</string>
 </resources>

@@ -255,7 +255,7 @@ pub enum Cc {
     Default,
 }
 
-#[derive(Debug, Args)]
+#[derive(Debug, Clone, Args)]
 pub struct RunArgs {
     /// Frames held in the jitter buffer before playing (latency vs robustness).
     #[arg(long, default_value_t = 2, value_parser = clap::value_parser!(u16).range(1..=16))]
@@ -291,6 +291,19 @@ pub struct RunArgs {
     /// Frames requested for the VB-CABLE output stream instead of the default (experiment E1).
     #[arg(long, hide = true, value_parser = parse_output_frames)]
     pub output_frames: Option<u32>,
+}
+
+/// The defaults of `run` with no flag (the desktop app uses them): parsed from an empty command
+/// line, so they never drift from the flags' own defaults.
+impl Default for RunArgs {
+    fn default() -> Self {
+        #[derive(Parser)]
+        struct Defaults {
+            #[command(flatten)]
+            run: RunArgs,
+        }
+        Defaults::parse_from(["pcphonic"]).run
+    }
 }
 
 #[derive(Debug, Subcommand)]

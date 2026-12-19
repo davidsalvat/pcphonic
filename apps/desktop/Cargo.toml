@@ -7,6 +7,12 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
+# The receiver as a library (`ReceiverHandle`), shared by the console tool (`src/main.rs`) and the
+# desktop app.
+[lib]
+name = "pcphonic_desktop"
+path = "src/lib.rs"
+
 [dependencies]
 pcphonic-engine = { path = "../../crates/engine" }
 # `mdns`: the PC advertises itself on the local network (spec §5.2).

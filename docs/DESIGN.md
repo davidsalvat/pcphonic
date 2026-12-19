@@ -70,6 +70,7 @@ Rule: **no permission when the app opens**. Each one is requested at the moment 
 | Bluetooth | Only if the user chooses "Bluetooth headphones" | "To check whether you have headphones connected." |
 | Camera | **Never** with Play Services (Google scanner). Only as a last resort on phones without Play Services | "To read the code shown on the computer." |
 | Sensors (proximity, motion) | No permission required | — |
+| Confirm it's you (`USE_BIOMETRIC`, game streaming administrators) | Install-time, no dialog; the system prompt appears only when an administrator proof is needed (§6.6 of the game streaming spec) | "Confirma que eres tú…" (the system prompt's title) |
 | Location | **Never** | — |
 
 On the PC there is only the Windows prompt during installation. Capturing the PC's audio (loopback) does not need the microphone permission.
@@ -282,15 +283,16 @@ They launch **on their own** when something fails (and also from "Something not 
 │  │                acoustic test signal; shared by both apps
 │  └─ diagnostics/  assistant checks (platform-independent)
 ├─ apps/
-│  ├─ desktop/      phase 1: headless receiver (WASAPI via cpal, VB-CABLE, measurements);
-│  │                later Tauri 2 (Windows): tray, window, loopback
+│  ├─ desktop/      receiver library (`ReceiverHandle`) + console tool (WASAPI via cpal, VB-CABLE, measurements)
+│  ├─ pc/           Tauri 2 (Windows): window and tray running the receiver in-process (minimal window: mic
+│  │                button with live level, connection bars, settings, pairing QR); loopback later
 │  └─ mobile/
 │     ├─ rust/      phone engine (cdylib): AAudio capture, UDP sender, clock-sync responder,
 │     │             UniFFI API (start / stop / stats); built with cargo-ndk (build-rust.ps1)
 │     └─ android/   Gradle project: Kotlin + Jetpack Compose shell. One activity (Start/Stop, status line,
 │                   permissions on demand) and one foreground service (type microphone) that owns the
 │                   Rust engine and the low-latency Wifi lock. Later: Google scanner, quick settings tile
-├─ ui/              desktop frontend (Svelte + TypeScript) for the Tauri app
+├─ ui/              desktop frontend (Svelte 5 + TypeScript) for apps/pc
 └─ tools/
    ├─ netsim/       network simulator (loss, jitter, reordering) for tests
    └─ latency-rig/  automatic end-to-end delay measurement
@@ -307,7 +309,7 @@ User-facing Android strings live in `app/src/main/res/values-es/strings.xml` (Sp
 
 ## 10. Development, debugging and tests
 
-**Tools:** stable Rust (rustup), MSVC Build Tools, Node LTS, Android Studio (SDK + NDK), `cargo-tauri`, `cargo-ndk`, `cargo-nextest`, `cargo-deny`.
+**Tools:** stable Rust (rustup), MSVC Build Tools, Bun, Node LTS (Vite and Vitest run on it), Android Studio (SDK + NDK), `cargo-tauri`, `cargo-ndk`, `cargo-nextest`, `cargo-deny`.
 
 **Tests:**
 | Type | What it covers | Tool |

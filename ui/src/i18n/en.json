@@ -1,0 +1,117 @@
+{
+  "app": { "name": "PCphonic" },
+  "tray": { "open": "Open", "quit": "Quit" },
+  "startError": {
+    "cableMissing": "Something your computer needs to hear you is missing. Reinstall PCphonic.",
+    "alreadyOpen": "PCphonic is already open in another window. Close it and try again.",
+    "other": "PCphonic could not start. Close the app and open it again."
+  },
+  "hint": {
+    "noNetwork": "Connect your computer to your wifi to see the code.",
+    "firewallMaybe": "Scanned the code and it won't connect? Windows may be blocking PCphonic. Mark your wifi as a private network.",
+    "noPhoneYet": "Open PCphonic on your phone."
+  },
+  "position": {
+    "ear": "At your ear",
+    "hand": "In your hand",
+    "table": "On the table",
+    "far": "Away from you"
+  },
+  "diagnostics": {
+    "phone_no_wifi": {
+      "message": "Your phone is not connected to any wifi.",
+      "fix": "Open wifi"
+    },
+    "different_networks": {
+      "message": "Your phone and your computer are on different networks.",
+      "fix": "Connect with a cable"
+    },
+    "router_isolation": {
+      "message": "Your router does not let your devices talk to each other.",
+      "fix": "Connect with a cable"
+    },
+    "charge_only_cable": {
+      "message": "This cable seems to only charge. Try another one."
+    },
+    "vpn_active": {
+      "message": "You have a VPN on and it may block the connection."
+    },
+    "virtual_mic_missing": {
+      "message": "A piece is missing on your computer.",
+      "fix": "Install"
+    },
+    "voice_quiet": {
+      "message": "Your voice arrives very quietly. Bring the phone closer to your mouth, or take off the case if it covers the microphone."
+    },
+    "voice_clipping": {
+      "message": "Your voice arrives too loud. Move the phone a little away or speak a little softer."
+    }
+  },
+  "voice": {
+    "clean": "Clean voice",
+    "original": "Original",
+    "compare": "Compare",
+    "profile": {
+      "ear": "Against the ear",
+      "hand": "In your hand",
+      "table": "On the table",
+      "far": "Far away",
+      "auto": "Automatic"
+    },
+    "denoise": "Remove background noise",
+    "less_delay": "Less delay (removes less noise)"
+  },
+  "permissions": {
+    "microphone": { "reason": "To send your voice to the computer." },
+    "notifications": { "reason": "So you can see and stop the connection from the top bar." },
+    "battery": { "reason": "So it does not cut out when you turn the screen off." },
+    "local_network": { "reason": "To find your computer on your wifi." },
+    "bluetooth": { "reason": "To know whether you have headphones connected." }
+  },
+  "window": {
+    "searching": "Looking for your phone…",
+    "outputStopped": "Your computer stopped hearing you. Quit PCphonic and open it again.",
+    "voiceMayCut": "Your voice may cut out. Move your phone closer to the router.",
+    "voiceMayCutCable": "Your voice may cut out. Check that the cable is plugged in properly.",
+    "mute": "Mute",
+    "route": "How your phone is connected",
+    "settings": "Settings"
+  },
+  "route": { "wifi": "Wifi", "cable": "Cable" },
+  "pairing": {
+    "scan": "Scan this code with your phone",
+    "code": "Code to connect your phone"
+  },
+  "settings": {
+    "back": "Back",
+    "where": "Where your phone is",
+    "auto": "Automatic",
+    "chooseYourself": "Let me choose",
+    "whichPosition": "Choose where it is",
+    "denoise": "Remove background noise",
+    "phones": "Your phones",
+    "remove": "Remove",
+    "removeNamed": "Remove {name}",
+    "removeAsk": "Remove this phone?",
+    "yes": "Yes",
+    "no": "No",
+    "connectAnother": "Connect another phone",
+    "advanced": "Advanced options",
+    "showNumbers": "Show numbers",
+    "compare": "Compare",
+    "compareNote": "Hold “Original” and your voice is heard without cleaning",
+    "compareHold": "Original"
+  },
+  "advanced": {
+    "numbers": {
+      "delay": "Delay",
+      "loss": "Loss",
+      "jitter": "Jitter",
+      "drift": "Clock drift",
+      "ms": "{value} ms",
+      "pct": "{value} %",
+      "ppm": "{value} ppm",
+      "unknown": "—"
+    }
+  }
+}

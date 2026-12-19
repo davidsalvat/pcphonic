@@ -24,9 +24,10 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
-      # cpal (apps/desktop) builds alsa-sys on Linux, which needs the ALSA headers.
+      # cpal (apps/desktop) builds alsa-sys on Linux, which needs the ALSA headers; Tauri (apps/pc)
+      # needs WebKitGTK, the tray (appindicator), xdo and rsvg headers.
       - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev pkg-config
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev pkg-config libwebkit2gtk-4.1-dev libxdo-dev libayatana-appindicator3-dev librsvg2-dev
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - uses: taiki-e/install-action@nextest
@@ -54,3 +55,20 @@ jobs:
           tool: cargo-fuzz
       # cargo-fuzz from install-action is a musl build and would default to the musl target.
       - run: cargo fuzz run --target x86_64-unknown-linux-gnu ${{ matrix.target }} -- -max_total_time=60
+
+  # The desktop frontend (ui/): Bun installs and type-checks, Vitest tests, Vite builds.
+  ui:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ui
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.5.0
+      # Vite and Vitest run on Node (their default); the runner image ships it.
+      - run: bun install --frozen-lockfile
+      - run: bun run check
+      - run: bun run test
+      - run: bun run build

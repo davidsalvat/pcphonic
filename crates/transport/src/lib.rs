@@ -63,7 +63,7 @@ pub use config::{
 pub use congestion::{FLOOR_WINDOW, FloorFactory, FloorHandle, floor_handle};
 pub use framing::ControlStream;
 pub use identity::{Identity, fingerprint};
-pub use probe::{Prober, directed_broadcast, probe_interval, run_responder};
+pub use probe::{Prober, directed_broadcast, probe_interval, run_responder, run_responder_noting};
 pub use race::STAGGER;
 pub use reconnect::{Backoff, GIVE_UP_AFTER, Next};
 pub use scheduler::{
