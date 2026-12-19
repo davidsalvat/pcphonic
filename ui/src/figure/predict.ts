@@ -145,7 +145,7 @@ export class Predictor {
 
   /**
    * The pose at `nowMs`, and the shake offset in scene metres (zero if `reducedMotion`, which
-   * leaves the shake's ramp as it was). Only the shake ramps; the orientation never does.
+   * also holds the ramp at zero). Only the shake ramps; the orientation never does.
    */
   at(nowMs: number, reducedMotion = false): { q: Quat; shake: Vec3 } {
     const last = this.last;
@@ -156,7 +156,12 @@ export class Predictor {
       const h = Math.min(ahead, MAX_HORIZON_MS);
       q = mul(fromAxisAngle(this.velocity.axis, this.velocity.rate * h), last.q);
     }
-    if (reducedMotion) return { q: [...q], shake: [0, 0, 0] };
+    if (reducedMotion) {
+      // No shake, and none built up: turning reduced motion off ramps from nothing.
+      this.shakeLevel = 0;
+      this.shakeAtMs = this.shakeAtMs === null ? nowMs : Math.max(this.shakeAtMs, nowMs);
+      return { q: [...q], shake: [0, 0, 0] };
+    }
     this.slewShake(nowMs, this.shakeTarget(nowMs));
     return { q: [...q], shake: shakeAt(nowMs, SHAKE_MAX_M * this.shakeLevel) };
   }

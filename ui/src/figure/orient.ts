@@ -60,25 +60,37 @@ function yaw(angle: number): Quat {
   return fromAxisAngle([0, 1, 0], angle);
 }
 
-/**
- * The device direction whose horizontal projection defines the heading: half screen normal,
- * half bottom edge (device Z − Y). Its projection onto the plane level with the floor is the
- * screen normal when the phone stands upright (either way up) and the bottom edge when it
- * lies flat (either face), so both common poses have a steady heading of 0 when they face the
- * user. A heading that is continuous for every orientation cannot exist (the yaw circle bundle
- * over the up direction is not trivial), so the one unstable pose is put where a phone rarely
- * is: this direction vertical, i.e. tilted 45° between "screen up" and "top edge down" (or the
- * opposite). Upright landscape facing the user reads as ±45°.
- */
-const HEADING_REF: Vec3 = [0, -Math.SQRT1_2, Math.SQRT1_2];
+/** Cosine of 25°: closer to flat than this, the bottom edge starts to count. */
+const FLAT_BLEND_START = Math.cos((25 * Math.PI) / 180);
+
+function smoothstep(edge0: number, edge1: number, x: number): number {
+  const t = Math.min(1, Math.max(0, (x - edge0) / (edge1 - edge0)));
+  return t * t * (3 - 2 * t);
+}
 
 /**
- * Heading of a scene orientation, in (−π, π]: the angle about scene up (+Y, counter-clockwise
- * seen from above) of `HEADING_REF`'s horizontal projection, 0 toward the user (+Z). Turning
- * the scene orientation by `a` about +Y adds `a`. 0 at the singular pose.
+ * Heading of a scene orientation, in (−π, π]: an angle about scene up (+Y, counter-clockwise
+ * seen from above), 0 toward the user (+Z). Turning the orientation by `a` about +Y adds
+ * exactly `a`.
+ *
+ * It is the direction the screen faces (the screen normal's horizontal part), so portrait or
+ * landscape, either way up, upright or tipped back up to about 65°, facing the user reads 0:
+ * the roll of the phone never biases it. Within about 25° of flat the normal is nearly
+ * vertical and says little, so the bottom edge's horizontal part (−top edge) is blended in by
+ * a smoothstep on |normal.y|; lying flat, the heading is where the bottom edge points.
+ *
+ * A heading continuous for every orientation cannot exist (the yaw circle bundle over the up
+ * direction is not trivial). Here the unstable pose, where `normal − w·top` has no horizontal
+ * part, sits about 19° from flat with the top edge dipped below the bottom one (screen up,
+ * tipped head-down so the screen faces slightly away from its bottom edge, or the screen-down
+ * mirror of it): not a way a phone is held or rests. There the heading is 0.
  */
 export function yawOf(q: Quat): number {
-  const [x, , z] = rotate(q, HEADING_REF);
+  const n = rotate(q, [0, 0, 1]);
+  const t = rotate(q, [0, 1, 0]);
+  const w = smoothstep(FLAT_BLEND_START, 1, Math.abs(n[1]));
+  const x = n[0] - w * t[0];
+  const z = n[2] - w * t[2];
   if (Math.hypot(x, z) < 1e-12) return 0;
   return Math.atan2(x, z);
 }

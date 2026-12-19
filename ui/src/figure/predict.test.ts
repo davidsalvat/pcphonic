@@ -139,15 +139,28 @@ describe("Predictor", () => {
     const tStill = spin(still, 0, 5, 0);
     const busy = new Predictor();
     const tBusy = spin(busy, 0, 5, 1);
+    const calm = new Predictor();
+    const tCalm = spin(calm, 0, 5, 1);
     let peak = 0;
     for (let ms = 0; ms < 3000; ms += 1) {
       close(still.at(tStill + (ms % 100)).shake, [0, 0, 0]);
       const s = busy.at(tBusy + ms * 0.37).shake;
       peak = Math.max(peak, length(s));
       expect(length(s)).toBeLessThanOrEqual(SHAKE_MAX_M + 1e-12);
-      close(busy.at(tBusy + ms * 0.37, true).shake, [0, 0, 0]);
+      close(calm.at(tCalm + ms * 0.37, true).shake, [0, 0, 0]);
     }
     expect(SHAKE_MAX_M).toBeLessThanOrEqual(0.006);
     expect(peak).toBeGreaterThan(SHAKE_MAX_M * 0.3);
+  });
+
+  it("shake_ramps_after_reduced_motion_ends", () => {
+    const p = new Predictor();
+    const t = spin(p, 0, 5, 1);
+    for (let k = 0; k <= 300; k++) close(p.at(t + k, true).shake, [0, 0, 0]);
+    // Reduced motion turned off: the shake grows from nothing, it does not jump to full size.
+    for (let k = 1; k <= 150; k++) {
+      const s = p.at(t + 300 + k).shake;
+      expect(length(s)).toBeLessThanOrEqual(SHAKE_MAX_M * Math.min(1, k / SHAKE_RAMP_MS) + 1e-12);
+    }
   });
 });

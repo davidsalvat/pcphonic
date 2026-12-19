@@ -103,7 +103,59 @@ describe("deviceToScene", () => {
       expectStableYaw(mul(turn, fromAxisAngle([1, 0, 0], Math.PI / 2)));
     }
   });
+
+  it("yaw_is_zero_landscape_upright", () => {
+    for (const side of [1, -1]) {
+      expect(Math.abs(yawOf(landscape(side, 0)))).toBeLessThan(1e-9);
+    }
+  });
+
+  it("yaw_is_zero_landscape_tilted_back", () => {
+    for (const side of [1, -1]) {
+      for (const deg of [30, 60]) {
+        expect(Math.abs(yawOf(landscape(side, deg)))).toBeLessThan(1e-9);
+      }
+    }
+  });
+
+  it("yaw_is_stable_tilted_back_60", () => {
+    expect(Math.abs(yawOf(portrait(60)))).toBeLessThan(1e-9);
+    expectStableYaw(portrait(60));
+    expectStableYaw(landscape(1, 60));
+    expectStableYaw(landscape(-1, 60));
+  });
+
+  it("turning_about_up_adds_exactly_the_turn", () => {
+    const poses = [
+      portrait(0),
+      portrait(60),
+      fromAxisAngle([0, 0, 1], Math.PI),
+      landscape(1, 0),
+      landscape(-1, 30),
+      landscape(1, 60),
+      fromAxisAngle([1, 0, 0], -Math.PI / 2),
+      fromAxisAngle([1, 0, 0], Math.PI / 2),
+    ];
+    for (const pose of poses) {
+      for (const a of [-2.9, -1, 0.3, 1.7, 3.1]) {
+        const d = yawOf(mul(fromAxisAngle([0, 1, 0], a), pose)) - yawOf(pose);
+        expect(Math.abs(Math.atan2(Math.sin(d - a), Math.cos(d - a)))).toBeLessThan(1e-9);
+      }
+    }
+  });
 });
+
+const deg = (d: number) => (d * Math.PI) / 180;
+
+/** Portrait facing the user (scene identity), its top tipped away from the user by `back`°. */
+function portrait(back: number): Quat {
+  return fromAxisAngle([1, 0, 0], -deg(back));
+}
+
+/** Landscape facing the user (top edge to one side), tipped back by `back`°. */
+function landscape(side: number, back: number): Quat {
+  return mul(portrait(back), fromAxisAngle([0, 0, 1], (side * Math.PI) / 2));
+}
 
 const TILT_AXES: Vec3[] = [
   [1, 0, 0],
