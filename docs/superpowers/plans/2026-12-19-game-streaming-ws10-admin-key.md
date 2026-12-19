@@ -48,7 +48,7 @@ Plan approved as written. Decisions taken here:
    does **not** destroy the key. The flag is set anyway (as asked). This is not a new hole: enrolling a fingerprint needs
    the screen lock, which unlocks the key directly. Against someone who knows the screen lock, the protection is on the
    PC ("Olvidar este móvil", five failed proofs lock it, the away-from-home notice). Removing or resetting the screen lock
-   still destroys the key. A biometric-only mode (no PIN fallback, real invalidation) is left as a decision for the user.
+   still destroys the key. **User decision (2026-12-19): keep the screen-lock (PIN) fallback**; no biometric-only mode.
 7. **Not in WS10:** the wire message that carries the public key to the PC when it is made administrator. WS6 has no
    such message (`DeviceRole` carries the role only); flagged for integration (G1) and `/review-protocol`.
 
