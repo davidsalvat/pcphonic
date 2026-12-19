@@ -150,3 +150,24 @@ fn keyframe_policy_does_not_allocate() {
     });
     assert_eq!(info.count_total, 0);
 }
+
+#[test]
+fn reports_do_not_allocate() {
+    use pcphonic_video::{FrameClose, ReportBuilder};
+    let mut b = ReportBuilder::new();
+    let info = allocation_counter::measure(|| {
+        for id in 0..5_000u32 {
+            let t = u64::from(id) * 16_667;
+            b.on_close(FrameClose::Delivered {
+                frame_id: id,
+                keyframe: false,
+                recovered: id % 3,
+            });
+            b.on_fragments(20, 19);
+            b.on_frame_complete(t, t + 9_000 + u64::from(id % 7) * 300);
+            b.on_decoded(id, 3_000);
+            std::hint::black_box(b.poll(t));
+        }
+    });
+    assert_eq!(info.count_total, 0);
+}

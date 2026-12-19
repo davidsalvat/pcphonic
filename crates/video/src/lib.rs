@@ -21,6 +21,7 @@ pub mod fragmenter;
 pub mod keyframe;
 pub mod reassembler;
 pub mod seq;
+pub mod stats;
 
 pub use fragment::{
     AccessUnit, FLAG_END_OF_FRAME, FLAG_KEYFRAME, Fragment, FragmentHeader, FragmentInvalid,
@@ -32,6 +33,7 @@ pub use reassembler::{
     Reassembler,
 };
 pub use seq::{frame_distance, frame_newer, seq16_newer};
+pub use stats::{REPORT_INTERVAL_US, ReportBuilder, VideoReport};
 
 /// Payload bytes of one full fragment: fits one QUIC datagram (spec §7.1). Even, as
 /// Reed–Solomon shards must be.
