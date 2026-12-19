@@ -72,9 +72,16 @@ remain in `pcphonic-desktop`. The receiver code moves into a library both binari
   (after Video). It never competes with the voice: under congestion it is the first thing shed.
 - Offered only when both sides speak `Hello.minor ≥ 2` (`PROTO_MINOR` becomes 2;
   `POSE_MIN_MINOR = 2`). An older peer never sees it.
-- The PC opens it with `ModuleOpen{Pose}` when the window becomes visible and closes it with
-  `ModuleState{Pose, stopped}` when it is hidden/minimised or the app goes to tray. The phone
-  sends nothing for Pose unless it is open (battery, principle 6).
+- Advertised like every module: bit 5 of `Hello.modules` on both sides, and only when
+  `Hello.minor ≥ 2`. The PC uses Pose only if the phone advertised it.
+- On/off is a **new control message** `PoseWanted { on: bool }` (new TLV type, PC → phone,
+  reliable). `ModuleOpen` is not reused: it is phone-initiated and carries audio fields. The PC
+  sends `on: true` when the window becomes visible and `on: false` when it is hidden, minimised
+  or sent to the tray. The phone keeps the last value for the life of the connection (a new
+  connection starts at `false`) and streams only while it is `true` **and** the mic is running.
+  A phone with no usable motion sensor answers `ModuleState{Pose, Unsupported}` once; the PC
+  then shows the figure without live tilt. No other reply: arriving samples are the ack.
+  Nothing is sent for Pose unless wanted (battery, principle 6).
 - Datagram `module 5, kind 0` (PoseSample), little-endian, 24 bytes:
   `seq u16, capture_time_us u64, quat_w i16, quat_x i16, quat_y i16, quat_z i16, motion u8,
   flags u8` (+ the 2-byte module/kind header). Quaternion components scaled by 16384
@@ -85,8 +92,13 @@ remain in `pcphonic-desktop`. The receiver code moves into a library both binari
 
 ### 5.2 Phone
 
+- Read **in Rust**, in the phone engine, through the NDK sensor API (`ASensorManager` and an
+  event queue on the engine's own sensor thread), so 30 samples a second never cross the
+  Kotlin ↔ Rust boundary (CLAUDE.md: only commands and low-rate state cross it). The engine
+  receives `PoseWanted` itself over the connection. `Sensors.kt` (posture, proximity) is
+  unchanged. The NDK FFI is isolated and commented, like the AAudio code.
 - `TYPE_GAME_ROTATION_VECTOR` (gyro + accel, **no magnetometer, no location**), plus the
-  accelerometer already used by posture. If the phone has no game rotation vector, it derives the
+  accelerometer for the motion value. If the phone has no game rotation vector, it derives the
   quaternion from gravity only (no yaw) and sets `flags` bit1 = "no yaw".
 - Sends at 30 Hz (decimated from the sensor rate) only while the module is open and the mic is
   running. No new permission (motion sensors need none).
@@ -124,7 +136,10 @@ ui/                   Svelte 5 + TypeScript + Vite, built into apps/pc
   `show_pairing`.
 - **Mute** is done on the PC, at the output to VB-CABLE, with a 10 ms fade (no click), so it
   works with any phone version. Real-time review applies.
-- Single instance (the existing `instance.rs` rule): opening the app twice focuses the window.
+- The app replaces `pcphonic-desktop run` for daily use, and `/dev-desktop` switches to it.
+  `run` stays as a developer tool. Both share one single-instance lock (moved into the library)
+  and the same port, so they never run at the same time. Opening the app twice focuses the
+  existing window; starting `run` while the app is open fails with a clear message.
 - The data dir, identity, pairing and firewall behaviour are the existing ones; no change.
 
 ## 7. The figure
@@ -137,8 +152,14 @@ ui/                   Svelte 5 + TypeScript + Vite, built into apps/pc
   display-only *situation* (proximity near + moving + muffled voice, the same condition the
   pocket fix uses to refuse Ear) alongside the profile it picked; the figure shows the pocket
   pose while the chain keeps its own profile.
-- **Live phone**: from the quaternion, the drawn phone's in-plane rotation (roll) is exact, and
-  pitch/yaw are shown as foreshortening of the phone rectangle. The forearm and hand follow the
+- **Reference frame**: roll and pitch are taken against gravity (absolute; they never drift).
+  Yaw has no fixed heading in the game rotation vector, so it is **relative**: re-zeroed when the
+  window opens and at every pose change, and shown only as a mild width foreshortening clamped
+  to ±45°. With the "no yaw" flag, yaw is 0.
+- **Live phone**: the drawn phone's in-plane rotation (roll) follows the real one, and pitch
+  shrinks the rectangle's height (a phone tilted flat becomes a thin bar). Live tilt applies in
+  the **hand** and **ear** poses. In table, pocket and far the phone is drawn in the pose's fixed
+  place, and only the motion shake applies. The forearm and hand follow the
   phone through a 2-bone inverse kinematics (upper arm, forearm) within comfortable limits.
   Motion energy adds a subtle shake to the phone (capped). Rendering at the display refresh with
   interpolation between samples so 30 Hz looks smooth.
