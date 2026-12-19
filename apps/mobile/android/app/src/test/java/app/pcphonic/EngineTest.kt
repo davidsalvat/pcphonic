@@ -24,4 +24,12 @@ class EngineTest {
         assertEquals(InputPreset.VOICE_RECOGNITION, rawSourceFor("false"))
         assertEquals(InputPreset.VOICE_RECOGNITION, rawSourceFor(null))
     }
+
+    @Test
+    fun the_default_source_is_the_raw_one_unless_the_developer_chose() {
+        // Device run 2's listening test ranked the raw source first (spec §8 3b.4).
+        assertEquals(InputPreset.UNPROCESSED, presetFor(null, "true"))
+        assertEquals(InputPreset.VOICE_RECOGNITION, presetFor(null, null))
+        assertEquals(InputPreset.VOICE_COMMUNICATION, presetFor(InputPreset.VOICE_COMMUNICATION, "true"))
+    }
 }
