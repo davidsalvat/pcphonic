@@ -33,6 +33,8 @@ rtrb.workspace = true
 audio_thread_priority = { version = "0.35", default-features = false }
 # WAV in and out for `voice-file` (Apache-2.0).
 hound = "3.5.1"
+# Integrated loudness for `listen prepare`, which matches the recordings to -18 LUFS (MIT).
+ebur128 = "0.1.11"
 zeroize.workspace = true
 # %APPDATA%\PCphonic (spec §8.2).
 directories = "6"

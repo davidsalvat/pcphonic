@@ -51,6 +51,34 @@ pub enum Command {
     /// opened (never the speakers). Stop `run`/`pair` first.
     #[command(hide = true)]
     Soak(SoakArgs),
+    /// Listening test: record takes from "CABLE Output" and prepare them for blind listening.
+    /// Never plays anything: it writes WAV files under target/measurements/listening, which you
+    /// open on your own device.
+    #[command(hide = true)]
+    Listen {
+        #[command(subcommand)]
+        action: ListenCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ListenCommand {
+    /// Record "CABLE Output" into target/measurements/listening/<label>.wav (16-bit mono 48 kHz).
+    /// Start `run` in another terminal first.
+    Record(ListenRecordArgs),
+    /// Match every recording to -18 LUFS (peaks at most -1 dBFS) and write shuffled copies
+    /// A.wav, B.wav... with key.json saying which is which, in the same folder.
+    Prepare,
+}
+
+#[derive(Debug, Args)]
+pub struct ListenRecordArgs {
+    /// How long to record.
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..=600))]
+    pub seconds: u32,
+    /// Name of the take (2 to 40 letters, digits, `-` or `_`), e.g. `quiet-unp-on`.
+    #[arg(long)]
+    pub label: String,
 }
 
 #[derive(Debug, Args)]
@@ -615,6 +643,39 @@ mod tests {
             let help = sub.render_long_help().to_string();
             assert!(!help.contains("--output-frames"), "{path:?}: {help}");
         }
+    }
+
+    #[test]
+    fn listen_commands_parse_and_are_hidden() {
+        use clap::CommandFactory as _;
+        let Command::Listen {
+            action: ListenCommand::Record(r),
+        } = parse(&[
+            "listen",
+            "record",
+            "--seconds",
+            "35",
+            "--label",
+            "quiet-unp-on",
+        ])
+        .unwrap()
+        .command
+        else {
+            panic!("listen record expected")
+        };
+        assert_eq!((r.seconds, r.label.as_str()), (35, "quiet-unp-on"));
+        assert!(matches!(
+            parse(&["listen", "prepare"]).unwrap().command,
+            Command::Listen {
+                action: ListenCommand::Prepare
+            }
+        ));
+        assert!(parse(&["listen", "record", "--label", "x1"]).is_err());
+        assert!(parse(&["listen", "record", "--seconds", "30"]).is_err());
+        assert!(parse(&["listen", "record", "--seconds", "0", "--label", "x1"]).is_err());
+        assert!(parse(&["listen", "record", "--seconds", "601", "--label", "x1"]).is_err());
+        let top = Cli::command().render_long_help().to_string();
+        assert!(!top.contains("listen"), "{top}");
     }
 
     #[test]

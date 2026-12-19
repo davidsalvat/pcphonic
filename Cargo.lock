@@ -1533,6 +1533,7 @@ dependencies = [
  "cpal",
  "ctrlc",
  "directories",
+ "ebur128",
  "hound",
  "image",
  "netdev",

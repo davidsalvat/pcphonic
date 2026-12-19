@@ -159,7 +159,7 @@ pub fn process(input: &[f32], cfg: VoiceConfig) -> (Vec<f32>, FileSummary) {
 }
 
 /// Writes 16-bit mono 48 kHz (rounded and saturated like the live output).
-fn write_mono_48k(path: &Path, samples: &[f32]) -> anyhow::Result<()> {
+pub fn write_mono_48k(path: &Path, samples: &[f32]) -> anyhow::Result<()> {
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir).with_context(|| "cannot create the output folder")?;
     }
