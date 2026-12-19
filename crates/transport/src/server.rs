@@ -431,6 +431,19 @@ impl Server {
         Some(addr.ip().to_canonical())
     }
 
+    /// [`Server::mic_local_ip`] and [`Server::mic_peer_ip`] as `(PC, phone)`, read under one
+    /// lock so both belong to the same connection (a takeover between two separate reads
+    /// would pair the old connection's address with the new one's). `None` without a
+    /// streaming phone or when the platform does not give the local address. Personal data:
+    /// never log it.
+    pub fn mic_addrs(&self) -> Option<(IpAddr, IpAddr)> {
+        let reg = lock(&self.shared.reg);
+        let owner = reg.owner.as_ref().filter(|o| o.open.is_some())?;
+        let conn = &reg.phones.get(&owner.fp)?.conn;
+        let local = conn.local_ip()?.to_canonical();
+        Some((local, conn.remote_address().ip().to_canonical()))
+    }
+
     /// Datagrams dropped: before `Ready`, unknown or unopened modules, or not from the Mic owner.
     /// Pongs to the PC's own liveness pings are not counted.
     pub fn dropped_datagrams(&self) -> u64 {

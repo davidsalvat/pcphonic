@@ -567,7 +567,7 @@ impl Control {
     /// listed interface has (a cable plugged in since the last listing) lists them again. A
     /// new path bumps [`NetShared::path`]. The addresses are never logged.
     fn publish_route(&mut self, fresh: bool) {
-        let addrs = self.server.mic_local_ip().zip(self.server.mic_peer_ip());
+        let addrs = self.server.mic_addrs();
         if new_path(self.mic_addrs, addrs) {
             self.shared.path.fetch_add(1, Ordering::Relaxed);
         }

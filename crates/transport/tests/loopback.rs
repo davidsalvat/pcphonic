@@ -1378,6 +1378,7 @@ async fn mic_local_ip_is_the_address_the_owner_reached() {
     let pc = start_pc(trusted(&[&phone]), |_| {});
     let (_ep, mut s) = connect(&pc, &phone).await;
     assert_eq!(pc.server.mic_local_ip(), None, "nobody owns the Mic yet");
+    assert_eq!(pc.server.mic_addrs(), None);
     assert_eq!(pc.server.mic_peer_ip(), None);
     s.open_mic(mic_open()).await.unwrap();
     expect_mic(&mut s, ModState::Open).await;
@@ -1386,10 +1387,13 @@ async fn mic_local_ip_is_the_address_the_owner_reached() {
     // The phone's own address (canonical IPv4 too): the route icon compares it with the
     // interface's gateway to tell a phone's USB tethering from a dock's network port.
     assert_eq!(pc.server.mic_peer_ip(), loopback);
+    // Both ends from one snapshot (Review N1: two separate reads could straddle a takeover).
+    assert_eq!(pc.server.mic_addrs(), loopback.zip(loopback));
     s.close_mic().await;
     assert!(
         eventually(SHORT, || pc.server.mic_local_ip().is_none()
-            && pc.server.mic_peer_ip().is_none())
+            && pc.server.mic_peer_ip().is_none()
+            && pc.server.mic_addrs().is_none())
         .await,
         "the Mic is free again"
     );
