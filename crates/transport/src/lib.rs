@@ -39,6 +39,7 @@ pub mod mdns;
 pub mod probe;
 pub mod race;
 pub mod reconnect;
+pub mod scheduler;
 pub mod server;
 pub mod socket;
 pub mod trust;
