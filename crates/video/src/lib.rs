@@ -10,7 +10,9 @@
 //! data count `k`, `fec_count` the parity count `m`, and `frag_index` is `0..k` for data and
 //! `k..k + m` for parity. [`fragment::FLAG_KEYFRAME`] marks a recovery point (an IDR, or the last
 //! frame of an intra-refresh wave); [`fragment::FLAG_END_OF_FRAME`] is set on index `n − 1` and
-//! the receiver never depends on it.
+//! the receiver never depends on it. The sender numbers access units consecutively (`frame_id + 1`
+//! per encoded frame, also for one it could not send): the receiver counts every skipped id as
+//! a lost frame.
 //!
 //! **Real time.** After `new()` (which allocates and warms up), the per-frame and per-fragment
 //! calls never allocate, lock, log or do I/O (proven by `tests/alloc.rs`). **No clock reads:**

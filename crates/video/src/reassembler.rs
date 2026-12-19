@@ -22,7 +22,10 @@ pub const RESYNC_FRAMES: u32 = 300;
 
 const S: usize = MAX_FRAGMENT_PAYLOAD;
 const SLOT_BYTES: usize = (MAX_DATA_FRAGMENTS + MAX_PARITY_FRAGMENTS) * S;
-const EVENT_CAP: usize = 2 * REASSEMBLY_SLOTS;
+/// Room for a whole gap of lost frames plus every slot closing at once.
+const EVENT_CAP: usize = RESYNC_FRAMES as usize + 2 * REASSEMBLY_SLOTS;
+const CLOSED_BITS: usize = 512;
+const CLOSED_WORDS: usize = CLOSED_BITS / 64;
 
 /// What happened to one pushed fragment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -118,6 +121,8 @@ pub struct Reassembler {
     fec: FecDecoder,
     newest_delivered: Option<u32>,
     stray: Option<u32>,
+    /// Frames newer than `newest_delivered` already reported lost (bit `id % 512`).
+    closed: [u64; CLOSED_WORDS],
     events: [FrameClose; EVENT_CAP],
     ev_head: usize,
     ev_len: usize,
@@ -155,6 +160,7 @@ impl Reassembler {
             fec: FecDecoder::new(),
             newest_delivered: None,
             stray: None,
+            closed: [0; CLOSED_WORDS],
             events: [FrameClose::Lost { frame_id: 0 }; EVENT_CAP],
             ev_head: 0,
             ev_len: 0,
@@ -283,6 +289,7 @@ impl Reassembler {
         }
         self.newest_delivered = None;
         self.stray = None;
+        self.closed = [0; CLOSED_WORDS];
     }
 
     pub fn newest_delivered(&self) -> Option<u32> {
@@ -363,7 +370,40 @@ impl Reassembler {
         slot.au_len = au_len;
         slot.completed_at_us = now_us;
         let keyframe = slot.header.flags & FLAG_KEYFRAME != 0;
-        // Newest frame wins: every older incomplete frame is abandoned now.
+        // Every frame between the newest delivered one and this one is now lost: incomplete
+        // ones are abandoned (newest frame wins), and frames that never arrived at all (a burst
+        // ate every fragment) are counted here, once each, in frame order. A jump of
+        // `RESYNC_FRAMES` or more is a new position, not a loss.
+        if let Some(prev) = self.newest_delivered {
+            let gap = frame_distance(id, prev);
+            if gap > 0 && gap < i64::from(RESYNC_FRAMES) {
+                for step in 1..gap as u32 {
+                    let missing = prev.wrapping_add(step);
+                    match self
+                        .slots
+                        .iter()
+                        .position(|s| s.held() && s.frame_id() == missing)
+                    {
+                        Some(j) if matches!(self.slots[j].state, State::Filling { .. }) => {
+                            self.abandon(&mut [j]);
+                        }
+                        Some(_) => {}
+                        None if !self.closed_get(missing) => {
+                            self.event(FrameClose::Lost { frame_id: missing });
+                        }
+                        None => {}
+                    }
+                }
+                for step in 1..=gap as u32 {
+                    self.closed_clear(prev.wrapping_add(step));
+                }
+            } else {
+                self.closed = [0; CLOSED_WORDS];
+            }
+        } else {
+            self.closed = [0; CLOSED_WORDS];
+        }
+        // Any other older incomplete frame is abandoned too.
         let mut older = [0usize; REASSEMBLY_SLOTS];
         let mut n = 0;
         for (j, s) in self.slots.iter().enumerate() {
@@ -442,7 +482,32 @@ impl Reassembler {
         slot.state = State::Empty;
     }
 
+    /// Bit of frame `id` in the closed window (ids just after the newest delivered frame).
+    fn closed_bit(id: u32) -> (usize, u64) {
+        let b = id as usize % CLOSED_BITS;
+        (b / 64, 1u64 << (b % 64))
+    }
+
+    fn closed_get(&self, id: u32) -> bool {
+        let (w, b) = Self::closed_bit(id);
+        self.closed[w] & b != 0
+    }
+
+    fn closed_clear(&mut self, id: u32) {
+        let (w, b) = Self::closed_bit(id);
+        self.closed[w] &= !b;
+    }
+
     fn event(&mut self, ev: FrameClose) {
+        // Remember losses of frames newer than the newest delivered one, so a later completion
+        // does not count them again as never arrived.
+        if let (FrameClose::Lost { frame_id }, Some(prev)) = (ev, self.newest_delivered) {
+            let ahead = frame_distance(frame_id, prev);
+            if ahead > 0 && ahead < CLOSED_BITS as i64 {
+                let (w, b) = Self::closed_bit(frame_id);
+                self.closed[w] |= b;
+            }
+        }
         if self.ev_len == EVENT_CAP {
             self.ev_head = (self.ev_head + 1) % EVENT_CAP;
             self.ev_len -= 1;
@@ -622,6 +687,46 @@ mod tests {
         );
         assert_eq!(push(&mut r, &one[1], 0), PushOutcome::Late);
         assert_eq!(r.newest_delivered(), Some(2));
+    }
+
+    #[test]
+    fn wholly_lost_frames_are_counted_once() {
+        let mut f = Fragmenter::new(0);
+        let mut r = Reassembler::new(0);
+        let all = |r: &mut Reassembler, f: &mut Fragmenter, id: u32, now: u64| {
+            for o in &frags(f, id, 3000, false, 10) {
+                push(r, o, now);
+            }
+        };
+        all(&mut r, &mut f, 1, 0);
+        // Frame 2 never arrives at all; frame 3 arrives partly and times out; frame 4 never
+        // arrives; frame 5 arrives partly; frame 6 completes.
+        let three = frags(&mut f, 3, 3000, false, 10);
+        push(&mut r, &three[0], 0);
+        r.tick(FRAME_TIMEOUT_US);
+        let five = frags(&mut f, 5, 3000, false, 10);
+        push(&mut r, &five[0], FRAME_TIMEOUT_US);
+        all(&mut r, &mut f, 6, FRAME_TIMEOUT_US);
+        let lost = |frame_id| FrameClose::Lost { frame_id };
+        let delivered = |frame_id| FrameClose::Delivered {
+            frame_id,
+            keyframe: false,
+            recovered: 0,
+        };
+        assert_eq!(
+            events(&mut r),
+            [
+                delivered(1),
+                lost(3),
+                lost(2),
+                lost(4),
+                lost(5),
+                delivered(6)
+            ]
+        );
+        // A jump of RESYNC_FRAMES or more is a new position, not a loss.
+        all(&mut r, &mut f, 6 + RESYNC_FRAMES + 1, FRAME_TIMEOUT_US);
+        assert_eq!(events(&mut r), [delivered(6 + RESYNC_FRAMES + 1)]);
     }
 
     #[test]
