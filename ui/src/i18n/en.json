@@ -1,6 +1,11 @@
 {
   "app": { "name": "PCphonic" },
   "tray": { "open": "Open", "quit": "Quit" },
+  "startError": {
+    "cableMissing": "Something is missing on your computer for Discord to hear you.",
+    "alreadyOpen": "PCphonic is already open in another window. Close it and try again.",
+    "other": "PCphonic could not start. Close the app and open it again."
+  },
   "hint": {
     "noNetwork": "Connect your computer to your wifi to see the code.",
     "firewallMaybe": "Windows may be blocking PCphonic. Set your wifi as a private network.",

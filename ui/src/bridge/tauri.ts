@@ -6,6 +6,7 @@ import type {
   PhoneShapeInfo,
   PoseReading,
   PositionChoice,
+  StartError,
   UiSnapshot,
   Unsubscribe,
 } from "./types";
@@ -54,5 +55,7 @@ export function tauriBridge(): Bridge {
     phones: () => invoke<PhoneEntry[]>("phones"),
     phoneShape: () => invoke<PhoneShapeInfo | null>("phone_shape"),
     pairingUri: () => invoke<string | null>("pairing_uri"),
+    startError: () => invoke<StartError | null>("start_error"),
+    onStartError: (cb: (e: StartError) => void) => subscribe<StartError>("startError", cb),
   };
 }

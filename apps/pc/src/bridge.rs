@@ -8,11 +8,34 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
+use pcphonic_desktop::devices::SetupError;
 use pcphonic_desktop::{
     Connection, Hint, PairingView, PhoneEntry, PhoneKey, PhoneShapeInfo, PoseReading, Position,
     PositionChoice, ReceiverConfig, ReceiverHandle, UiSnapshot,
 };
+use serde::Serialize;
 use serde_json::json;
+
+/// Why the receiver could not start, for the window (`{ key }`, an i18n key).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct StartError {
+    pub key: &'static str,
+}
+
+/// The i18n key that explains a failed start: VB-CABLE missing or unusable, another PCphonic
+/// (the app or the console tool) already open on the same folder, or anything else.
+pub fn start_error_key(e: &anyhow::Error) -> &'static str {
+    if e.chain().any(|c| c.downcast_ref::<SetupError>().is_some()) {
+        "startError.cableMissing"
+    } else if e
+        .chain()
+        .any(|c| c.to_string() == pcphonic_desktop::ALREADY_RUNNING)
+    {
+        "startError.alreadyOpen"
+    } else {
+        "startError.other"
+    }
+}
 
 /// Sends an event to the window (an `AppHandle` in the app, a recorder in tests). Must return
 /// quickly: the receiver's control thread calls it.
@@ -118,23 +141,45 @@ impl PairingView for AppView {
 
 /// The running receiver and what the window asked of it.
 pub struct Bridge {
-    /// `None` once the app has stopped it.
+    /// `None` when it could not start, or once the app has stopped it.
     handle: RwLock<Option<ReceiverHandle>>,
+    /// Why it could not start (the window explains it; the app stays open).
+    start_error: Option<StartError>,
     view: Arc<AppView>,
     /// The pose is wanted now (the window can be seen).
     wanted: AtomicBool,
 }
 
 impl Bridge {
-    /// Starts the receiver; its pairing code and hints go to `out`.
-    pub fn start(cfg: ReceiverConfig, out: Arc<dyn Emit>) -> anyhow::Result<Self> {
+    /// Starts the receiver; its pairing code and hints go to `out`. A failed start is kept in
+    /// [`start_error`](Self::start_error) (and logged), never fatal: every command is then
+    /// a harmless no-op.
+    pub fn start(cfg: ReceiverConfig, out: Arc<dyn Emit>) -> Self {
         let view = Arc::new(AppView::new(out));
-        let handle = pcphonic_desktop::start(cfg, Arc::clone(&view) as Arc<dyn PairingView>)?;
-        Ok(Self {
-            handle: RwLock::new(Some(handle)),
+        let (handle, start_error) =
+            match pcphonic_desktop::start(cfg, Arc::clone(&view) as Arc<dyn PairingView>) {
+                Ok(h) => (Some(h), None),
+                Err(e) => {
+                    tracing::error!("the receiver could not start: {e:#}");
+                    (
+                        None,
+                        Some(StartError {
+                            key: start_error_key(&e),
+                        }),
+                    )
+                }
+            };
+        Self {
+            handle: RwLock::new(handle),
+            start_error,
             view,
             wanted: AtomicBool::new(false),
-        })
+        }
+    }
+
+    /// Why the receiver could not start; `None` when it runs (or ran).
+    pub fn start_error(&self) -> Option<StartError> {
+        self.start_error
     }
 
     /// Runs `f` on the receiver; `None` once it is stopped.
@@ -225,6 +270,7 @@ mod tests {
     use std::thread;
     use std::time::{Duration, Instant};
 
+    use pcphonic_desktop::devices::SetupError;
     use pcphonic_desktop::{DataDir, OutputChoice, RunArgs};
     use pcphonic_proto::PAIRING_BASE;
 
@@ -304,6 +350,62 @@ mod tests {
         );
     }
 
+    fn scratch_config(dir: &tempfile::TempDir) -> ReceiverConfig {
+        ReceiverConfig {
+            data_dir: DataDir::at(dir.path().join("PCphonic")),
+            run: RunArgs {
+                port: 0,
+                ..RunArgs::default()
+            },
+            pairing: false,
+            output: OutputChoice::Null,
+            console: false,
+        }
+    }
+
+    #[test]
+    fn start_failure_keeps_the_app_open_with_a_key() {
+        // The classification.
+        let cable = anyhow::Error::from(SetupError::CableMissing).context("starting");
+        assert_eq!(start_error_key(&cable), "startError.cableMissing");
+        let open = anyhow::anyhow!(pcphonic_desktop::ALREADY_RUNNING);
+        assert_eq!(start_error_key(&open), "startError.alreadyOpen");
+        assert_eq!(
+            start_error_key(&anyhow::anyhow!("cannot bind")),
+            "startError.other"
+        );
+
+        // A receiver already holds this data folder: the bridge still exists and says why.
+        let dir = tempfile::tempdir().unwrap();
+        let first = pcphonic_desktop::start(
+            scratch_config(&dir),
+            Arc::new(AppView::new(Arc::new(Recorder::default()))),
+        )
+        .unwrap();
+        let rec = Arc::new(Recorder::default());
+        let bridge = Bridge::start(scratch_config(&dir), Arc::clone(&rec) as Arc<dyn Emit>);
+        assert_eq!(
+            bridge.start_error(),
+            Some(StartError {
+                key: "startError.alreadyOpen"
+            })
+        );
+        // Every command is harmless without a receiver.
+        assert_eq!(bridge.snapshot(), None);
+        bridge.set_mute(true);
+        assert!(bridge.set_position("ear").is_ok());
+        bridge.set_denoise(false);
+        bridge.compare(true);
+        bridge.open_pairing();
+        assert!(bridge.phones().is_empty());
+        assert_eq!(bridge.phone_shape(), None);
+        assert_eq!(bridge.pairing_uri(), None);
+        assert_eq!(bridge.latest_pose(), None);
+        bridge.window_seen(true, false, true);
+        bridge.shutdown().unwrap();
+        first.shutdown().unwrap();
+    }
+
     #[test]
     fn opens_with_no_paired_phone() {
         let dir = tempfile::tempdir().unwrap();
@@ -319,7 +421,8 @@ mod tests {
             console: false,
         };
         let rec = Arc::new(Recorder::default());
-        let bridge = Bridge::start(cfg, Arc::clone(&rec) as Arc<dyn Emit>).unwrap();
+        let bridge = Bridge::start(cfg, Arc::clone(&rec) as Arc<dyn Emit>);
+        assert_eq!(bridge.start_error(), None);
         let t0 = Instant::now();
         let uri = loop {
             if let Some(uri) = bridge.pairing_uri() {

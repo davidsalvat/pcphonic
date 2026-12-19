@@ -3238,6 +3238,7 @@ dependencies = [
  "anyhow",
  "pcphonic-desktop",
  "pcphonic-proto",
+ "serde",
  "serde_json",
  "sys-locale",
  "tauri",

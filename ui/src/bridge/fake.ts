@@ -4,6 +4,7 @@ import {
   type PhoneEntry,
   type PhoneShapeInfo,
   type PoseReading,
+  type StartError,
   type UiSnapshot,
 } from "./types";
 
@@ -23,6 +24,7 @@ export interface FakeOptions {
   phones?: PhoneEntry[];
   shape?: PhoneShapeInfo | null;
   pairingUri?: string | null;
+  startError?: StartError | null;
 }
 
 export interface FakeBridge extends Bridge {
@@ -79,5 +81,7 @@ export function fakeBridge(script: Step[], options: FakeOptions = {}): FakeBridg
     phones: async () => options.phones ?? [],
     phoneShape: async () => options.shape ?? null,
     pairingUri: async () => options.pairingUri ?? null,
+    startError: async () => options.startError ?? null,
+    onStartError: () => () => {},
   };
 }

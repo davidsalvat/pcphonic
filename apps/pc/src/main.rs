@@ -30,7 +30,7 @@ use tauri::ipc::Channel;
 use tauri::{AppHandle, Emitter as _, Manager as _, RunEvent, State, WebviewWindowBuilder, Wry};
 use tracing::warn;
 
-use crate::bridge::{Bridge, Emit, TrayState, tray_state};
+use crate::bridge::{Bridge, Emit, StartError, TrayState, tray_state};
 
 /// The window's label in `tauri.conf.json`.
 const MAIN: &str = "main";
@@ -130,6 +130,11 @@ fn pairing_uri(app: State<'_, Arc<App>>) -> Option<String> {
 }
 
 #[tauri::command]
+fn start_error(app: State<'_, Arc<App>>) -> Option<StartError> {
+    app.bridge.start_error()
+}
+
+#[tauri::command]
 fn subscribe_pose(app: State<'_, Arc<App>>, channel: Channel<PoseReading>) {
     match app.pose.lock() {
         Ok(mut p) => *p = Some(channel),
@@ -166,15 +171,17 @@ fn open_window(handle: &AppHandle<Wry>) {
 fn snapshot_loop(handle: AppHandle<Wry>, app: Arc<App>) {
     let mut shown: Option<TrayState> = None;
     while !app.quitting.load(Ordering::Relaxed) {
-        if let Some(snap) = app.bridge.snapshot() {
-            let state = tray_state(&snap);
-            if shown != Some(state)
-                && let Some(tray) = handle.tray_by_id(tray::TRAY_ID)
-                && let Ok(icon) = tray::icon(state)
-                && tray.set_icon(Some(icon)).is_ok()
-            {
-                shown = Some(state);
-            }
+        let snap = app.bridge.snapshot();
+        // No receiver (it could not start): red until the user fixes it and reopens the app.
+        let state = snap.as_ref().map_or(TrayState::Bad, tray_state);
+        if shown != Some(state)
+            && let Some(tray) = handle.tray_by_id(tray::TRAY_ID)
+            && let Ok(icon) = tray::icon(state)
+            && tray.set_icon(Some(icon)).is_ok()
+        {
+            shown = Some(state);
+        }
+        if let Some(snap) = snap {
             let _ = handle.emit("snapshot", snap);
         }
         thread::sleep(SNAPSHOT_EVERY);
@@ -242,8 +249,9 @@ fn run() -> anyhow::Result<()> {
                 .ok()
                 .and_then(|mut c| c.take())
                 .context("the app was set up twice")?;
-            // The receiver starts before the window.
-            let bridge = Bridge::start(cfg, Arc::new(WindowEvents(handle.clone())))?;
+            // The receiver starts before the window. If it cannot, the window opens anyway and
+            // explains why (`start_error`); the app never exits silently.
+            let bridge = Bridge::start(cfg, Arc::new(WindowEvents(handle.clone())));
             let app = Arc::new(App {
                 bridge,
                 pose: Mutex::new(None),
@@ -262,6 +270,9 @@ fn run() -> anyhow::Result<()> {
                 .clone();
             WebviewWindowBuilder::from_config(&handle, &config)?.build()?;
             window_seen(&handle);
+            if let Some(e) = app.bridge.start_error() {
+                let _ = handle.emit("startError", e);
+            }
             {
                 let (handle, app) = (handle.clone(), Arc::clone(&app));
                 thread::Builder::new()
@@ -296,6 +307,7 @@ fn run() -> anyhow::Result<()> {
             phone_shape,
             pairing_uri,
             subscribe_pose,
+            start_error,
         ])
         .build(tauri::generate_context!())
         .context("the window could not be opened")?;

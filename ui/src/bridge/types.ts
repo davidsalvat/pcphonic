@@ -56,6 +56,10 @@ export interface PhoneEntry {
 
 export type Unsubscribe = () => void;
 
+export interface StartError {
+  key: "startError.cableMissing" | "startError.alreadyOpen" | "startError.other";
+}
+
 export interface Bridge {
   onSnapshot(cb: (s: UiSnapshot) => void): Unsubscribe;
   onPose(cb: (p: PoseReading) => void): Unsubscribe;
@@ -69,6 +73,9 @@ export interface Bridge {
   phoneShape(): Promise<PhoneShapeInfo | null>;
   /** The pairing code to draw as a QR, or null while none is open. */
   pairingUri(): Promise<string | null>;
+  /** Why the PC side could not start (an i18n key under `startError.`), or null. */
+  startError(): Promise<StartError | null>;
+  onStartError(cb: (e: StartError) => void): Unsubscribe;
 }
 
 export const emptySnapshot: UiSnapshot = {

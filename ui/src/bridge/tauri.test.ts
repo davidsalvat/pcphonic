@@ -84,3 +84,18 @@ describe("tauriBridge", () => {
     expect((subs[0].args as { channel: unknown }).channel).toBeDefined();
   });
 });
+
+describe("tauriBridge start error", () => {
+  afterEach(() => clearMocks());
+
+  it("start_error_is_queried_and_announced", async () => {
+    recordIPC({ start_error: { key: "startError.alreadyOpen" } });
+    const bridge = tauriBridge();
+    await expect(bridge.startError()).resolves.toEqual({ key: "startError.alreadyOpen" });
+    const got: string[] = [];
+    bridge.onStartError((e) => got.push(e.key));
+    await tick();
+    await emit("startError", { key: "startError.cableMissing" });
+    expect(got).toEqual(["startError.cableMissing"]);
+  });
+});

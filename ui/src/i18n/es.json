@@ -1,6 +1,11 @@
 {
   "app": { "name": "PCphonic" },
   "tray": { "open": "Abrir", "quit": "Salir" },
+  "startError": {
+    "cableMissing": "Falta una pieza en el ordenador para que Discord te oiga.",
+    "alreadyOpen": "PCphonic ya está abierto en otra ventana. Ciérrala y vuelve a intentarlo.",
+    "other": "PCphonic no ha podido arrancar. Cierra la app y vuelve a abrirla."
+  },
   "hint": {
     "noNetwork": "Conecta el ordenador a tu wifi para ver el código.",
     "firewallMaybe": "Puede que Windows esté bloqueando PCphonic. Marca tu wifi como red privada.",
