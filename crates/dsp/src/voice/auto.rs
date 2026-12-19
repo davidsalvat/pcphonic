@@ -99,6 +99,9 @@ pub const HOLD_FRAMES: u64 = 200;
 pub const FAR_QUIET_FRAMES: u64 = 500;
 /// Speech below this level (input RMS over the last second's speech frames) is quiet, dBFS.
 pub const QUIET_SPEECH_DBFS: f32 = -45.0;
+/// A speech reading below this level is a stray breath, tap or noise, not speech from afar: it
+/// counts as no speech (device run 2, D4), dBFS.
+pub const QUIET_FLOOR_DBFS: f32 = -65.0;
 /// Speech above this level for [`HOLD_FRAMES`] leaves Far (3 dB of hysteresis), dBFS.
 pub const LOUD_SPEECH_DBFS: f32 = -42.0;
 /// A voice at or above this level (the same speech-level meter as [`QUIET_SPEECH_DBFS`]) is
@@ -258,11 +261,20 @@ impl AutoProfile {
         }
         // Lying flat and still is a table, face up or face down (near): a phone at the ear is
         // held, not lying flat. On a table the speech level runs two timers: quiet (below
-        // -45 dBFS) to enter Far, loud (above -42 dBFS) to leave it. A second without speech
-        // (NaN) neither starts nor ends them; a Moving frame pauses them (this is called once
-        // per frame); any other posture clears them.
+        // -45 dBFS) to enter Far, loud (above -42 dBFS) to leave it. A frame without speech (NaN,
+        // or a reading below `QUIET_FLOOR_DBFS`) neither starts nor ends them and pauses the quiet
+        // one: Far needs 5 s of quiet speech, not one stray reading and silence (D4). A Moving
+        // frame pauses both (this is called once per frame); any other posture clears them.
+        let speech_rms_dbfs = if speech_rms_dbfs >= QUIET_FLOOR_DBFS {
+            speech_rms_dbfs
+        } else {
+            f32::NAN
+        };
         match s.posture {
             Some(Posture::LyingStill) => {
+                if !speech_rms_dbfs.is_finite() {
+                    self.quiet_since = self.quiet_since.map(|t| t.saturating_add(1));
+                }
                 if speech_rms_dbfs.is_finite() {
                     if speech_rms_dbfs < QUIET_SPEECH_DBFS {
                         self.quiet_since.get_or_insert(now_frames);
@@ -697,6 +709,24 @@ mod tests {
     }
 
     #[test]
+    fn silence_after_a_stray_quiet_reading_stays_table() {
+        // Device run 2 (D4): a phone left on the table in silence went to Far 5 s after one
+        // stray reading (a breath or a tap, -70 dBFS) followed by seconds without speech.
+        let mut a = AutoProfile::new();
+        a.set_current(ProfileId::Table);
+        let mut now = 0;
+        let s = state(Some(false), Some(Posture::LyingStill));
+        assert!(run(&mut a, &mut now, 100, s, 0.0, -70.0).is_empty());
+        assert!(run(&mut a, &mut now, 3_000, s, 0.0, NAN).is_empty());
+        // A reading below the noise floor is not speech from afar, even held for long.
+        assert!(run(&mut a, &mut now, 1_000, s, 0.0, QUIET_FLOOR_DBFS - 1.0).is_empty());
+        // One second of quiet speech and long silence: still Table.
+        assert!(run(&mut a, &mut now, 100, s, 0.0, -50.0).is_empty());
+        assert!(run(&mut a, &mut now, 3_000, s, 0.0, NAN).is_empty());
+        assert_eq!(a.current(), ProfileId::Table);
+    }
+
+    #[test]
     fn table_and_quiet_5_s_is_far() {
         let mut a = AutoProfile::new();
         let mut now = 0;
@@ -717,13 +747,13 @@ mod tests {
             [(start + HOLD_FRAMES, ProfileId::Table)]
         );
         // 4.99 s of quiet speech is not enough; a second without speech (NaN) neither starts
-        // nor ends the quiet time.
+        // nor ends the quiet time, and it does not count towards it (device run 2, D4).
         let start = now;
         assert!(run(&mut a, &mut now, 399, s, 0.0, -50.0).is_empty());
         assert!(run(&mut a, &mut now, 100, s, 0.0, NAN).is_empty());
         assert_eq!(
-            run(&mut a, &mut now, 10, s, 0.0, -50.0),
-            [(start + FAR_QUIET_FRAMES, ProfileId::Far)]
+            run(&mut a, &mut now, 110, s, 0.0, -50.0),
+            [(start + FAR_QUIET_FRAMES + 100, ProfileId::Far)]
         );
         // A loud reading restarts the 5 s.
         let mut a = AutoProfile::new();
