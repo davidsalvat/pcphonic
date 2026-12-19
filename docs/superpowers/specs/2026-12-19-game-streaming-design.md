@@ -8,13 +8,17 @@ and speaker mode (sibling session). No product code, no proto change, nothing ca
 
 Rulings in this document are marked **Ruling:** (my calls, open to correction). Decisions only the user can make are
 marked **Decision D1–D9** and collected in §12 (there is no decision "D7": that name belongs to the phase-3 wifi
-clumping finding, cited as [D7]). Facts about platform APIs are cited in §18; where a source was thin or anecdotal it
+clumping finding, cited as [D7]). Facts about platform APIs are cited in §19; where a source was thin or anecdotal it
 says so, and the item becomes a spike (§11, stage G0) rather than an assumption.
 
 **Revision 2 (2026-12-19, user request):** adds two more receivers of the same stream — **TVs** (§14) and **cars:
 Android Auto and Android Automotive** (§15) — a catalogue of **latency tricks** (§16) and the **"do nothing" setup**
 (§17). The user's words: lowest possible latency on both, every trick including unusual ones, and for the user it must
 feel natural: ideally nothing to do, otherwise ultra-basic instructions.
+
+**Revision 3 (2026-12-19, the user's answers to D6, D8, D9, §12.1):** start with the user's own TV; any screen to any
+screen with the best path picked automatically and the phone as remote, not as video relay (§18); the passenger must
+be able to play while driving (§18.5: on their own phone or tablet, never on the car's central screen).
 
 ---
 
@@ -432,7 +436,10 @@ does not: game streaming is foreground only). `/review-permissions` checks it.
 | **G3 Play on the phone** | G1 + G2 together; touch as clicks; on-screen controller over the image | G1, G2 | 30 min session without stuck input or focus leaks (scripted focus-change tests) |
 | **G4 Keyboard and mouse** | `Input` module, foreground guard, blocked combos | G3 | security review passes; red-team list of §6.4 replayed |
 | **G5 Hard games** | Approach C virtual display for exclusive fullscreen | own driver | named games that failed in G0 work |
-| **TV1 TV as the screen** (parallel to G3) | Android TV / Google TV / Fire TV app; TV pairing by QR (§14.5); phone becomes the controller; minimal post-processing (ALLM); launch from the phone via Cast Connect where available | G2 | §8 TV row met on one Google TV and one Fire TV; no step beyond install + one scan |
+| **TV1 TV as the screen** (parallel to G3) | An app for **the user's own TV platform first** (D6); TV pairing by QR (§14.5); phone becomes the controller; minimal post-processing (ALLM); launch from the phone where the platform allows | G2 | §8 TV row met on the user's TV; no step beyond install + one scan |
+| **ANY1 Best path, automatically** (with TV1) | Devices of the home trust each other after one introduction; each flow (video, sound, controller) picks and re-picks its path: same network, Wi‑Fi Direct, PC hotspot, through the phone (§18) | TV1 | PC → TV goes direct when possible; a path switch shows no visible gap; the phone carries no video when a direct path exists |
+| **ANY2 Any screen to any screen** | Phone → TV, TV → phone, TV → PC, PC → TV, phone → PC (§18.4) | ANY1 | each direction works with one tap and its system consent |
+| **CAR-P Passenger play** | The passenger's own phone/tablet as the receiver, away from home through the relay (§18.5) | G3, away-from-home connection | playable on mobile data with honest copy about data use |
 | **CAR1 Parked play on Android Auto** (after G3) | The phone app declared in the Games parked category; stops and goes silent when the car moves | G3, D9; phone on Android 15+ | Play review passes; image and touch work parked; blocked on moving, audio stops |
 | **TV2 Web TVs** (after G5, only if D6 says so) | Samsung (Tizen WASM player) and/or LG (webOS) packaged apps | TV1, G0-style spike per platform | measured ≤ 120 ms on one model per brand |
 | **CAR2 Android Automotive** (with G6) | Same TV app as a Games/Video parked app on cars with Google built in | TV1, away-from-home relay if not on home wifi | parked play on one AAOS car or the emulator |
@@ -465,6 +472,19 @@ there.
    game-streaming app in the car Games category is uncertain, and the image is ~100–180 ms behind)? (b) Offer the PC's
    sound as a car media app while driving (allowed, but of limited use)? Proposal: (a) yes, after G3, as an extra;
    (b) only if speaker mode wants it; never video while moving (not allowed, and we would not want it).
+
+### 12.1 The user's answers (2026-12-19)
+
+- **D6 — answered:** start with **one TV, the user's own**, so it can be tested at home; the goal is every TV later.
+  TV1 targets that TV's platform first (model to be confirmed by the user, §11); TV2 (other platforms) follows.
+- **D8 — answered:** an **administrator phone is enough** to add a TV. The user goes further: after the scan, the
+  devices must find **on their own** the best way to talk to each other (same network, Wi‑Fi Direct, whatever gives the
+  lowest delay), and the phone should only be the "configurator + controller" (and relay a gamepad when that is best),
+  **not** a relay of the video, unless that is what works best at that moment. Everything dynamic. And streaming must
+  work **between any two screens at any time**: phone → TV, TV → phone, TV → PC, PC → TV. Designed in §18.
+- **D9 — answered "no", with a conflict still open:** the user rejects "never video while moving" because **the
+  passenger (copilot) must be able to play while driving**. What the platforms allow is in §18.5; in short, the car's
+  own central screen cannot show it while moving, but the passenger's phone or tablet can. To confirm with the user.
 
 ## 13. Risks
 
@@ -652,7 +672,74 @@ What PCphonic does on its own, and the few lines that remain for the user (all s
 
 **Ruling:** no setup screen before the first game on any receiver; every hint appears once, at the moment it matters.
 
-## 18. Sources (checked 2026-12-19)
+## 18. Any screen to any screen, over the best path (user's answer to D8)
+
+### 18.1 Model
+- The PC, the phones and the TVs form one **home**: devices that trust each other. Each device offers **sources** (the
+  PC's shared app window, a screen, game sound, a gamepad attached to it, a microphone) and **sinks** (a display, a
+  speaker, the PC's virtual gamepad, the PC's virtual microphone).
+- A session is a set of **flows**, each from one source to one sink: for "play on the TV", PC window → TV display,
+  game sound → TV speaker, gamepad on the phone → PC virtual gamepad. Each flow is routed **on its own**.
+- The phone is the **remote**: it starts, stops and redirects flows. It carries a flow itself only when it is the
+  source or sink (its own screen, its own gamepad), or when relaying through it is measured to be the best path.
+
+### 18.2 Trust between all devices (extends §14.5; flag `/review-security`)
+- Phase 2 trust is a star (each phone ↔ the PC). Any-to-any needs **pairwise trust** without a CA (principle 5 keeps
+  "no CA, no cloud"): when an administrator phone adds a device, it **introduces** it over its existing trusted links
+  to every device of the home; each pair stores the other's pinned key. One scan, no extra step.
+- The PC keeps the **home list** and is the authority for removals: "Olvidar" on the PC (or on an administrator
+  phone) is sent to every device, which drops that key. A device that was off learns it on next contact with any
+  device of the home.
+- Permissions (§6) stay on the PC for everything that touches the PC (its windows, its input). A flow between two
+  non-PC devices (phone → TV) needs consent on the **source** device only, as today with casting.
+
+### 18.3 Picking the path, and switching it live
+- **Candidates per flow:** same home network (wifi or Ethernet); **Wi‑Fi Direct** between Android devices
+  (phone ↔ TV); the **PC's own hotspot**; USB cable; **through the phone** (two radio hops); the away-from-home relay.
+- **Measure, then choose:** each candidate gets probes (round trip, jitter, loss, a short throughput burst), like the
+  phase-2 address race (`crates/transport/src/race.rs`). Score = delay first (p95), then loss, then battery. Through-
+  the-phone is penalized: the phone's radio would receive and resend every packet, halving air time.
+- **Keep watching:** alternatives are re-probed at a low rate during the session; a better path must win by a margin
+  for a few seconds before switching (no flapping). Switch is **make-before-break**: the new path starts carrying the
+  flow, the receiver takes the first intra-refreshed frame from it, then the old path closes, so the user sees no gap
+  (QUIC connection migration for the same pair; a new connection for a new pair).
+- **Controller routing:** input goes **straight from the device the gamepad is attached to** to the PC. A gamepad
+  paired to the TV (Android TV reads gamepads too) sends from the TV; one paired to the phone sends from the phone.
+- **Permissions on demand:** Wi‑Fi Direct needs Android's nearby-devices permission (Android 13+), asked only the
+  first time that path is the best one, with one line: "Para conectar el móvil directamente con la tele."
+  `/review-permissions`.
+- Protocol (flag `/review-protocol`): `FlowOpen { flow_id, source, sink, kind }`, `FlowClose`, `PathReport` (per-path
+  measurements), `PathSwitch`; Video becomes symmetric (DESIGN §13 already reserves "either direction").
+
+### 18.4 The directions the user asked for
+
+| Flow | Capture on the source | Honest limits |
+|---|---|---|
+| PC → TV | The shared app window (§4), never the desktop | as §4 |
+| PC → phone | same | as §4 |
+| Phone → TV | Android screen capture (MediaProjection) | Android asks consent **every time** (system rule); apps that protect their content (banking, video services) appear black |
+| TV → phone / TV → PC | Screen capture on the Android TV app (MediaProjection) | Consent on the TV every time; protected content (streaming apps, often live TV and HDMI inputs) appears black; whether each TV model offers the consent dialog is a G0-style spike |
+| Phone → PC | Same capture as phone → TV; on the PC a window (or later a virtual webcam, DESIGN §13 stage 9) | as phone → TV |
+
+UX: one sheet on the phone, **"Enviar pantalla"**, with the devices as big icons ("Este móvil", "Tele del salón",
+"PC"): choose *what* ("El juego del PC", "Mi pantalla", "La tele") and *where*. One tap each, the system consent where
+Android requires it, and an indicator on the source device for as long as it is shown elsewhere.
+
+### 18.5 The passenger while driving (user's answer to D9)
+- **The car's central screen while moving: not possible.** On Android Auto, parked-category apps (games, video) are
+  blocked by the system while the car moves [S14][S15]; on Android Automotive, video apps are blocked while driving and
+  car makers enforce that drivers cannot watch [S16][S26]. These are system rules, not review rules: no Play app gets
+  around them, and the central screen is in the driver's view (many countries forbid video visible to the driver).
+  The reference car (DESIGN §13) uses projected Android Auto, so this applies to it.
+- **Separate passenger screens** exist on some Android Automotive cars (multi-display, co-watching [S26]), but we found
+  no public rule that lets a third-party app play video there while moving. Watch it; nothing to build now.
+- **What works for the copilot: their own phone or tablet as the receiver.** It is the phone receiver of G2/G3, not a
+  car feature, so nothing blocks it while moving. Away from home it needs the relay connection (DESIGN §13) and mobile
+  data (a game at ~5–10 Mbps is ~2–4 GB per hour: said in plain words before starting). The car may still play the
+  game's **sound** through its speakers as a media app if the passenger wants (allowed while driving).
+- **Ruling:** PCphonic never shows game or video on the car's central screen while the car moves.
+
+## 19. Sources (checked 2026-12-19)
 
 - [S1] `GraphicsCaptureSession.IsBorderRequired` — https://learn.microsoft.com/en-us/uwp/api/windows.graphics.capture.graphicscapturesession.isborderrequired
 - [S2] WebRTC WGC capture session (minimized-window handling) — https://webrtc.googlesource.com/src/+/main/modules/desktop_capture/win/wgc_capture_session.cc
@@ -679,6 +766,7 @@ What PCphonic does on its own, and the few lines that remain for the user (all s
 - [S23] Cast Connect: launching an Android TV app from a Cast sender — https://developers.google.com/cast/docs/android_tv_receiver/core_features
 - [S24] Miracast latency (no maximum in certification; ~70–120 ms in 2015 tests, dated) — https://en.wikipedia.org/wiki/Miracast , https://www.umpcportal.com/2015/05/casting-and-in-windows-10-greatly-improved-ms-miracast-actiontec-test/
 - [S25] Head units run Android Auto at 30 fps when idle (community project notes) — https://github.com/andreknieriem/open-headunit/wiki/Troubleshooting
+- [S26] Video apps on Android Automotive (blocked while driving, OEMs ensure drivers cannot watch) and multi-display / co-watching controls — https://developers.google.com/cars/design/automotive-os/apps/video/overview , https://source.android.com/docs/automotive/unbundled_apps/control-center
 - [D7] `docs/measurements/2026-12-phase3.md`, device run 1 findings.
 
 Not checked against current docs (builder re-checks with context7 before code): Google Play "install on device" for
