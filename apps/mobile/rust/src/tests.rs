@@ -689,6 +689,51 @@ fn sensor_event_goes_out_three_times_before_the_next_frames() {
     engine.shutdown();
 }
 
+/// Review M3 (Task 11): the span "end" Kotlin sends right before `stop` must reach the PC. The
+/// engine stops at once, before the next Mic frame would carry the event, so `shutdown` sends
+/// what is queued (all three copies) before it says goodbye.
+#[test]
+fn queued_sensor_events_go_out_before_the_engine_stops() {
+    let phone = Identity::generate().unwrap();
+    let pc = Pc::start(trusted(&[&phone]));
+    let (engine, _mic) = streaming(&phone, &pc, Timing::PRODUCTION);
+    assert!(engine.sensor_event(event_kind::HANDLING, 0, clock::now_us()));
+    engine.shutdown();
+    assert!(
+        eventually(Duration::from_secs(2), || pc.sink.get(|r| r.events.len())
+            == 3),
+        "events {:?}",
+        pc.sink.get(|r| r.events.clone())
+    );
+    pc.sink.get(|r| {
+        assert!(
+            r.events
+                .iter()
+                .all(|e| (e.kind, e.value) == (event_kind::HANDLING, 0))
+        );
+    });
+}
+
+/// The UniFFI `sensor_event` reaches the running QUIC engine, and its counters show in `stats`.
+#[test]
+fn uniffi_sensor_event_reaches_the_pc_and_stats_count_it() {
+    let phone = Identity::generate().unwrap();
+    let pc = Pc::start(trusted(&[&phone]));
+    let (engine, _mic) = streaming(&phone, &pc, Timing::PRODUCTION);
+    crate::api::install_for_test(engine);
+    crate::api::sensor_event(event_kind::PROXIMITY, 1, clock::now_us());
+    assert!(eventually(Duration::from_secs(2), || pc
+        .sink
+        .get(|r| r.events.len())
+        == 3));
+    let s = crate::api::stats();
+    assert_eq!((s.event_datagrams, s.events_unsent), (3, 0));
+    crate::api::stop();
+    // No engine: ignored, never a panic.
+    crate::api::sensor_event(event_kind::PROXIMITY, 0, clock::now_us());
+    assert_eq!(crate::api::stats().event_datagrams, 0);
+}
+
 /// A PC that speaks the phase-2 protocol at minor 0, on its own runtime: answers `Hello` with
 /// minor 0 and `ModuleOpen` with `Open`, pings every 200 ms, and records the `(module, kind)`
 /// of every datagram it receives.

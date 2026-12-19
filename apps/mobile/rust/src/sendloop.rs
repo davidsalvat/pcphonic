@@ -39,6 +39,8 @@ const MAX_MIC_DATAGRAM: usize = MIC_HEADER_LEN + 2 * MAX_FRAME_SAMPLES;
 pub const EVENT_SLOTS: usize = 16;
 /// Times each sensor event is sent: before the next Mic frame and the two after it.
 pub const EVENT_SENDS: u8 = 3;
+/// Longest `stop` waits for the queued sensor events to go out (a wake and three sends each).
+pub const EVENT_FLUSH_WAIT: Duration = Duration::from_millis(100);
 
 /// An all-zero event, to fill the fixed arrays.
 const NO_EVENT: MicEvent = MicEvent {
@@ -71,6 +73,8 @@ impl Default for EventQueue {
 #[derive(Default)]
 pub struct SendShared {
     pub stop: AtomicBool,
+    /// Set by [`SendShared::flush_events`]; the send thread clears it once the queue is out.
+    flush: AtomicBool,
     sender: Mutex<Option<MicSender>>,
     events: Mutex<EventQueue>,
     /// New capture rings, from the microphone's `open`.
@@ -126,6 +130,40 @@ impl SendShared {
         };
         q.len += 1;
         true
+    }
+
+    /// Before the engine stops (not real time): asks the send thread (`send_thread`) to send
+    /// every queued and pending event now, all [`EVENT_SENDS`] copies, without waiting for a Mic
+    /// frame, and waits at most `within` for it. So a span "end" queued right before `stop`
+    /// still reaches the PC (review M3). Best effort: `false` if the time ran out.
+    pub fn flush_events(&self, send_thread: &thread::Thread, within: Duration) -> bool {
+        self.flush.store(true, Ordering::Release);
+        send_thread.unpark();
+        let end = std::time::Instant::now() + within;
+        while self.flush.load(Ordering::Acquire) {
+            if std::time::Instant::now() >= end {
+                return false;
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+        true
+    }
+
+    /// The send thread's side of [`SendShared::flush_events`].
+    fn flush_now(&self, pending: &mut Pending, pool: &mut DatagramPool) {
+        self.take_events(pending);
+        match self.sender() {
+            Some(c) => {
+                while pending.len > 0 {
+                    pending.send_once(self, &c, pool);
+                }
+            }
+            None => {
+                let unsent = pending.clear();
+                self.events_unsent.fetch_add(unsent, Ordering::Relaxed);
+            }
+        }
+        self.flush.store(false, Ordering::Release);
     }
 
     /// Moves the queued events into `pending` (each to be sent [`EVENT_SENDS`] times).
@@ -230,6 +268,9 @@ pub fn run(shared: &SendShared) {
             shared.take_events(&mut pending);
             drain(shared, s, &mut pool, &mut scratch, &mut pending);
             report(shared, s, &mut reported);
+        }
+        if shared.flush.load(Ordering::Acquire) {
+            shared.flush_now(&mut pending, &mut pool);
         }
         // Woken by the microphone callback as soon as a whole frame is queued (an unpark that
         // happened while draining makes this return at once, so no wake-up is lost).
@@ -368,6 +409,25 @@ mod tests {
         shared.stop.store(true, Ordering::Relaxed);
         h.thread().unpark();
         h.join().unwrap();
+    }
+
+    #[test]
+    fn flush_without_connection_counts_events_unsent_and_returns() {
+        let shared = Arc::new(SendShared::default());
+        let h = spawn(Arc::clone(&shared)).unwrap();
+        assert!(shared.push_event(2, 0, 0));
+        // No capture ring and no connection: the flush still answers, at once.
+        assert!(shared.flush_events(h.thread(), Duration::from_secs(2)));
+        assert_eq!(shared.events_unsent.load(Ordering::Relaxed), 1);
+        assert_eq!(shared.event_datagrams.load(Ordering::Relaxed), 0);
+        let gone = h.thread().clone();
+        shared.stop.store(true, Ordering::Relaxed);
+        h.thread().unpark();
+        h.join().unwrap();
+        // A stopped send thread never answers: the wait is bounded.
+        let t = Instant::now();
+        assert!(!shared.flush_events(&gone, Duration::from_millis(30)));
+        assert!(t.elapsed() < Duration::from_secs(1));
     }
 
     #[test]

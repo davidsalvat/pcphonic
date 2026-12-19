@@ -49,6 +49,8 @@ android {
 
     buildFeatures {
         compose = true
+        // BuildConfig.DEBUG gates the listening test's mic-source switch (debug builds only).
+        buildConfig = true
     }
 
     sourceSets.named("main") {

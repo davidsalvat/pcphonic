@@ -49,7 +49,7 @@ use crate::api::{Diagnostic, EngineError, EngineState, EngineStats, InterfaceKin
 use crate::capture::CaptureCounters;
 use crate::clock;
 use crate::mic::{MicControl, MicInfo, MicWiring};
-use crate::sendloop::{self, SendShared};
+use crate::sendloop::{self, EVENT_FLUSH_WAIT, SendShared};
 
 /// What the phone asks for when it opens the Mic: 48 kHz, 10 ms frames, PCM.
 pub const MIC_OPEN: ModuleOpen = ModuleOpen {
@@ -1087,6 +1087,7 @@ impl QuicEngine {
 
     pub fn stats(&self) -> EngineStats {
         let st = self.status.lock().clone();
+        let (event_datagrams, events_unsent) = self.event_counters();
         let state = if self.counters.failed.load(Ordering::Relaxed) {
             EngineState::Failed
         } else {
@@ -1104,20 +1105,20 @@ impl QuicEngine {
             diagnostic: st.diagnostic,
             rtt_us: st.rtt_us,
             cable: st.cable,
+            event_datagrams,
+            events_unsent,
         }
     }
 
     /// Queues a phone sensor event (`kind` a `pcphonic_proto::datagram::event_kind` value,
     /// `capture_time_us` on the engine clock) for the send thread: it goes out before the next
     /// Mic frame, three times, and only to a PC that takes events (minor 1 and later). `false`
-    /// if too many are waiting. Low rate, never blocks for long; Task 12 exposes it to Kotlin.
-    #[allow(dead_code, reason = "Task 12 calls it from the UniFFI `sensor_event`")]
+    /// if too many are waiting. Low rate, never blocks for long (the UniFFI `sensor_event`).
     pub fn sensor_event(&self, kind: u8, value: i16, capture_time_us: u64) -> bool {
         self.send.push_event(kind, value, capture_time_us)
     }
 
     /// The send thread's counters: MicEvent datagrams sent, and sensor events dropped unsent.
-    #[allow(dead_code, reason = "Task 12 adds them to the UniFFI stats")]
     pub fn event_counters(&self) -> (u64, u64) {
         (
             self.send.event_datagrams.load(Ordering::Relaxed),
@@ -1127,6 +1128,13 @@ impl QuicEngine {
 
     /// Says goodbye to the PC (best effort), closes the microphone and joins both threads.
     pub fn shutdown(self) {
+        // Sensor events queued just before the stop (a span's "end") go out first.
+        if !self
+            .send
+            .flush_events(self.send_thread.thread(), EVENT_FLUSH_WAIT)
+        {
+            warn!("sensor events not flushed before the stop");
+        }
         self.command(Cmd::Stop);
         if self.net.join().is_err() {
             warn!("the network thread panicked");

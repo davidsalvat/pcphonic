@@ -50,12 +50,16 @@
     <string name="router_isolation">Tu router no deja que tus aparatos se hablen.</string>
     <string name="search_stopped_notif">Conexión parada: no encontramos tu ordenador.</string>
 
+    <!-- Debug builds only (BuildConfig.DEBUG): never shown in release. -->
+    <string name="mic_source_testing">Fuente del micrófono (pruebas)</string>
+
     <!-- Developer menu (long press on the status line). Technical text is allowed here: it is the
          "Advanced" view, the only place where numbers appear. Same text in every language. -->
     <string name="dev_title">Developer menu</string>
     <string name="dev_input_preset">Microphone input preset (applies on the next Start)</string>
     <string name="dev_preset_voice">VoiceCommunication (phone AEC, NS, AGC)</string>
     <string name="dev_preset_raw">Unprocessed (raw microphone)</string>
+    <string name="dev_preset_recognition">VoiceRecognition (no AEC or NS; Unprocessed fallback)</string>
     <string name="dev_frame">Frame: 10 ms (fixed in phase 1)</string>
     <string name="dev_stats">State: %1$s\nFrames sent: %2$s\nOverruns: %3$s\nExclusive mic: %4$s\nBurst: %5$s samples\nTimestamp fallbacks: %6$s</string>
     <string name="dev_net_stats">RTT: %1$s µs\nCable: %2$s\nDiagnostic: %3$s\nPC: port %4$s, %5$s</string>

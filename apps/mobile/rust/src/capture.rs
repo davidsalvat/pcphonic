@@ -225,6 +225,7 @@ mod android {
         let preset = match preset {
             InputPreset::VoiceCommunication => AudioInputPreset::VoiceCommunication,
             InputPreset::Unprocessed => AudioInputPreset::Unprocessed,
+            InputPreset::VoiceRecognition => AudioInputPreset::VoiceRecognition,
         };
         let stream = AudioStreamBuilder::new()
             .map_err(|e| audio_err("cannot create the stream builder", e))?

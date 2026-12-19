@@ -4,6 +4,7 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -617,6 +618,11 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
+                if (BuildConfig.DEBUG) {
+                    // Debug builds only (spec §12.14): the listening test's source switch.
+                    Spacer(Modifier.height(24.dp))
+                    MicSourceSelector(refresh = devMenu)
+                }
             }
         }
 
@@ -633,6 +639,36 @@ class MainActivity : ComponentActivity() {
                 },
                 onClose = { devMenu = false },
             )
+        }
+    }
+
+    /**
+     * Debug builds only: which microphone source the next Start uses, for the listening test (the
+     * phone's own voice cleaning, or as little of it as the phone allows). [refresh] re-reads the
+     * choice when the developer menu, which can change it too, opens or closes.
+     */
+    @Composable
+    private fun MicSourceSelector(refresh: Boolean) {
+        val context = LocalContext.current
+        val raw = remember {
+            rawSourceFor(
+                context.getSystemService(AudioManager::class.java)
+                    ?.getProperty(AudioManager.PROPERTY_SUPPORT_AUDIO_SOURCE_UNPROCESSED),
+            )
+        }
+        var preset by remember(refresh) { mutableStateOf(Engine.inputPreset) }
+        Column(Modifier.fillMaxWidth()) {
+            Text(stringResource(R.string.mic_source_testing), style = MaterialTheme.typography.labelLarge)
+            RadioGroup(
+                listOf(
+                    raw to if (raw == InputPreset.UNPROCESSED) R.string.dev_preset_raw else R.string.dev_preset_recognition,
+                    InputPreset.VOICE_COMMUNICATION to R.string.dev_preset_voice,
+                ),
+                preset,
+            ) {
+                preset = it
+                Engine.inputPreset = it
+            }
         }
     }
 
@@ -658,6 +694,7 @@ class MainActivity : ComponentActivity() {
                         listOf(
                             InputPreset.VOICE_COMMUNICATION to R.string.dev_preset_voice,
                             InputPreset.UNPROCESSED to R.string.dev_preset_raw,
+                            InputPreset.VOICE_RECOGNITION to R.string.dev_preset_recognition,
                         ),
                         preset,
                     ) {

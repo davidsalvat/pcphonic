@@ -33,8 +33,11 @@ use crate::pairing::{self, MAX_DEVICE_NAME, PAIR_TIMEOUT};
 pub enum InputPreset {
     /// Echo cancellation, noise suppression and gain control by the phone (the default).
     VoiceCommunication,
-    /// Raw microphone, no processing (developer menu).
+    /// Raw microphone, no processing (developer menu, listening test).
     Unprocessed,
+    /// Speech-recognition tuning: no echo cancellation or noise suppression, little or no gain
+    /// control. The listening test's fallback when the phone does not support `Unprocessed`.
+    VoiceRecognition,
 }
 
 /// The phone's own certificate and private key (Kotlin stores them wrapped by the Keystore).
@@ -281,6 +284,11 @@ pub struct EngineStats {
     pub rtt_us: u64,
     /// Whether the session runs over the USB cable.
     pub cable: bool,
+    /// Sensor-event datagrams sent (each event goes out up to three times; Advanced view only).
+    pub event_datagrams: u64,
+    /// Sensor events dropped unsent: too many waiting, no connection, or a PC too old to take
+    /// them (Advanced view only).
+    pub events_unsent: u64,
 }
 
 /// Errors returned to Kotlin.
@@ -391,6 +399,8 @@ fn stopped_stats() -> EngineStats {
         diagnostic: None,
         rtt_us: 0,
         cable: false,
+        event_datagrams: 0,
+        events_unsent: 0,
     }
 }
 
@@ -562,6 +572,25 @@ pub fn network_changed(interfaces: Vec<NetInterface>) {
 #[uniffi::export]
 pub fn screen_on() {
     command(Cmd::ScreenOn);
+}
+
+/// A phone sensor event (spec §8 3b.1): `kind` a MicEvent kind (0 proximity, 1 posture,
+/// 2 handling, 3 own vibration), `value` its value, `time_us` when it happened on the engine
+/// clock (`CLOCK_MONOTONIC`, µs). Queued for the send thread, which sends it before the next
+/// Mic frame and twice more after it, only to a PC that takes events. Low rate (on change);
+/// never blocks for long. Ignored when the QUIC engine is not running.
+#[uniffi::export]
+pub fn sensor_event(kind: u8, value: i16, time_us: u64) {
+    if let Some(Running::Quic(e)) = engine().as_ref() {
+        // A full queue is counted in `events_unsent`; Kotlin has nothing to do about it.
+        let _ = e.sensor_event(kind, value, time_us);
+    }
+}
+
+/// Makes `engine` the running engine, as `start` would (host tests).
+#[cfg(test)]
+pub(crate) fn install_for_test(engine: QuicEngine) {
+    *self::engine() = Some(Running::Quic(engine));
 }
 
 /// A fresh identity for this phone (ECDSA P-256, self-signed). Kotlin stores it wrapped by the
