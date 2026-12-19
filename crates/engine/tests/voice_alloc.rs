@@ -114,3 +114,93 @@ fn no_allocation_in_the_receiver_paths_after_warm_up() {
     assert!(v.late.load(Relaxed) > 0);
     assert!(v.restarts.load(Relaxed) > 0);
 }
+
+/// The MicEvent path (3b): `NetSide` de-duplicating and queueing events into ring A, and the
+/// stage applying them between frames, allocates nothing either.
+#[test]
+fn no_allocation_on_the_mic_event_path() {
+    use pcphonic_proto::datagram::{MicEvent, MicHeader, encode_mic, encode_mic_event, event_kind};
+    use pcphonic_proto::{CODEC_PCM_I16LE, ModuleId, ModuleOpen};
+
+    let mut p = receiver_with_voice(
+        ReceiverConfig {
+            frame_len: FL,
+            target_frames: 3,
+            capacity_frames: 16,
+            correction_interval: 1_000,
+        },
+        VoiceConfig {
+            profile: ProfileId::Hand,
+            less_delay: false,
+            denoise: true,
+        },
+    );
+    p.voice.warm_up();
+    assert!(p.net.start_stream(&ModuleOpen {
+        module: ModuleId::Mic as u8,
+        sample_rate: SAMPLE_RATE,
+        samples_per_frame: FL as u16,
+        codec: CODEC_PCM_I16LE,
+    }));
+    let pcm = [100i16; FL];
+    let frames: Vec<Vec<u8>> = (0..400u32)
+        .map(|seq| {
+            let h = MicHeader {
+                seq,
+                capture_time_us: u64::from(seq) * 10_000,
+                send_time_us: u64::from(seq) * 10_000 + 100,
+                codec: CODEC_PCM_I16LE,
+                samples: FL as u16,
+            };
+            let mut out = vec![0u8; 1500];
+            let n = encode_mic(&h, &pcm, &mut out).expect("encode");
+            out.truncate(n);
+            out
+        })
+        .collect();
+    // One event every 7 frames, cycling through the known kinds and an unknown one.
+    let events: Vec<Vec<u8>> = (0..60u16)
+        .map(|s| {
+            let e = MicEvent {
+                event_seq: s,
+                capture_time_us: u64::from(s) * 70_000,
+                kind: [
+                    event_kind::PROXIMITY,
+                    event_kind::POSTURE,
+                    event_kind::HANDLING,
+                    event_kind::OWN_VIBRATION,
+                    200,
+                ][usize::from(s % 5)],
+                value: i16::from(s % 2 == 0),
+            };
+            let mut out = vec![0u8; 64];
+            let n = encode_mic_event(&e, &mut out).expect("encode");
+            out.truncate(n);
+            out
+        })
+        .collect();
+    let mut out = vec![0i16; FL];
+    let info = allocation_counter::measure(|| {
+        for (k, dg) in frames.iter().enumerate() {
+            let t = k as u64 * 10_000;
+            if k % 7 == 0 {
+                let ev = &events[(k / 7) % events.len()];
+                // The event and its two repeats, before the frame.
+                for _ in 0..3 {
+                    p.net.on_quic_datagram(ev, t);
+                }
+            }
+            assert_eq!(p.net.on_quic_datagram(dg, t), NetEvent::Audio);
+            p.voice.run_once(t + 300);
+            p.audio.fill(&mut out, t, 20_000);
+        }
+    });
+    assert_eq!(info.count_total, 0);
+    use std::sync::atomic::Ordering::Relaxed;
+    assert_eq!(
+        p.stats.voice.events.load(Relaxed),
+        58,
+        "one per event, repeats removed"
+    );
+    assert_eq!(p.stats.ignored.load(Relaxed), 0);
+}

@@ -22,6 +22,8 @@ use std::time::Instant;
 use pcphonic_dsp::voice::{
     ChainReport, FRAME, RATE, VoiceChain, VoiceCommand, from_i16, lin_to_db, to_i16,
 };
+use pcphonic_proto::MicEvent;
+use pcphonic_proto::datagram::{event_kind, posture};
 use rtrb::{Consumer, Producer};
 
 use crate::frame::Frame;
@@ -107,6 +109,34 @@ impl VoiceWaker {
     }
 }
 
+/// What travels in ring A, in arrival order: audio (and session markers) or a phone sensor
+/// event. `Copy` and allocation-free; its size is the frame's.
+#[derive(Clone, Copy)]
+// Boxing the frame would allocate per frame on the real-time path; the ring slot is a frame
+// either way (spec §12.13).
+#[allow(clippy::large_enum_variant)]
+pub enum VoiceItem {
+    Frame(Frame),
+    Event(MicEvent),
+}
+
+/// The latest phone sensor state the stage has heard this session (for the automatic voice
+/// profile). `None` / `false` until an event says otherwise; reset by each session marker.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SensorState {
+    /// Proximity sensor: `Some(true)` near (at the ear), `Some(false)` far.
+    pub near: Option<bool>,
+    /// A [`pcphonic_proto::datagram::posture`] value.
+    pub posture: Option<u8>,
+    /// The phone is being handled (a span: start .. end).
+    pub handling: bool,
+    /// The app's own vibration is running (a span: start .. end).
+    pub vibrating: bool,
+}
+
+/// Event kinds the stage knows (`event_kind` 0..=3): one "latest `event_seq`" slot each.
+const KNOWN_EVENT_KINDS: usize = 4;
+
 /// One frame of the speech-level window.
 #[derive(Clone, Copy, Debug, Default)]
 struct SpeechSlot {
@@ -118,7 +148,7 @@ struct SpeechSlot {
 
 /// The voice chain between the network and the playout. See the module docs.
 pub struct VoiceStage {
-    input: Consumer<Frame>,
+    input: Consumer<VoiceItem>,
     output: Producer<Frame>,
     commands: Consumer<VoiceCommand>,
     chain: VoiceChain,
@@ -140,16 +170,23 @@ pub struct VoiceStage {
     speech_head: usize,
     /// Equal-power weights `(incoming, outgoing)` of the [`JOIN`]-sample crossfade.
     join: [(f32, f32); JOIN],
+    sensor: SensorState,
+    /// `event_seq` of the event behind each known kind's current value, so a late repeat of an
+    /// older event never overrides a newer one.
+    event_seqs: [Option<u16>; KNOWN_EVENT_KINDS],
     /// Tests only: every chain input frame with its seq.
     #[cfg(test)]
     tap: Vec<(u32, [f32; FRAME])>,
+    /// Tests only: the sensor state each real frame was processed with.
+    #[cfg(test)]
+    sensor_tap: Vec<(u32, SensorState)>,
 }
 
 impl VoiceStage {
     /// A stage reading ring A (`input`) and writing ring B (`output`). Publishes the chain's
     /// fixed delay in `stats.voice.delay_us`.
     pub(crate) fn new(
-        input: Consumer<Frame>,
+        input: Consumer<VoiceItem>,
         output: Producer<Frame>,
         commands: Consumer<VoiceCommand>,
         chain: VoiceChain,
@@ -173,8 +210,12 @@ impl VoiceStage {
             marker_pending: None,
             speech: [SpeechSlot::default(); SPEECH_WINDOW],
             speech_head: 0,
+            sensor: SensorState::default(),
+            event_seqs: [None; KNOWN_EVENT_KINDS],
             #[cfg(test)]
             tap: Vec::new(),
+            #[cfg(test)]
+            sensor_tap: Vec::new(),
             join: std::array::from_fn(|i| {
                 let x = (i as f32 + 0.5) / JOIN as f32 * std::f32::consts::FRAC_PI_2;
                 (x.sin(), x.cos())
@@ -189,8 +230,9 @@ impl VoiceStage {
     }
 
     /// Applies the queued commands, then processes everything in ring A (at most its capacity)
-    /// into ring B. `now_us` is the PC clock (same as the frames' arrival times). Returns how
-    /// many frames were pushed to ring B (concealment frames and session markers included).
+    /// into ring B, applying sensor events in their place in the stream. `now_us` is the PC
+    /// clock (same as the frames' arrival times). Returns how many frames were pushed to ring B
+    /// (concealment frames and session markers included).
     pub fn run_once(&mut self, now_us: u64) -> usize {
         for _ in 0..COMMAND_SLOTS {
             let Ok(c) = self.commands.pop() else {
@@ -200,22 +242,69 @@ impl VoiceStage {
         }
         let mut pushed = 0;
         for _ in 0..self.max_drain {
-            let Ok(frame) = self.input.pop() else {
+            let Ok(item) = self.input.pop() else {
                 break;
             };
-            pushed += self.handle(&frame, now_us);
+            match &item {
+                VoiceItem::Frame(frame) => pushed += self.handle(frame, now_us),
+                VoiceItem::Event(e) => self.apply_event(e),
+            }
         }
         pushed
+    }
+
+    /// The latest sensor state of this session (for the automatic profile, Task 11).
+    pub fn sensor_state(&self) -> SensorState {
+        self.sensor
+    }
+
+    /// Takes one sensor event into [`SensorState`]. Unknown kinds and values (a newer phone)
+    /// are ignored, as is an event older than the one behind the kind's current value.
+    fn apply_event(&mut self, e: &MicEvent) {
+        self.stats.voice.events.fetch_add(1, Ordering::Relaxed);
+        let Some(last) = self.event_seqs.get_mut(usize::from(e.kind)) else {
+            return;
+        };
+        // Serial-number order over the u16 wrap: newer if ahead by less than half the space.
+        if last.is_some_and(|l| !(1..0x8000).contains(&e.event_seq.wrapping_sub(l))) {
+            return;
+        }
+        let s = &mut self.sensor;
+        let flag = match e.value {
+            0 => Some(false),
+            1 => Some(true),
+            _ => None,
+        };
+        let applied = match e.kind {
+            event_kind::PROXIMITY => flag.map(|near| s.near = Some(near)),
+            event_kind::POSTURE => match u8::try_from(e.value) {
+                Ok(p @ (posture::HANDHELD | posture::LYING_STILL | posture::MOVING)) => {
+                    s.posture = Some(p);
+                    Some(())
+                }
+                _ => None,
+            },
+            event_kind::HANDLING => flag.map(|on| s.handling = on),
+            event_kind::OWN_VIBRATION => flag.map(|on| s.vibrating = on),
+            _ => None,
+        };
+        if applied.is_some() {
+            *last = Some(e.event_seq);
+        }
     }
 
     fn handle(&mut self, frame: &Frame, now_us: u64) -> usize {
         if frame.len == 0 {
             // Session marker: forget the stream and pass the marker on, in order.
             self.chain.reset_session();
+            self.sensor = SensorState::default();
+            self.event_seqs = [None; KNOWN_EVENT_KINDS];
             self.expected = None;
             self.marker_pending = Some(frame.seq);
             return self.flush_marker();
         }
+        #[cfg(test)]
+        self.sensor_tap.push((frame.seq, self.sensor));
         let mut pushed = 0;
         if self.marker_pending.is_some() {
             pushed += self.flush_marker();
@@ -401,10 +490,12 @@ impl VoiceStage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::receiver::{NetEvent, ReceiverConfig, receiver, receiver_with_voice};
+    use crate::receiver::{NetEvent, ReceiverConfig, ReceiverParts, receiver, receiver_with_voice};
     use crate::stats::load_f32;
     use pcphonic_dsp::voice::{Biquad, Coeffs, ProfileId, VoiceConfig};
+    use pcphonic_proto::datagram::{MicHeader, encode_mic, encode_mic_event, event_kind, posture};
     use pcphonic_proto::wire::{AudioHeader, Packet, SAMPLE_RATE, encode, encode_audio};
+    use pcphonic_proto::{CODEC_PCM_I16LE, MicEvent, ModuleId, ModuleOpen};
     use rtrb::RingBuffer;
     use std::f64::consts::PI;
     use std::time::Duration;
@@ -420,7 +511,7 @@ mod tests {
     }
 
     struct Rig {
-        a: Producer<Frame>,
+        a: Producer<VoiceItem>,
         stage: VoiceStage,
         b: Consumer<Frame>,
         stats: Arc<Stats>,
@@ -463,7 +554,7 @@ mod tests {
     fn feed(r: &mut Rig, seqs: impl IntoIterator<Item = u32>) -> usize {
         let mut pushed = 0;
         for seq in seqs {
-            r.a.push(frame(seq)).expect("ring A");
+            r.a.push(VoiceItem::Frame(frame(seq))).expect("ring A");
             pushed += r.stage.run_once(arrival(seq) + 300);
         }
         pushed
@@ -715,11 +806,11 @@ mod tests {
         drain(&mut r);
         let mut marker = Frame::empty();
         marker.seq = 7;
-        r.a.push(marker).expect("ring A");
+        r.a.push(VoiceItem::Frame(marker)).expect("ring A");
         assert_eq!(r.stage.run_once(0), 1);
         // Without `expected`, a frame that would be late (3) or a jump (500) just starts over.
         assert_eq!(feed(&mut r, [3, 4]), 2);
-        r.a.push(marker).expect("ring A");
+        r.a.push(VoiceItem::Frame(marker)).expect("ring A");
         assert_eq!(feed(&mut r, [500]), 2, "marker and frame");
         let out = drain(&mut r);
         let kinds: Vec<(u32, u16)> = out.iter().map(|f| (f.seq, f.len)).collect();
@@ -745,8 +836,8 @@ mod tests {
         feed(&mut r, 0..4);
         let mut marker = Frame::empty();
         marker.seq = 9;
-        r.a.push(marker).expect("ring A");
-        r.a.push(frame(0)).expect("ring A");
+        r.a.push(VoiceItem::Frame(marker)).expect("ring A");
+        r.a.push(VoiceItem::Frame(frame(0))).expect("ring A");
         assert_eq!(r.stage.run_once(0), 0, "ring B full");
         assert_eq!(r.stats.ring_full.load(Ordering::Relaxed), 1);
         drain(&mut r);
@@ -762,7 +853,7 @@ mod tests {
         drain(&mut r);
         let mut short = frame(10);
         short.len = 240;
-        r.a.push(short).expect("ring A");
+        r.a.push(VoiceItem::Frame(short)).expect("ring A");
         assert_eq!(r.stage.run_once(0), 1);
         let out = drain(&mut r);
         assert_eq!(out[0].len, 240);
@@ -917,7 +1008,7 @@ mod tests {
             let mut f = frame(seq);
             let at = seq as usize * FL;
             f.samples[..FL].copy_from_slice(&pcm[at..at + FL]);
-            r.a.push(f).expect("ring A");
+            r.a.push(VoiceItem::Frame(f)).expect("ring A");
             r.stage.run_once(arrival(seq));
             for o in drain(&mut r) {
                 let at = o.seq as usize * FL;
@@ -1419,5 +1510,265 @@ mod tests {
                 "{delay}"
             );
         }
+    }
+
+    // ---- MicEvent path (3b) ----
+
+    fn mic_open() -> ModuleOpen {
+        ModuleOpen {
+            module: ModuleId::Mic as u8,
+            sample_rate: SAMPLE_RATE,
+            samples_per_frame: FL as u16,
+            codec: CODEC_PCM_I16LE,
+        }
+    }
+
+    /// Frame `seq` as a phase-2 QUIC Mic datagram.
+    fn quic_frame(seq: u32) -> Vec<u8> {
+        let f = frame(seq);
+        let h = MicHeader {
+            seq,
+            capture_time_us: f.capture_time_us,
+            send_time_us: f.send_time_us,
+            codec: CODEC_PCM_I16LE,
+            samples: FL as u16,
+        };
+        let mut out = vec![0u8; 1500];
+        let n = encode_mic(&h, f.pcm(), &mut out).expect("encode");
+        out.truncate(n);
+        out
+    }
+
+    fn mic_event(event_seq: u16, kind: u8, value: i16) -> Vec<u8> {
+        let e = MicEvent {
+            event_seq,
+            capture_time_us: u64::from(event_seq) * 1_000,
+            kind,
+            value,
+        };
+        let mut out = [0u8; 64];
+        let n = encode_mic_event(&e, &mut out).expect("encode");
+        out[..n].to_vec()
+    }
+
+    /// A receiver with the stage and an accepted stream.
+    fn streaming() -> ReceiverParts {
+        let mut p = receiver_with_voice(cfg(), hand());
+        p.voice.warm_up();
+        assert!(p.net.start_stream(&mic_open()));
+        p.voice.run_once(0);
+        p
+    }
+
+    #[test]
+    fn repeated_event_delivered_once() {
+        let mut p = streaming();
+        let ev = mic_event(0, event_kind::PROXIMITY, 1);
+        assert_eq!(p.net.on_quic_datagram(&ev, 1_000), NetEvent::MicEvent);
+        // The two repeats the phone sends for loss.
+        assert_eq!(p.net.on_quic_datagram(&ev, 2_000), NetEvent::Ignored);
+        assert_eq!(p.net.on_quic_datagram(&ev, 3_000), NetEvent::Ignored);
+        assert_eq!(p.voice.run_once(4_000), 0, "events push nothing to ring B");
+        assert_eq!(count(&p.stats.voice.events), 1);
+        assert_eq!(count(&p.stats.ignored), 0, "repeats are not malformed");
+        assert_eq!(p.voice.sensor_state().near, Some(true));
+        // A repeat arriving after the stage applied it is still a repeat.
+        assert_eq!(p.net.on_quic_datagram(&ev, 5_000), NetEvent::Ignored);
+        p.voice.run_once(6_000);
+        assert_eq!(count(&p.stats.voice.events), 1);
+    }
+
+    #[test]
+    fn dedupe_window_holds_the_last_16_event_seqs() {
+        let mut p = streaming();
+        for s in 0..17u16 {
+            let ev = mic_event(s, 200, 0);
+            assert_eq!(p.net.on_quic_datagram(&ev, 0), NetEvent::MicEvent);
+            p.voice.run_once(0);
+        }
+        // Seqs 1..=16 are remembered; 0 fell out of the window.
+        let again = mic_event(16, 200, 0);
+        assert_eq!(p.net.on_quic_datagram(&again, 0), NetEvent::Ignored);
+        let again = mic_event(1, 200, 0);
+        assert_eq!(p.net.on_quic_datagram(&again, 0), NetEvent::Ignored);
+        let old = mic_event(0, 200, 0);
+        assert_eq!(p.net.on_quic_datagram(&old, 0), NetEvent::MicEvent);
+    }
+
+    #[test]
+    fn event_reaches_stage_before_next_frame() {
+        let mut p = streaming();
+        for seq in 0..5 {
+            let q = quic_frame(seq);
+            assert_eq!(p.net.on_quic_datagram(&q, arrival(seq)), NetEvent::Audio);
+            p.voice.run_once(arrival(seq) + 300);
+        }
+        // The phone sends the event before the next Mic frame; one wake-up handles both.
+        let ev = mic_event(0, event_kind::POSTURE, i16::from(posture::LYING_STILL));
+        assert_eq!(p.net.on_quic_datagram(&ev, arrival(5)), NetEvent::MicEvent);
+        let q = quic_frame(5);
+        assert_eq!(p.net.on_quic_datagram(&q, arrival(5)), NetEvent::Audio);
+        assert_eq!(p.voice.run_once(arrival(5) + 300), 1);
+        let seen = &p.voice.sensor_tap;
+        let at = |seq: u32| seen.iter().find(|(s, _)| *s == seq).map(|(_, st)| *st);
+        assert_eq!(at(4).and_then(|s| s.posture), None);
+        assert_eq!(
+            at(5).and_then(|s| s.posture),
+            Some(posture::LYING_STILL),
+            "frame 5 is processed with the event already applied"
+        );
+    }
+
+    #[test]
+    fn events_without_voice_are_not_counted_ignored() {
+        let (mut net, mut audio_side, stats) = receiver(cfg());
+        assert!(net.start_stream(&mic_open()));
+        let ev = mic_event(0, event_kind::HANDLING, 1);
+        assert_eq!(net.on_quic_datagram(&ev, 0), NetEvent::Ignored);
+        assert_eq!(count(&stats.ignored), 0);
+        assert_eq!(count(&stats.received), 0);
+        assert_eq!(count(&stats.voice.events), 0);
+        assert_eq!(count(&stats.ring_full), 0);
+        // Audio is unaffected.
+        let mut out = vec![0i16; FL];
+        let mut t = 1_000_000;
+        for seq in 0..20 {
+            assert_eq!(net.on_quic_datagram(&quic_frame(seq), t), NetEvent::Audio);
+            audio_side.fill(&mut out, t, 20_000);
+            t += 10_000;
+        }
+        assert!(out.iter().any(|&s| s != 0));
+        assert_eq!(count(&stats.ignored), 0);
+    }
+
+    #[test]
+    fn events_outside_a_stream_are_dropped_uncounted() {
+        let mut p = receiver_with_voice(cfg(), hand());
+        let ev = mic_event(0, event_kind::PROXIMITY, 1);
+        assert_eq!(p.net.on_quic_datagram(&ev, 0), NetEvent::Ignored);
+        assert!(p.net.start_stream(&mic_open()));
+        p.net.stop_stream();
+        assert_eq!(p.net.on_quic_datagram(&ev, 0), NetEvent::Ignored);
+        p.voice.run_once(0);
+        assert_eq!(count(&p.stats.voice.events), 0);
+        assert_eq!(count(&p.stats.ignored), 0);
+    }
+
+    #[test]
+    fn malformed_event_is_counted_ignored_and_oversized_is_accepted() {
+        let mut p = streaming();
+        let ev = mic_event(3, event_kind::PROXIMITY, 0);
+        assert_eq!(p.net.on_quic_datagram(&ev[..10], 0), NetEvent::Ignored);
+        assert_eq!(count(&p.stats.ignored), 1, "truncated: malformed");
+        let mut long = ev.clone();
+        long.extend_from_slice(&[0x55; 32]);
+        assert_eq!(p.net.on_quic_datagram(&long, 0), NetEvent::MicEvent);
+        p.voice.run_once(0);
+        assert_eq!(p.voice.sensor_state().near, Some(false));
+        assert_eq!(count(&p.stats.ignored), 1);
+    }
+
+    #[test]
+    fn unknown_kind_or_value_reaches_the_stage_and_changes_nothing() {
+        let mut p = streaming();
+        for (s, (kind, value)) in [
+            (200u8, 1i16),
+            (event_kind::PROXIMITY, 7),
+            (event_kind::POSTURE, 3),
+            (event_kind::HANDLING, -1),
+            (event_kind::OWN_VIBRATION, 2),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let ev = mic_event(s as u16, kind, value);
+            assert_eq!(p.net.on_quic_datagram(&ev, 0), NetEvent::MicEvent);
+        }
+        p.voice.run_once(0);
+        assert_eq!(count(&p.stats.voice.events), 5);
+        assert_eq!(p.voice.sensor_state(), SensorState::default());
+    }
+
+    #[test]
+    fn sensor_state_keeps_the_latest_per_kind() {
+        let mut p = streaming();
+        let events = [
+            (0u16, event_kind::PROXIMITY, 1i16),
+            (1, event_kind::POSTURE, i16::from(posture::HANDHELD)),
+            (2, event_kind::HANDLING, 1),
+            (3, event_kind::OWN_VIBRATION, 1),
+            (4, event_kind::POSTURE, i16::from(posture::MOVING)),
+            (5, event_kind::HANDLING, 0),
+        ];
+        for (s, kind, value) in events {
+            p.net.on_quic_datagram(&mic_event(s, kind, value), 0);
+        }
+        p.voice.run_once(0);
+        assert_eq!(
+            p.voice.sensor_state(),
+            SensorState {
+                near: Some(true),
+                posture: Some(posture::MOVING),
+                handling: false,
+                vibrating: true,
+            }
+        );
+    }
+
+    #[test]
+    fn older_event_does_not_override_a_newer_one() {
+        let mut p = streaming();
+        // Event 0 (far) is lost; event 1 (near) arrives; then a late repeat of event 0.
+        p.net
+            .on_quic_datagram(&mic_event(1, event_kind::PROXIMITY, 1), 0);
+        p.net
+            .on_quic_datagram(&mic_event(0, event_kind::PROXIMITY, 0), 0);
+        p.voice.run_once(0);
+        assert_eq!(p.voice.sensor_state().near, Some(true));
+        // Across the u16 wrap, 0 is newer than 65 535.
+        let mut p = streaming();
+        p.net
+            .on_quic_datagram(&mic_event(65_535, event_kind::PROXIMITY, 0), 0);
+        p.net
+            .on_quic_datagram(&mic_event(0, event_kind::PROXIMITY, 1), 0);
+        p.voice.run_once(0);
+        assert_eq!(p.voice.sensor_state().near, Some(true));
+    }
+
+    #[test]
+    fn new_stream_forgets_sensor_state_and_event_seqs() {
+        let mut p = streaming();
+        let ev = mic_event(0, event_kind::PROXIMITY, 1);
+        assert_eq!(p.net.on_quic_datagram(&ev, 0), NetEvent::MicEvent);
+        p.voice.run_once(0);
+        assert_eq!(p.voice.sensor_state().near, Some(true));
+        // A new stream (another phone, or the same one restarted) counts events from 0 again.
+        assert!(p.net.start_stream(&mic_open()));
+        p.voice.run_once(0);
+        assert_eq!(p.voice.sensor_state(), SensorState::default());
+        let ev = mic_event(0, event_kind::PROXIMITY, 0);
+        assert_eq!(p.net.on_quic_datagram(&ev, 0), NetEvent::MicEvent);
+        p.voice.run_once(0);
+        assert_eq!(p.voice.sensor_state().near, Some(false));
+    }
+
+    #[test]
+    fn event_dropped_by_a_full_ring_a_is_counted_and_its_repeat_delivered() {
+        let mut p = streaming();
+        for seq in 0..16 {
+            assert_eq!(
+                p.net.on_quic_datagram(&quic_frame(seq), arrival(seq)),
+                NetEvent::Audio
+            );
+        }
+        let ev = mic_event(0, event_kind::HANDLING, 1);
+        assert_eq!(p.net.on_quic_datagram(&ev, 0), NetEvent::Ignored);
+        assert_eq!(count(&p.stats.voice.ring_full), 1);
+        assert_eq!(count(&p.stats.ignored), 0);
+        p.voice.run_once(arrival(16));
+        // The repeat gets through: a dropped event is not remembered as seen.
+        assert_eq!(p.net.on_quic_datagram(&ev, 0), NetEvent::MicEvent);
+        p.voice.run_once(arrival(16));
+        assert!(p.voice.sensor_state().handling);
     }
 }

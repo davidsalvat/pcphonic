@@ -208,6 +208,8 @@ pub struct VoiceStats {
     pub restarts: AtomicU64,
     /// Frames dropped because the ring into the stage was full.
     pub ring_full: AtomicU64,
+    /// Phone sensor events (`MicEvent`) that reached the stage, repeats removed.
+    pub events: AtomicU64,
     /// Output samples that saturated in the `i16` conversion.
     pub saturated: AtomicU64,
     /// The chain's fixed algorithmic delay, us (0 without the stage). Always > 0 with the stage
@@ -242,6 +244,7 @@ impl Default for VoiceStats {
             gap_resets: AtomicU64::new(0),
             restarts: AtomicU64::new(0),
             ring_full: AtomicU64::new(0),
+            events: AtomicU64::new(0),
             saturated: AtomicU64::new(0),
             delay_us: AtomicU64::new(0),
             process: SmallHistogram::default(),

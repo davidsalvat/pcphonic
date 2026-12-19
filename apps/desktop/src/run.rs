@@ -610,7 +610,7 @@ fn net_loop(
                             info!("phone stopped");
                         }
                     }
-                    NetEvent::Pong | NetEvent::Ignored => {}
+                    NetEvent::Pong | NetEvent::MicEvent | NetEvent::Ignored => {}
                 }
             }
             Ok(None) => {}

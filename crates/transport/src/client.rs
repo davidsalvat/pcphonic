@@ -16,10 +16,12 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use pcphonic_proto::control::{MAX_APP_VERSION, MAX_NAME};
-use pcphonic_proto::datagram::{Datagram, decode, encode_clock_pong};
+use pcphonic_proto::datagram::{
+    Datagram, MIC_EVENT_LEN, MicEvent, decode, encode_clock_pong, encode_mic_event,
+};
 use pcphonic_proto::{
     ByeReason, ControlMsg, Hello, Majors, ModState, ModuleId, ModuleOpen, PROTO_MINOR, PairCode,
-    PairingInfo, is_lan_addr,
+    PairingInfo, is_lan_addr, pc_takes_mic_events,
 };
 use quinn::{Connection, ConnectionError, Endpoint, TransportErrorCode, VarInt};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -244,10 +246,11 @@ impl PhoneEndpoint {
             Err(e)
         };
         match started {
-            Ok(Ok(ctl)) => Ok(PhoneSession::start(
+            Ok(Ok((ctl, pc_minor))) => Ok(PhoneSession::start(
                 conn.conn.clone(),
                 ctl,
                 Arc::clone(&self.opts.clock),
+                pc_minor,
             )),
             Ok(Err(Some(ByeReason::Forgotten))) => fail(ConnectError::SaidForgotten),
             Ok(Err(Some(ByeReason::UpdateNeeded))) => fail(ConnectError::UpdateNeeded),
@@ -391,18 +394,19 @@ async fn pair_exchange(
     }
 }
 
-/// Opens the control stream, sends `Hello` and waits for the PC's. `Err(Some(reason))` if the PC
-/// said `Bye` instead; `Err(None)` if the connection or stream broke.
+/// Opens the control stream, sends `Hello` and waits for the PC's; returns the stream and the
+/// PC's protocol minor. `Err(Some(reason))` if the PC said `Bye` instead; `Err(None)` if the
+/// connection or stream broke.
 async fn open_control(
     conn: &Connection,
     hello: ControlMsg,
-) -> Result<ControlStream, Option<ByeReason>> {
+) -> Result<(ControlStream, u8), Option<ByeReason>> {
     let (send, recv) = conn.open_bi().await.map_err(|_| None)?;
     let mut ctl = ControlStream::new(send, recv);
     ctl.send(&hello).await.map_err(|_| None)?;
     loop {
         match ctl.recv().await {
-            Ok(Some(ControlMsg::Hello(_))) => return Ok(ctl),
+            Ok(Some(ControlMsg::Hello(h))) => return Ok((ctl, h.minor)),
             Ok(Some(ControlMsg::Bye(reason))) => return Err(Some(reason)),
             Ok(Some(_)) => continue,
             Ok(None) | Err(_) => return Err(None),
@@ -421,10 +425,12 @@ pub struct PhoneSession {
     cmds: UnboundedSender<Cmd>,
     events: UnboundedReceiver<PhoneEvent>,
     last_heard: Arc<AtomicU64>,
+    /// The PC's protocol minor, from its `Hello`.
+    pc_minor: u8,
 }
 
 impl PhoneSession {
-    fn start(conn: Connection, ctl: ControlStream, clock: Clock) -> Self {
+    fn start(conn: Connection, ctl: ControlStream, clock: Clock, pc_minor: u8) -> Self {
         let (cmds, cmd_rx) = unbounded_channel();
         let (ev_tx, events) = unbounded_channel();
         let last_heard = Arc::new(AtomicU64::new(clock()));
@@ -435,6 +441,7 @@ impl PhoneSession {
             cmds,
             events,
             last_heard,
+            pc_minor,
         }
     }
 
@@ -442,6 +449,27 @@ impl PhoneSession {
     /// full the *oldest* queued datagram is dropped, so a stall costs old audio, not delay.
     pub fn send_mic(&self, dg: Bytes) -> Result<(), SendError> {
         self.conn.send_datagram(dg)
+    }
+
+    /// The PC's protocol minor (its `Hello`), which says which optional datagrams it decodes.
+    pub fn pc_minor(&self) -> u8 {
+        self.pc_minor
+    }
+
+    /// Queues one [`MicEvent`] datagram (synchronous, like [`PhoneSession::send_mic`]), but only
+    /// to a PC that decodes it (`Hello.minor` ≥ 1): `Ok(false)` and nothing sent otherwise, so
+    /// an older PC never counts them as unknown. Call it before the next Mic frame, three times
+    /// per event (same `event_seq`) to survive loss.
+    pub fn send_mic_event(&self, e: &MicEvent) -> Result<bool, SendError> {
+        if !pc_takes_mic_events(self.pc_minor) {
+            return Ok(false);
+        }
+        let mut buf = [0u8; MIC_EVENT_LEN];
+        // The buffer is exactly the encoded length: encoding cannot fail.
+        let n = encode_mic_event(e, &mut buf).unwrap_or(0);
+        self.conn
+            .send_datagram(Bytes::copy_from_slice(&buf[..n]))
+            .map(|()| true)
     }
 
     /// The connection, for the phone's send thread (a cheap handle).

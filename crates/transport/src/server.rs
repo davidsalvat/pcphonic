@@ -2,8 +2,8 @@
 //! §4.2, §4.4, §4.8).
 //!
 //! One accept loop, then per connection one control task (handshake → `Hello` → pairing or
-//! `Ready`) and one datagram task (Mic frames and ClockPongs to the [`MicSink`], ClockPings
-//! out). Shared state lives in two `std` mutexes, never held across an `.await`:
+//! `Ready`) and one datagram task (Mic frames, MicEvents and ClockPongs to the [`MicSink`],
+//! ClockPings out). Shared state lives in two `std` mutexes, never held across an `.await`:
 //!
 //! - the **registry**: the live connection of each phone (by certificate fingerprint), the Mic
 //!   owner and the phones waiting for the Mic;
@@ -39,7 +39,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bytes::Bytes;
 use pcphonic_proto::control::{MAX_ADDRESSES, MAX_APP_VERSION, MAX_NAME};
-use pcphonic_proto::datagram::{Datagram, decode, encode_clock_ping};
+use pcphonic_proto::datagram::{Datagram, KIND_MIC_EVENT, decode, encode_clock_ping};
 use pcphonic_proto::{
     ByeReason, ControlMsg, Hello, Majors, ModState, ModuleId, ModuleOpen, PROTO_MINOR, PairCode,
     PairingInfo,
@@ -102,6 +102,8 @@ const PING_BUF: usize = 64;
 const PC_MODULES: u32 = (1 << ModuleId::Control as u32) | (1 << ModuleId::Mic as u32);
 /// First two bytes (`module, kind`) of the datagrams the Mic owner may send (spec §4.4).
 const DG_MIC_FRAME: [u8; 2] = [ModuleId::Mic as u8, 0];
+/// Minor 1: a phone sensor event (only sent by a phone to a PC that said minor ≥ 1).
+const DG_MIC_EVENT: [u8; 2] = [ModuleId::Mic as u8, KIND_MIC_EVENT];
 const DG_CLOCK_PONG: [u8; 2] = [ModuleId::Control as u8, 1];
 
 /// Where the PC's Mic audio and clock samples go (the desktop's `NetSide`).
@@ -111,8 +113,8 @@ const DG_CLOCK_PONG: [u8; 2] = [ModuleId::Control as u8, 1];
 pub trait MicSink: Send + 'static {
     /// A phone started streaming with these parameters.
     fn stream_started(&mut self, open: &ModuleOpen);
-    /// A Mic frame or a ClockPong from the streaming phone, stamped (local clock, µs) right
-    /// after it was read from the connection.
+    /// A Mic frame, a MicEvent or a ClockPong from the streaming phone, stamped (local clock,
+    /// µs) right after it was read from the connection.
     fn on_datagram(&mut self, dg: &[u8], arrival_us: u64);
     /// Writes a ClockPing for `now_us` into `out` and returns its length (0 = none). Called 10
     /// times a second for the first 5 s of a stream, then twice a second.
@@ -1022,10 +1024,16 @@ async fn datagram_loop(sh: Arc<Shared>, conn: Connection, id: u64, ready: Arc<At
     }
 }
 
-/// Hands `dg` to the sink if it is a Mic frame or a ClockPong of the streaming connection.
+/// Hands `dg` to the sink if it is a Mic frame, a MicEvent or a ClockPong of the streaming
+/// connection.
 fn deliver(sh: &Shared, id: u64, dg: &[u8], arrival_us: u64) -> bool {
-    let kind = dg.get(..2);
-    if kind != Some(&DG_MIC_FRAME[..]) && kind != Some(&DG_CLOCK_PONG[..]) {
+    let Some(kind) = dg.get(..2) else {
+        return false;
+    };
+    if ![DG_MIC_FRAME, DG_MIC_EVENT, DG_CLOCK_PONG]
+        .iter()
+        .any(|k| k == kind)
+    {
         return false;
     }
     let mut slot = lock(&sh.mic);

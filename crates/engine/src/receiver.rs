@@ -9,7 +9,7 @@ use std::sync::atomic::Ordering;
 use pcphonic_dsp::{JitterBuffer, Playout, Push};
 use pcphonic_proto::datagram as quic;
 use pcphonic_proto::wire::{MAX_FRAME_SAMPLES, Packet, SAMPLE_RATE, decode, encode, pcm_samples};
-use pcphonic_proto::{CODEC_PCM_I16LE, Datagram, ModuleOpen};
+use pcphonic_proto::{CODEC_PCM_I16LE, Datagram, MicEvent, ModuleOpen};
 use pcphonic_sync::{ClockSync, DriftEstimator, Sample};
 use rtrb::{Consumer, Producer, RingBuffer};
 
@@ -18,10 +18,13 @@ use pcphonic_dsp::voice::{VoiceChain, VoiceCommand, VoiceConfig};
 use crate::frame::Frame;
 use crate::seq::{SeqClass, classify};
 use crate::stats::Stats;
-use crate::voice::{COMMAND_SLOTS, VoiceStage, VoiceWaker};
+use crate::voice::{COMMAND_SLOTS, VoiceItem, VoiceStage, VoiceWaker};
 
 const CLOCK_WINDOW: usize = 64;
 const DRIFT_WINDOW: usize = 256;
+/// MicEvent `event_seq`s remembered to drop the phone's repeats (spec §3b: each event is sent
+/// three times).
+const EVENTS_KEPT: usize = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReceiverConfig {
@@ -55,6 +58,8 @@ pub enum NetEvent {
     Pong,
     /// The phone ended a session; the caller checks it is the current one.
     Stop { session_id: u64 },
+    /// A phone sensor event (`MicEvent`) was queued for the voice stage.
+    MicEvent,
     /// Unusable or irrelevant here (counted in `Stats::ignored` when it was malformed).
     Ignored,
 }
@@ -64,7 +69,7 @@ pub enum NetEvent {
 pub fn receiver(cfg: ReceiverConfig) -> (NetSide, AudioSide, Arc<Stats>) {
     let stats = Arc::new(Stats::new());
     let (producer, consumer) = RingBuffer::new(ring_frames(&cfg));
-    let net = NetSide::new(&cfg, producer, Arc::clone(&stats), None);
+    let net = NetSide::new(&cfg, Ring::Direct(producer), Arc::clone(&stats));
     let audio = AudioSide::new(&cfg, consumer, Arc::clone(&stats));
     (net, audio, stats)
 }
@@ -105,9 +110,11 @@ pub fn receiver_with_voice(cfg: ReceiverConfig, voice: VoiceConfig) -> ReceiverP
     );
     let net = NetSide::new(
         &cfg,
-        a_producer,
+        Ring::Voice {
+            producer: a_producer,
+            waker: Arc::clone(&waker),
+        },
         Arc::clone(&stats),
-        Some(Arc::clone(&waker)),
     );
     // After the stage: it publishes the delay the audio side adds to method A's total.
     let audio = AudioSide::new(&cfg, b_consumer, Arc::clone(&stats));
@@ -134,9 +141,59 @@ fn ring_frames(cfg: &ReceiverConfig) -> usize {
     capacity(cfg).max(4)
 }
 
+/// Where the network side's ring leads.
+enum Ring {
+    /// Without the voice stage: straight to the audio side.
+    Direct(Producer<Frame>),
+    /// Ring A into the voice stage, which is woken after each push.
+    Voice {
+        producer: Producer<VoiceItem>,
+        waker: Arc<VoiceWaker>,
+    },
+}
+
+impl Ring {
+    /// Pushes a frame; `false` if the ring is full (the frame is dropped).
+    fn push_frame(&mut self, frame: Frame) -> bool {
+        match self {
+            Self::Direct(p) => p.push(frame).is_ok(),
+            Self::Voice { producer, .. } => producer.push(VoiceItem::Frame(frame)).is_ok(),
+        }
+    }
+
+    /// Pushes a MicEvent to ring A; `false` if it is full or there is no stage.
+    fn push_event(&mut self, e: MicEvent) -> bool {
+        match self {
+            Self::Direct(_) => false,
+            Self::Voice { producer, .. } => producer.push(VoiceItem::Event(e)).is_ok(),
+        }
+    }
+}
+
+/// `event_seq`s of the MicEvents queued most recently, so the phone's repeats of one event
+/// reach the stage once. Fixed size, no allocation.
+#[derive(Debug, Clone, Copy, Default)]
+struct SeenEvents {
+    seqs: [u16; EVENTS_KEPT],
+    len: usize,
+    next: usize,
+}
+
+impl SeenEvents {
+    fn contains(&self, seq: u16) -> bool {
+        self.seqs[..self.len].contains(&seq)
+    }
+
+    fn insert(&mut self, seq: u16) {
+        self.seqs[self.next] = seq;
+        self.next = (self.next + 1) % EVENTS_KEPT;
+        self.len = (self.len + 1).min(EVENTS_KEPT);
+    }
+}
+
 /// Network-thread half.
 pub struct NetSide {
-    producer: Producer<Frame>,
+    ring: Ring,
     stats: Arc<Stats>,
     clock: ClockSync,
     drift: DriftEstimator,
@@ -149,19 +206,14 @@ pub struct NetSide {
     span: Option<(u32, u32)>,
     /// A phase-2 Mic stream was accepted by [`NetSide::start_stream`]; its frames may play.
     stream_open: bool,
-    /// With the voice stage: the ring feeds it, and it is woken after each push.
-    waker: Option<Arc<VoiceWaker>>,
+    /// MicEvents of the current stream already queued (repeats are dropped).
+    seen_events: SeenEvents,
 }
 
 impl NetSide {
-    fn new(
-        cfg: &ReceiverConfig,
-        producer: Producer<Frame>,
-        stats: Arc<Stats>,
-        waker: Option<Arc<VoiceWaker>>,
-    ) -> Self {
+    fn new(cfg: &ReceiverConfig, ring: Ring, stats: Arc<Stats>) -> Self {
         Self {
-            producer,
+            ring,
             stats,
             clock: ClockSync::new(CLOCK_WINDOW),
             drift: DriftEstimator::new(DRIFT_WINDOW),
@@ -171,25 +223,23 @@ impl NetSide {
             marker_pending: false,
             span: None,
             stream_open: false,
-            waker,
+            seen_events: SeenEvents::default(),
         }
     }
 
-    /// A full ring dropped a frame: `Stats::ring_full` without the stage, `voice.ring_full`
-    /// (ring A) with it. `waker` is set exactly when the voice stage exists (only
-    /// [`receiver_with_voice`] gives one), so it also tells which ring this is.
+    /// A full ring dropped a frame or an event: `Stats::ring_full` without the stage,
+    /// `voice.ring_full` (ring A) with it.
     fn count_ring_full(&self) {
-        let counter = if self.waker.is_some() {
-            &self.stats.voice.ring_full
-        } else {
-            &self.stats.ring_full
+        let counter = match self.ring {
+            Ring::Voice { .. } => &self.stats.voice.ring_full,
+            Ring::Direct(_) => &self.stats.ring_full,
         };
         counter.fetch_add(1, Ordering::Relaxed);
     }
 
     fn wake(&self) {
-        if let Some(w) = &self.waker {
-            w.wake();
+        if let Ring::Voice { waker, .. } = &self.ring {
+            waker.wake();
         }
     }
 
@@ -226,7 +276,9 @@ impl NetSide {
     /// a Mic frame of the stream accepted by [`NetSide::start_stream`] is queued exactly like a
     /// phase-1 audio frame (PCM only, `frame_len` samples); a ClockPong feeds the clock sync.
     /// Anything malformed, unknown, of another codec or frame length, or arriving while no
-    /// stream is accepted, is counted in `Stats::ignored`. Never allocates.
+    /// stream is accepted, is counted in `Stats::ignored`. A well-formed MicEvent goes to the
+    /// voice stage (see [`NetSide::queue_event`]) and is never counted as ignored. Never
+    /// allocates.
     pub fn on_quic_datagram(&mut self, buf: &[u8], arrival_us: u64) -> NetEvent {
         match quic::decode(buf) {
             Ok(Datagram::MicFrame { header, payload }) => {
@@ -248,11 +300,38 @@ impl NetSide {
             Ok(Datagram::ClockPong { t0, t1, t2, .. }) => self.absorb_pong(t0, t1, t2, arrival_us),
             // The PC's own kind, never expected from a phone: not malformed, just irrelevant.
             Ok(Datagram::ClockPing { .. }) => NetEvent::Ignored,
+            Ok(Datagram::MicEvent(e)) => self.queue_event(e),
             Err(_) => {
                 self.stats.ignored.fetch_add(1, Ordering::Relaxed);
                 NetEvent::Ignored
             }
         }
+    }
+
+    /// Queues a phone sensor event for the voice stage, in order with the audio (the phone
+    /// sends it before the frame it refers to). Without the stage, or outside an accepted
+    /// stream, it has no consumer: dropped and not counted. A repeat of one of the last
+    /// [`EVENTS_KEPT`] events queued is dropped and not counted. An event a full ring A drops
+    /// is counted in `voice.ring_full` and not remembered, so its repeat can still get through.
+    fn queue_event(&mut self, e: MicEvent) -> NetEvent {
+        if !self.stream_open
+            || matches!(self.ring, Ring::Direct(_))
+            || self.seen_events.contains(e.event_seq)
+        {
+            return NetEvent::Ignored;
+        }
+        if self.marker_pending {
+            self.flush_marker();
+        }
+        // Like audio, an event never overtakes a session marker.
+        let queued = !self.marker_pending && self.ring.push_event(e);
+        if !queued {
+            self.count_ring_full();
+            return NetEvent::Ignored;
+        }
+        self.seen_events.insert(e.event_seq);
+        self.wake();
+        NetEvent::MicEvent
     }
 
     /// A phone opened the Mic with these parameters (`ModuleOpen`). Accepted only for 48 kHz
@@ -317,7 +396,7 @@ impl NetSide {
         for (dst, s) in frame.samples.iter_mut().zip(pcm_samples(pcm_le)) {
             *dst = s;
         }
-        if self.producer.push(frame).is_err() {
+        if !self.ring.push_frame(frame) {
             self.count_ring_full();
             return NetEvent::Ignored;
         }
@@ -372,6 +451,7 @@ impl NetSide {
 
     fn reset(&mut self) {
         self.span = None;
+        self.seen_events = SeenEvents::default();
         self.stats.stream_frames.store(0, Ordering::Relaxed);
         self.generation = self.generation.wrapping_add(1);
         self.marker_pending = true;
@@ -403,7 +483,7 @@ impl NetSide {
     fn flush_marker(&mut self) {
         let mut marker = Frame::empty();
         marker.seq = self.generation;
-        if self.producer.push(marker).is_ok() {
+        if self.ring.push_frame(marker) {
             self.marker_pending = false;
             self.wake();
         }
