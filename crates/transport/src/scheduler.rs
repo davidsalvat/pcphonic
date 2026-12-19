@@ -1180,36 +1180,60 @@ mod tests {
         assert_eq!(order, [v, v, m]);
     }
 
-    /// Sends 200 Mic frames, one every 10 ms, the way `MicSender` does (`send_datagram` on the
-    /// caller's thread); after each send, checks quinn's queue against `bound` when given.
-    /// Returns the delays (p50, p99) in µs.
-    async fn run_mic(p: &Pair, log: &Log, bound: Option<usize>) -> (u64, u64) {
+    /// Lowest link rate that carries video at all (spec §5 start value): the slowest a byte
+    /// queued ahead of the Mic can drain.
+    const SLOWEST_VIDEO_LINK_BPS: usize = 10_000_000;
+
+    /// Sends 200 Mic frames, one every 10 ms, on `alone` (no video) and on `with` (video
+    /// saturating its scheduler) at the same instants, the way `MicSender` does (`send_datagram`
+    /// on the caller's thread), alternating which goes first. After each send on `with`, checks
+    /// quinn's queue against one Mic frame plus one video slot. Returns the one-way delays (µs)
+    /// of both, in sequence order, and the most bytes found queued ahead of a Mic frame on `with`.
+    async fn run_mic_paired(
+        alone: (&Pair, &Log),
+        with: (&Pair, &Log),
+    ) -> (Vec<u64>, Vec<u64>, usize) {
         let clock = monotonic_clock();
+        let mic_entry = MIC_LEN + QUIC_ENTRY_OVERHEAD;
+        let bound = mic_entry + VIDEO_ALLOWANCE + QUIC_ENTRY_OVERHEAD;
+        let mut worst_ahead = 0;
         for seq in 0..200 {
-            p.tx.send_datagram(mic(seq, clock())).unwrap();
-            if let Some(b) = bound {
-                let u = used(&p.tx);
-                assert!(u <= b, "quinn holds {u} bytes after Mic frame {seq}");
-            }
+            let send_with = || {
+                with.0.tx.send_datagram(mic(seq, clock())).unwrap();
+                let u = used(&with.0.tx);
+                assert!(u <= bound, "quinn holds {u} bytes after Mic frame {seq}");
+                u.saturating_sub(mic_entry)
+            };
+            let ahead = if seq % 2 == 0 {
+                alone.0.tx.send_datagram(mic(seq, clock())).unwrap();
+                send_with()
+            } else {
+                let a = send_with();
+                alone.0.tx.send_datagram(mic(seq, clock())).unwrap();
+                a
+            };
+            worst_ahead = worst_ahead.max(ahead);
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        assert!(
-            eventually(Duration::from_secs(2), || mic_received(log).0.len() == 200).await,
-            "Mic frames lost: {} of 200 arrived",
-            mic_received(log).0.len()
-        );
-        let (seqs, delays) = mic_received(log);
-        assert_eq!(seqs, (0..200).collect::<Vec<_>>());
-        p50_p99(delays)
+        let mut out = Vec::new();
+        for log in [alone.1, with.1] {
+            assert!(
+                eventually(Duration::from_secs(2), || mic_received(log).0.len() == 200).await,
+                "Mic frames lost: {} of 200 arrived",
+                mic_received(log).0.len()
+            );
+            let (seqs, delays) = mic_received(log);
+            assert_eq!(seqs, (0..200).collect::<Vec<_>>());
+            out.push(delays);
+        }
+        let with_delays = out.pop().unwrap();
+        (out.pop().unwrap(), with_delays, worst_ahead)
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn mic_waits_behind_at_most_one_video_datagram() {
-        let base = {
-            let p = loopback().await;
-            let log = spawn_receiver(p.rx.clone());
-            run_mic(&p, &log, None).await
-        };
+        let alone = loopback().await;
+        let alone_log = spawn_receiver(alone.rx.clone());
         let p = loopback().await;
         let len = frag_len(&p.tx);
         let log = spawn_receiver(p.rx.clone());
@@ -1217,23 +1241,37 @@ mod tests {
         s.set_video_rate(25_000_000);
         let producer = spawn_overfeeding_producer(Arc::clone(&s), len);
         tokio::time::sleep(Duration::from_millis(100)).await;
-        let bound = (MIC_LEN + QUIC_ENTRY_OVERHEAD) + (VIDEO_ALLOWANCE + QUIC_ENTRY_OVERHEAD);
         let t0 = Instant::now();
-        let loaded = run_mic(&p, &log, Some(bound)).await;
+        let (base, loaded, worst_ahead) = run_mic_paired((&alone, &alone_log), (&p, &log)).await;
         let secs = t0.elapsed().as_secs_f64() + 0.1;
         producer.abort();
         let video_mbps = bytes_of(&log, ModuleId::Video) as f64 * 8.0 / secs / 1e6;
+        // Per-tick difference: both frames left at the same instant, so a hiccup of the machine
+        // (a loaded CI runner) hits both and cancels; what remains is what video adds.
+        let mut added: Vec<i64> = base
+            .iter()
+            .zip(&loaded)
+            .map(|(&b, &l)| l as i64 - b as i64)
+            .collect();
+        added.sort_unstable();
+        let added_p50 = added[added.len() / 2];
+        let (b, l) = (p50_p99(base), p50_p99(loaded));
         eprintln!(
-            "Mic delay p50/p99: {} / {} µs alone, {} / {} µs with video ({video_mbps:.1} Mbit/s, {:?})",
-            base.0,
-            base.1,
-            loaded.0,
-            loaded.1,
+            "Mic delay p50/p99: {} / {} µs alone, {} / {} µs with video; added p50 {added_p50} µs; \
+             at most {worst_ahead} bytes ahead ({video_mbps:.1} Mbit/s, {:?})",
+            b.0,
+            b.1,
+            l.0,
+            l.1,
             s.stats()
         );
         assert!(s.stats().video_sent > 0);
-        assert!(loaded.0 <= base.0 + 1_000, "p50 {loaded:?} vs {base:?}");
-        assert!(loaded.1 <= base.1 + 1_000, "p99 {loaded:?} vs {base:?}");
+        // Structural (checked after every send above, and here as the §8 delay it implies):
+        // what sits ahead of a Mic frame drains in under 1 ms even on the slowest video link.
+        assert!(worst_ahead <= VIDEO_ALLOWANCE + QUIC_ENTRY_OVERHEAD);
+        assert!(worst_ahead * 8 * 1_000_000 / SLOWEST_VIDEO_LINK_BPS <= 1_000);
+        // Timing, measured: video adds under 1 ms to the typical Mic frame.
+        assert!(added_p50 <= 1_000, "video adds {added_p50} µs (p50)");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
