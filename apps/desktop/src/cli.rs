@@ -291,10 +291,6 @@ pub struct RunArgs {
     /// Frames requested for the VB-CABLE output stream instead of the default (experiment E1).
     #[arg(long, hide = true, value_parser = parse_output_frames)]
     pub output_frames: Option<u32>,
-    /// Ask the phone for its pose as if the window were open (delay comparison runs: window
-    /// open vs hidden).
-    #[arg(long, hide = true)]
-    pub pose_wanted: bool,
 }
 
 /// The defaults of `run` with no flag (the desktop app uses them): parsed from an empty command
@@ -580,27 +576,6 @@ mod tests {
                 denoise: true,
             })
         );
-    }
-
-    #[test]
-    fn pose_wanted_is_hidden_and_parses() {
-        use clap::CommandFactory as _;
-        assert!(!parse_run_default().pose_wanted);
-        let Command::Run(a) = parse(&["run", "--pose-wanted"]).unwrap().command else {
-            panic!("run expected")
-        };
-        assert!(a.pose_wanted);
-        let Command::Pair(a) = parse(&["pair", "--pose-wanted"]).unwrap().command else {
-            panic!("pair expected")
-        };
-        assert!(a.pose_wanted);
-        let mut cmd = Cli::command();
-        let help = cmd
-            .find_subcommand_mut("run")
-            .unwrap()
-            .render_long_help()
-            .to_string();
-        assert!(!help.contains("--pose-wanted"), "{help}");
     }
 
     #[test]

@@ -52,7 +52,7 @@ pub use addr::is_private_source;
 pub use candidates::{CandidateSet, MAX_CANDIDATES, Source};
 pub use client::{
     ClientOptions, ConnectError, MicSendError, MicSender, PairOutcome, PcTarget, PhoneEndpoint,
-    PhoneEvent, PhoneSession, PoseSender, SendError,
+    PhoneEvent, PhoneSession, SendError,
 };
 pub use clock::{Clock, monotonic_clock};
 pub use config::{

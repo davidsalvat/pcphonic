@@ -69,11 +69,9 @@ pub enum Tier {
 /// someone decides its tier.
 pub fn tier(m: ModuleId) -> Tier {
     match m {
-        ModuleId::Gamepad
-        | ModuleId::Control
-        | ModuleId::Mic
-        | ModuleId::Speaker
-        | ModuleId::Pose => Tier::Immediate,
+        ModuleId::Gamepad | ModuleId::Control | ModuleId::Mic | ModuleId::Speaker => {
+            Tier::Immediate
+        }
         ModuleId::Video => Tier::Paced,
     }
 }

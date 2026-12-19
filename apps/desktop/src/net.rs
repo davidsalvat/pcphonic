@@ -11,9 +11,8 @@
 //!   shows the pairing code through the [`PairingView`], prints events on the console, saves
 //!   paired/seen phones in `phones.json`, polls that file every second (a `phones forget`
 //!   drops the phone within ~1 s), polls the interfaces every 2 s (`Addresses`, mDNS, cable
-//!   warning) and says the firewall hint. It keeps the Mic owner's pose, size and route for the
-//!   window ([`PhoneTracker`], one slot write per Pose sample) and takes the handle's requests
-//!   ([`ControlMsg`]).
+//!   warning) and says the firewall hint. It keeps the Mic owner's route for the window and takes
+//!   the handle's requests ([`ControlMsg`]).
 //! - **voice** (`pcphonic-voice`, phase 3, unless `--voice off`): the engine's voice stage between
 //!   the network and the audio side ([`crate::voice`]), started and warmed up before the server.
 //! - **keys** (`pcphonic-keys`, console only, when stdin is a terminal): `c` then Enter compares
@@ -34,7 +33,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use pcphonic_engine::{NetEvent, NetSide};
 use pcphonic_proto::control::MAX_ADDRESSES;
-use pcphonic_proto::{Datagram, MAX_PAIRING_ADDRS, Majors, ModuleOpen, PairingInfo, PcId};
+use pcphonic_proto::{MAX_PAIRING_ADDRS, Majors, ModuleOpen, PairingInfo, PcId};
 use pcphonic_transport::mdns::Advertiser;
 use pcphonic_transport::{
     Congestion, MicSink, Server, ServerEvent, TrustState, TrustedPhone, WindowClosed, run_responder,
@@ -45,7 +44,6 @@ use crate::cli::Cc;
 use crate::netif::{self, NetIf};
 use crate::paths::DataDir;
 use crate::phones::{self, SeenOnDisk, printable_name};
-use crate::pose::{PhoneTracker, PoseState};
 use crate::qr;
 use crate::route::{encode_route, route_of};
 use crate::run::{NetShared, SILENT_PHONE_US, end_phone_session};
@@ -71,9 +69,6 @@ pub enum ControlMsg {
     Server(ServerEvent),
     /// Open a pairing window (the window's "add a phone").
     OpenPairing,
-    /// The window asked for the phone's pose (or stopped): the server was told already; the
-    /// slot is emptied so a stale pose never shows.
-    PoseWanted,
 }
 
 /// The engine's network half behind the QUIC server ([`MicSink`]): Mic frames and ClockPongs
@@ -103,8 +98,6 @@ impl EngineSink {
 impl MicSink for EngineSink {
     fn stream_started(&mut self, open: &ModuleOpen) {
         self.streaming = false;
-        // A new stream: the last one's proximity and posture no longer hold.
-        self.shared.phone_sensors.store(0, Ordering::Relaxed);
         if self.net.start_stream(open) {
             self.shared.session.fetch_add(1, Ordering::Relaxed);
             self.shared.connected.store(true, Ordering::Relaxed);
@@ -126,12 +119,6 @@ impl MicSink for EngineSink {
                 }
             }
             NetEvent::Pong => self.shared.publish_clock(&self.net),
-            // Also kept here for the window's pocket (the voice stage has its own copy).
-            NetEvent::MicEvent => {
-                if let Ok(Datagram::MicEvent(e)) = pcphonic_proto::datagram::decode(dg) {
-                    self.shared.note_phone_event(&e);
-                }
-            }
             _ => {}
         }
     }
@@ -245,8 +232,6 @@ pub struct ControlSetup {
     pub pc_id: PcId,
     pub port: u16,
     pub majors: Majors,
-    /// The Mic owner's pose, size and Pose support, for the handle.
-    pub pose: Arc<PoseState>,
 }
 
 /// The control thread's state.
@@ -282,8 +267,6 @@ pub struct Control {
     expecting_since: Instant,
     heard: bool,
     firewall_said: bool,
-    /// The phones' Pose events, kept for the Mic owner only.
-    tracker: PhoneTracker,
     /// The interfaces last listed (every 2 s), for the route.
     ifs: Vec<NetIf>,
 }
@@ -318,7 +301,6 @@ impl Control {
             expecting_since: Instant::now(),
             heard: false,
             firewall_said: false,
-            tracker: PhoneTracker::new(s.pose),
             ifs: Vec::new(),
         }
     }
@@ -376,7 +358,6 @@ impl Control {
                 let ifs = netif::list();
                 self.update_pairing(&ifs);
             }
-            ControlMsg::PoseWanted => self.tracker.on_pose_wanted(),
         }
     }
 
@@ -416,28 +397,15 @@ impl Control {
             ServerEvent::Disconnected { fp, name } => {
                 self.print(&format!("Phone disconnected: {}", printable_name(&name)));
                 self.save_seen(&fp);
-                self.tracker.on_disconnected(&fp);
             }
-            ServerEvent::MicStarted { fp } => {
+            ServerEvent::MicStarted { .. } => {
                 self.print("The phone's microphone is on");
-                self.tracker.on_mic_started(fp);
                 self.publish_route();
             }
-            ServerEvent::MicStopped { fp } => {
+            ServerEvent::MicStopped { .. } => {
                 self.print("The phone's microphone is off");
-                self.tracker.on_mic_stopped(fp);
                 self.publish_route();
             }
-            // Up to 30 a second: one slot write, nothing that blocks, so the channel never
-            // grows. Never logged, nor is the model (personal data).
-            ServerEvent::PoseSample { fp, sample } => self.tracker.on_sample(&fp, &sample),
-            ServerEvent::PhoneShape {
-                fp,
-                model,
-                screen_w,
-                screen_h,
-            } => self.tracker.on_shape(fp, &model, screen_w, screen_h),
-            ServerEvent::PoseUnsupported { fp } => self.tracker.on_unsupported(fp),
         }
     }
 

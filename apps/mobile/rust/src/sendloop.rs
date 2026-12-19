@@ -16,26 +16,20 @@
 //! The current [`MicSender`] sits in a `Mutex<Option<MicSender>>` touched only by this thread
 //! and the net thread (which swaps it on connect, reconnect and loss); it carries the PC's
 //! minor, so a move to another PC moves the gate with it.
-//!
-//! The pose thread (`pcphonic-pose`, [`run_pose`]) is the other sender: the phone's orientation
-//! (Pose module, minor 2) at 30 Hz through the session's [`PoseSender`], with its own pool. It
-//! shares nothing with this thread or the capture callback, so Pose can never delay a frame.
 
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
 
 use pcphonic_engine::SendSide;
 use pcphonic_proto::wire::MAX_FRAME_SAMPLES;
-use pcphonic_proto::{MIC_EVENT_LEN, MIC_HEADER_LEN, MicEvent, POSE_SAMPLE_LEN};
-use pcphonic_transport::{MicSender, PoseSender};
-use tracing::debug;
+use pcphonic_proto::{MIC_EVENT_LEN, MIC_HEADER_LEN, MicEvent};
+use pcphonic_transport::MicSender;
 
 use crate::clock;
 use crate::mic::SideSlot;
 use crate::pool::{DatagramPool, POOL_CAPACITY};
-use crate::pose::{PoseTracker, SensorFactory, SensorSource};
 
 /// Longest the send thread sleeps without being woken by the microphone callback.
 pub const SEND_PARK: Duration = Duration::from_millis(20);
@@ -332,146 +326,6 @@ pub fn spawn(shared: Arc<SendShared>) -> std::io::Result<thread::JoinHandle<()>>
     thread::Builder::new()
         .name("pcphonic-send".into())
         .spawn(move || run(&shared))
-}
-
-// ---------- the pose thread (Pose module, spec §5.2) ----------
-
-/// How long the pose thread sleeps between checks while its sensors are off.
-pub const POSE_IDLE: Duration = Duration::from_millis(100);
-/// Longest the pose thread waits for sensor readings before it checks the flags again.
-pub const POSE_POLL: Duration = Duration::from_millis(20);
-/// The pose thread's buffer region: 30 samples a second of 22 bytes are reclaimed long before
-/// it is used up.
-const POSE_POOL: usize = 4 * 1024;
-
-/// `PoseShared::caps` bits.
-const CAPS_KNOWN: u8 = 1;
-const CAPS_SUPPORTED: u8 = 2;
-
-/// State shared by the pose thread, the net thread and the API. Everything but the sender is a
-/// relaxed atomic; the sender's lock is taken by the net thread on a connection change and by
-/// the pose thread only when `generation` says it changed, never per sample.
-#[derive(Default)]
-pub struct PoseShared {
-    pub stop: AtomicBool,
-    /// The microphone is capturing (Pose goes out only then).
-    mic_on: AtomicBool,
-    /// The proximity sensor's latest answer (Kotlin's `sensor_event`).
-    near: AtomicBool,
-    /// [`CAPS_KNOWN`] once the sensor source exists, plus [`CAPS_SUPPORTED`] if it can measure.
-    caps: AtomicU8,
-    sender: Mutex<Option<PoseSender>>,
-    /// Bumped on each [`PoseShared::set_connection`].
-    generation: AtomicU64,
-    /// Pose samples handed to quinn.
-    pub samples_sent: AtomicU64,
-    /// Samples dropped: quinn's datagram buffer was full or the PC stopped wanting them.
-    pub samples_unsent: AtomicU64,
-}
-
-impl PoseShared {
-    /// Where Pose samples go from now on (`None`: no connection). The sender knows whether the
-    /// PC negotiated and wants Pose.
-    pub fn set_connection(&self, sender: Option<PoseSender>) {
-        *self.sender.lock().unwrap_or_else(PoisonError::into_inner) = sender;
-        self.generation.fetch_add(1, Ordering::Release);
-    }
-
-    pub fn set_mic_on(&self, on: bool) {
-        self.mic_on.store(on, Ordering::Relaxed);
-    }
-
-    pub fn set_near(&self, near: bool) {
-        self.near.store(near, Ordering::Relaxed);
-    }
-
-    /// The sensor source exists and this phone has no usable motion sensor: the PC is told so
-    /// (once per connection) when it asks for Pose.
-    pub fn unsupported(&self) -> bool {
-        self.caps.load(Ordering::Relaxed) == CAPS_KNOWN
-    }
-
-    fn sender(&self) -> Option<PoseSender> {
-        self.sender
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
-    }
-}
-
-/// Pose thread body: registers the sensors only while the PC wants Pose and the microphone
-/// runs, and sends a [`pcphonic_proto::PoseSample`] at 30 Hz through the session's
-/// [`PoseSender`] (never retried; a full queue drops it). Returns when `shared.stop` is set
-/// (unpark the thread after setting it), with the sensors unregistered. Never touches the audio
-/// callback or the send thread.
-pub fn run_pose(shared: &PoseShared, source: &mut dyn SensorSource) {
-    let caps = source.caps();
-    let bits = CAPS_KNOWN | if caps.supported() { CAPS_SUPPORTED } else { 0 };
-    shared.caps.store(bits, Ordering::Relaxed);
-    let mut tracker = PoseTracker::new(caps);
-    let mut pool = DatagramPool::new(POSE_POOL);
-    let mut generation = u64::MAX;
-    let mut sender: Option<PoseSender> = None;
-    let mut on = false;
-    // `enable` failed for this stretch of "wanted": not retried until it ends.
-    let mut refused = false;
-    while !shared.stop.load(Ordering::Relaxed) {
-        let g = shared.generation.load(Ordering::Acquire);
-        if g != generation {
-            generation = g;
-            sender = shared.sender();
-        }
-        let want = caps.supported()
-            && shared.mic_on.load(Ordering::Relaxed)
-            && sender.as_ref().is_some_and(PoseSender::wanted);
-        if want && !on && !refused {
-            tracker.reset();
-            on = source.enable();
-            if on {
-                debug!("motion sensors on");
-            } else {
-                refused = true;
-                debug!("the motion sensors could not be turned on");
-            }
-        } else if !want {
-            refused = false;
-            if on {
-                source.disable();
-                on = false;
-                debug!("motion sensors off");
-            }
-        }
-        let Some(s) = sender.as_ref().filter(|_| on) else {
-            thread::park_timeout(POSE_IDLE);
-            continue;
-        };
-        source.wait(POSE_POLL, &mut |r, t_us| {
-            let near = shared.near.load(Ordering::Relaxed);
-            if let Some(p) = tracker.on_reading(r, t_us, near) {
-                let counter = match s.send(&p, pool.take(POSE_SAMPLE_LEN)) {
-                    Ok(true) => &shared.samples_sent,
-                    Ok(false) | Err(_) => &shared.samples_unsent,
-                };
-                counter.fetch_add(1, Ordering::Relaxed);
-            }
-        });
-    }
-    if on {
-        source.disable();
-    }
-}
-
-/// Starts the pose thread (`pcphonic-pose`); it makes its sensor source with `make_source`.
-pub fn spawn_pose(
-    shared: Arc<PoseShared>,
-    make_source: SensorFactory,
-) -> std::io::Result<thread::JoinHandle<()>> {
-    thread::Builder::new()
-        .name("pcphonic-pose".into())
-        .spawn(move || {
-            let mut source = make_source();
-            run_pose(&shared, source.as_mut());
-        })
 }
 
 #[cfg(test)]

@@ -10,7 +10,6 @@
 //! | 0 Control | 1 ClockPong | `id u32, t0 u64, t1 u64, t2 u64` |
 //! | 1 Mic | 0 Frame | `seq u32, capture_time_us u64, send_time_us u64, codec u8, samples u16`, payload |
 //! | 1 Mic | 1 MicEvent (minor ≥ 1) | `event_seq u16, capture_time_us u64, kind u8, value i16` |
-//! | 5 Pose | 0 PoseSample (minor ≥ 2) | `seq u16, capture_time_us u64, quat_w i16, quat_x i16, quat_y i16, quat_z i16, motion u8, flags u8` |
 
 use crate::ModuleId;
 use crate::cursor::{Reader, Writer};
@@ -23,7 +22,6 @@ pub const MIC_HEADER_LEN: usize = 25;
 
 const CONTROL: u8 = ModuleId::Control as u8;
 const MIC: u8 = ModuleId::Mic as u8;
-const POSE: u8 = ModuleId::Pose as u8;
 const KIND_CLOCK_PING: u8 = 0;
 const KIND_CLOCK_PONG: u8 = 1;
 /// Mic datagram kind of a frame.
@@ -70,39 +68,6 @@ pub struct MicEvent {
     pub value: i16,
 }
 
-/// Pose datagram kind of a [`PoseSample`]. Only sent when both sides said `Hello.minor` ≥
-/// [`crate::version::POSE_MIN_MINOR`] and the PC asked for it (`PoseWanted { on: true }`).
-pub const KIND_POSE_SAMPLE: u8 = 0;
-/// A PoseSample datagram: `module, kind` (2) + 20 bytes of fields. Longer ones decode too (the
-/// extra bytes are ignored, so a later minor may append fields).
-pub const POSE_SAMPLE_LEN: usize = 22;
-
-/// [`PoseSample::flags`] bits. A bit is never reused; unknown bits are ignored.
-pub mod pose_flags {
-    /// The proximity sensor says something is near (an ear, a pocket).
-    pub const NEAR: u8 = 1;
-    /// The phone has no gyroscope-based rotation: the quaternion comes from gravity alone and
-    /// its yaw means nothing.
-    pub const NO_YAW: u8 = 2;
-}
-
-/// The phone's orientation and motion (Pose module 5, kind 0, minor ≥ 2), about 30 a second
-/// while the PC wants it. A lost sample is never retried: the next one replaces it. Carries no
-/// personal data.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct PoseSample {
-    /// Per-stream counter (wraps).
-    pub seq: u16,
-    /// Phone monotonic clock, microseconds, when the sensor reading was taken.
-    pub capture_time_us: u64,
-    /// Unit quaternion `w, x, y, z` (game rotation vector frame), each component × 16384.
-    pub quat: [i16; 4],
-    /// Linear-acceleration energy over the last ~100 ms, 0 (still) to 255.
-    pub motion: u8,
-    /// [`pose_flags`] bits.
-    pub flags: u8,
-}
-
 /// Metadata of one Mic frame. The sample rate is fixed per session by `ModuleOpen`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MicHeader {
@@ -136,7 +101,6 @@ pub enum Datagram<'a> {
         payload: &'a [u8],
     },
     MicEvent(MicEvent),
-    Pose(PoseSample),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -154,8 +118,8 @@ pub enum DatagramError {
     BufferTooSmall,
 }
 
-/// Decodes one datagram. Trailing bytes after a clock datagram, a MicEvent or a PoseSample are
-/// ignored; a PCM Mic frame must be exactly as long as its sample count says.
+/// Decodes one datagram. Trailing bytes after a clock datagram or a MicEvent are ignored; a PCM
+/// Mic frame must be exactly as long as its sample count says.
 pub fn decode(buf: &[u8]) -> Result<Datagram<'_>, DatagramError> {
     use DatagramError::Truncated;
     let mut r = Reader::new(buf);
@@ -194,18 +158,6 @@ pub fn decode(buf: &[u8]) -> Result<Datagram<'_>, DatagramError> {
             capture_time_us: r.u64().ok_or(Truncated)?,
             kind: r.u8().ok_or(Truncated)?,
             value: i16::from_le_bytes(r.array().ok_or(Truncated)?),
-        })),
-        (POSE, KIND_POSE_SAMPLE) => Ok(Datagram::Pose(PoseSample {
-            seq: r.u16().ok_or(Truncated)?,
-            capture_time_us: r.u64().ok_or(Truncated)?,
-            quat: [
-                i16::from_le_bytes(r.array().ok_or(Truncated)?),
-                i16::from_le_bytes(r.array().ok_or(Truncated)?),
-                i16::from_le_bytes(r.array().ok_or(Truncated)?),
-                i16::from_le_bytes(r.array().ok_or(Truncated)?),
-            ],
-            motion: r.u8().ok_or(Truncated)?,
-            flags: r.u8().ok_or(Truncated)?,
         })),
         (module, kind) => Err(DatagramError::Unknown { module, kind }),
     }
@@ -248,23 +200,6 @@ pub fn encode_mic_event(e: &MicEvent, out: &mut [u8]) -> Result<usize, DatagramE
         w.put(&e.capture_time_us.to_le_bytes())?;
         w.put(&[e.kind])?;
         w.put(&e.value.to_le_bytes())
-    })();
-    written.ok_or(DatagramError::BufferTooSmall)?;
-    Ok(w.len())
-}
-
-/// Encodes a [`PoseSample`] (phone → PC) and returns the number of bytes written
-/// ([`POSE_SAMPLE_LEN`]).
-pub fn encode_pose(p: &PoseSample, out: &mut [u8]) -> Result<usize, DatagramError> {
-    let mut w = Writer::new(out);
-    let written = (|| {
-        w.put(&[POSE, KIND_POSE_SAMPLE])?;
-        w.put(&p.seq.to_le_bytes())?;
-        w.put(&p.capture_time_us.to_le_bytes())?;
-        for c in p.quat {
-            w.put(&c.to_le_bytes())?;
-        }
-        w.put(&[p.motion, p.flags])
     })();
     written.ok_or(DatagramError::BufferTooSmall)?;
     Ok(w.len())
@@ -517,79 +452,7 @@ mod tests {
         );
     }
 
-    fn pose() -> PoseSample {
-        PoseSample {
-            seq: 65_535,
-            capture_time_us: 1_000_000,
-            quat: [16_384, -1, 2, -16_384],
-            motion: 200,
-            flags: pose_flags::NEAR | pose_flags::NO_YAW,
-        }
-    }
-
-    #[test]
-    fn pose_sample_round_trip() {
-        let mut out = [0u8; 64];
-        let n = encode_pose(&pose(), &mut out).unwrap();
-        assert_eq!(n, POSE_SAMPLE_LEN);
-        assert_eq!(POSE_SAMPLE_LEN, 22);
-        assert_eq!(&out[..2], &[5, KIND_POSE_SAMPLE]);
-        assert_eq!(KIND_POSE_SAMPLE, 0);
-        assert_eq!((pose_flags::NEAR, pose_flags::NO_YAW), (1, 2));
-        assert_eq!(decode(&out[..n]), Ok(Datagram::Pose(pose())));
-    }
-
-    #[test]
-    fn pose_sample_longer_decodes_and_ignores_tail() {
-        let mut out = [0u8; 24];
-        let n = encode_pose(&pose(), &mut out).unwrap();
-        out[n..].copy_from_slice(&[0xAA, 0xBB]);
-        assert_eq!(decode(&out), Ok(Datagram::Pose(pose())));
-    }
-
-    #[test]
-    fn pose_sample_short_is_error_not_panic() {
-        let mut out = [0u8; 64];
-        let n = encode_pose(&pose(), &mut out).unwrap();
-        assert_eq!(n, POSE_SAMPLE_LEN);
-        for len in 0..POSE_SAMPLE_LEN {
-            assert_eq!(
-                decode(&out[..len]),
-                Err(DatagramError::Truncated),
-                "prefix {len}"
-            );
-        }
-        let mut small = [0u8; POSE_SAMPLE_LEN - 1];
-        assert_eq!(
-            encode_pose(&pose(), &mut small),
-            Err(DatagramError::BufferTooSmall)
-        );
-    }
-
-    #[test]
-    fn pose_kind_1_is_unknown() {
-        assert_eq!(
-            decode(&[5, 1, 0, 0]),
-            Err(DatagramError::Unknown { module: 5, kind: 1 })
-        );
-    }
-
     proptest! {
-        #[test]
-        fn pose_round_trip(
-            seq in any::<u16>(),
-            capture in any::<u64>(),
-            quat in any::<[i16; 4]>(),
-            motion in any::<u8>(),
-            flags in any::<u8>(),
-        ) {
-            let p = PoseSample { seq, capture_time_us: capture, quat, motion, flags };
-            let mut out = [0u8; 64];
-            let n = encode_pose(&p, &mut out).unwrap();
-            prop_assert_eq!(n, POSE_SAMPLE_LEN);
-            prop_assert_eq!(decode(&out[..n]), Ok(Datagram::Pose(p)));
-        }
-
         #[test]
         fn mic_event_round_trip(
             event_seq in any::<u16>(),

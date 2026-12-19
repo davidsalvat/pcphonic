@@ -3,15 +3,14 @@
 //! [`Bridge`] owns the running receiver; the Tauri commands in `main.rs` are one line each over
 //! it. [`AppView`] is the receiver's [`PairingView`] for the window: it keeps the pairing link
 //! for [`Bridge::pairing_uri`] and tells the frontend through an [`Emit`] (events `pairing` and
-//! `hint`). The pure rules ([`tray_state`], [`pose_wanted`], [`parse_position`]) are tested here.
+//! `hint`). The pure rules ([`tray_state`], [`parse_position`]) are tested here.
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use pcphonic_desktop::devices::SetupError;
 use pcphonic_desktop::{
-    Connection, Hint, PairingView, PhoneEntry, PhoneKey, PhoneShapeInfo, PoseReading, Position,
-    PositionChoice, ReceiverConfig, ReceiverHandle, UiSnapshot,
+    Connection, Hint, PairingView, PhoneEntry, PhoneKey, Position, PositionChoice, ReceiverConfig,
+    ReceiverHandle, UiSnapshot,
 };
 use serde::Serialize;
 use serde_json::json;
@@ -63,21 +62,13 @@ pub fn tray_state(s: &UiSnapshot) -> TrayState {
     }
 }
 
-/// Whether the phone should stream its pose: only while the window can be seen (spec §2.4).
-/// `focused_or_shown`: the window has the focus or was just shown (an unfocused window that is
-/// on screen still counts as shown).
-pub fn pose_wanted(visible: bool, minimized: bool, focused_or_shown: bool) -> bool {
-    visible && !minimized && focused_or_shown
-}
-
-/// The frontend's position choice: `"auto"` or one of the five positions (lowercase).
+/// The frontend's position choice: `"auto"` or one of the four positions (lowercase).
 pub fn parse_position(choice: &str) -> Option<PositionChoice> {
     let fixed = match choice {
         "auto" => return Some(PositionChoice::Auto),
         "ear" => Position::Ear,
         "hand" => Position::Hand,
         "table" => Position::Table,
-        "pocket" => Position::Pocket,
         "far" => Position::Far,
         _ => return None,
     };
@@ -173,8 +164,6 @@ pub struct Bridge {
     /// Why it could not start (the window explains it; the app stays open).
     start_error: Option<StartError>,
     view: Arc<AppView>,
-    /// The pose is wanted now (the window can be seen).
-    wanted: AtomicBool,
 }
 
 impl Bridge {
@@ -200,7 +189,6 @@ impl Bridge {
             handle: RwLock::new(handle),
             start_error,
             view,
-            wanted: AtomicBool::new(false),
         }
     }
 
@@ -253,10 +241,6 @@ impl Bridge {
         self.with(ReceiverHandle::phones).unwrap_or_default()
     }
 
-    pub fn phone_shape(&self) -> Option<PhoneShapeInfo> {
-        self.with(ReceiverHandle::phone_shape).flatten()
-    }
-
     pub fn pairing_uri(&self) -> Option<String> {
         self.view.uri()
     }
@@ -264,25 +248,6 @@ impl Bridge {
     /// The last hint (see [`AppView::hint`]).
     pub fn hint(&self) -> Option<HintKey> {
         self.view.hint()
-    }
-
-    pub fn latest_pose(&self) -> Option<PoseReading> {
-        self.with(ReceiverHandle::latest_pose).flatten()
-    }
-
-    /// Whether the pose is wanted now.
-    pub fn pose_is_wanted(&self) -> bool {
-        self.wanted.load(Ordering::Relaxed)
-    }
-
-    /// The window's visibility changed: tells the phone to stream its pose or to stop. Returns
-    /// the new value.
-    pub fn window_seen(&self, visible: bool, minimized: bool, focused_or_shown: bool) -> bool {
-        let on = pose_wanted(visible, minimized, focused_or_shown);
-        if self.wanted.swap(on, Ordering::Relaxed) != on {
-            self.with(|h| h.set_pose_wanted(on));
-        }
-        on
     }
 
     /// Stops the receiver and waits for it (safe from any thread). Later calls do nothing.
@@ -333,18 +298,6 @@ mod tests {
     }
 
     #[test]
-    fn visibility_drives_pose_wanted() {
-        // Hidden (closed to the tray).
-        assert!(!pose_wanted(false, false, false));
-        assert!(!pose_wanted(false, false, true));
-        // Minimised.
-        assert!(!pose_wanted(true, true, false));
-        assert!(!pose_wanted(true, true, true));
-        // Shown.
-        assert!(pose_wanted(true, false, true));
-    }
-
-    #[test]
     fn position_choices_from_the_frontend() {
         assert_eq!(parse_position("auto"), Some(PositionChoice::Auto));
         assert_eq!(
@@ -352,9 +305,11 @@ mod tests {
             Some(PositionChoice::Fixed(Position::Ear))
         );
         assert_eq!(
-            parse_position("pocket"),
-            Some(PositionChoice::Fixed(Position::Pocket))
+            parse_position("far"),
+            Some(PositionChoice::Fixed(Position::Far))
         );
+        // The pocket was only ever drawn (it is processed as the hand): not a choice.
+        assert_eq!(parse_position("pocket"), None);
         assert_eq!(parse_position("Ear"), None);
         assert_eq!(parse_position(""), None);
     }
@@ -457,10 +412,7 @@ mod tests {
         bridge.compare(true);
         bridge.open_pairing();
         assert!(bridge.phones().is_empty());
-        assert_eq!(bridge.phone_shape(), None);
         assert_eq!(bridge.pairing_uri(), None);
-        assert_eq!(bridge.latest_pose(), None);
-        bridge.window_seen(true, false, true);
         bridge.shutdown().unwrap();
         first.shutdown().unwrap();
     }

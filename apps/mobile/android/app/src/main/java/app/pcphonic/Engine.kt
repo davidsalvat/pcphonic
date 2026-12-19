@@ -77,8 +77,6 @@ object Engine {
         val pc: TrustedPc?,
         val interfaces: List<NetInterface>,
         val unprocessedProperty: String?,
-        /** The screen's physical width and height, tenths of a millimetre (0: unknown). */
-        val screenSize: Pair<UShort, UShort> = 0u.toUShort() to 0u.toUShort(),
     )
 
     private val worker: ExecutorService =
@@ -136,10 +134,7 @@ object Engine {
                     val id = identity ?: Identity(ByteArray(0), ByteArray(0))
                     try {
                         engineStart(
-                            EngineConfig(
-                                preset, FRAME_MS, deviceName, id, pc, inp.interfaces, transport, congestion,
-                                inp.screenSize.first, inp.screenSize.second,
-                            ),
+                            EngineConfig(preset, FRAME_MS, deviceName, id, pc, inp.interfaces, transport, congestion),
                         )
                         null
                     } finally {

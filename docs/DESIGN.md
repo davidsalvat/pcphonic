@@ -370,6 +370,7 @@ Pairing, encryption, reconnection, clock synchronization and the assistants are 
 ```
 
 - Each module has a fixed `ModuleId` (`crates/proto/src/module.rs`), a delivery mode (reliable or real-time) and a **priority**.
+  Value 5 was used by an unreleased Pose module during development and stays unused.
   If the network saturates, the order is: gamepad → control → mic → speaker → video. Video is the first to give up quality.
 - Each module is enabled and disabled separately, and only requests its permissions when the user turns it on.
 - The common clock (§7) serves all of them: audio and video are aligned by timestamp (lip sync), and gamepad events carry their exact instant.

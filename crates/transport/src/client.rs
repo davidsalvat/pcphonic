@@ -5,8 +5,7 @@
 //! messages into [`PhoneEvent`]s, writes the phone's) and the datagram task (answers each
 //! ClockPing with a ClockPong at once, and notes when the PC was last heard). Mic datagrams are
 //! sent synchronously from the caller's own send thread through a [`MicSender`], which holds
-//! the minor-1 gate for [`MicEvent`]s. Pose samples go the same way through a [`PoseSender`],
-//! which holds the minor-2 gate and the PC's last `PoseWanted` (the control task keeps it).
+//! the minor-1 gate for [`MicEvent`]s.
 //!
 //! Nothing here logs addresses, names, tokens, fingerprints or quinn error text.
 
@@ -17,14 +16,13 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use bytes::{Bytes, BytesMut};
-use pcphonic_proto::control::{MAX_APP_VERSION, MAX_MODEL, MAX_NAME};
+use pcphonic_proto::control::{MAX_APP_VERSION, MAX_NAME};
 use pcphonic_proto::datagram::{
-    Datagram, KIND_MIC_FRAME, MIC_EVENT_LEN, MicEvent, POSE_SAMPLE_LEN, PoseSample, decode,
-    encode_clock_pong, encode_mic_event, encode_pose,
+    Datagram, KIND_MIC_FRAME, MIC_EVENT_LEN, MicEvent, decode, encode_clock_pong, encode_mic_event,
 };
 use pcphonic_proto::{
     ByeReason, ControlMsg, Hello, Majors, ModState, ModuleId, ModuleOpen, PROTO_MINOR, PairCode,
-    PairingInfo, is_lan_addr, pc_takes_mic_events, pose_allowed,
+    PairingInfo, is_lan_addr, pc_takes_mic_events,
 };
 use quinn::{Connection, ConnectionError, Endpoint, TransportErrorCode, VarInt};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -45,9 +43,8 @@ const REPLY_TIMEOUT: Duration = Duration::from_secs(3);
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
 /// TLS alert `no_application_protocol`: no connection major in common (spec §4.5).
 const ALERT_NO_APPLICATION_PROTOCOL: u8 = 120;
-/// Modules the phone implements (`Hello` bitmask): Control, Mic and (minor ≥ 2) Pose.
-const PHONE_MODULES: u32 =
-    (1 << ModuleId::Control as u32) | (1 << ModuleId::Mic as u32) | (1 << ModuleId::Pose as u32);
+/// Modules the phone implements in phase 2 (`Hello` bitmask): Control and Mic.
+const PHONE_MODULES: u32 = (1 << ModuleId::Control as u32) | (1 << ModuleId::Mic as u32);
 /// Largest ClockPong.
 const PONG_BUF: usize = 64;
 
@@ -250,11 +247,11 @@ impl PhoneEndpoint {
             Err(e)
         };
         match started {
-            Ok(Ok((ctl, pc_hello))) => Ok(PhoneSession::start(
+            Ok(Ok((ctl, pc_minor))) => Ok(PhoneSession::start(
                 conn.conn.clone(),
                 ctl,
                 Arc::clone(&self.opts.clock),
-                pc_hello,
+                pc_minor,
             )),
             Ok(Err(Some(ByeReason::Forgotten))) => fail(ConnectError::SaidForgotten),
             Ok(Err(Some(ByeReason::UpdateNeeded))) => fail(ConnectError::UpdateNeeded),
@@ -399,18 +396,18 @@ async fn pair_exchange(
 }
 
 /// Opens the control stream, sends `Hello` and waits for the PC's; returns the stream and the
-/// PC's `Hello`. `Err(Some(reason))` if the PC said `Bye` instead; `Err(None)` if the
+/// PC's protocol minor. `Err(Some(reason))` if the PC said `Bye` instead; `Err(None)` if the
 /// connection or stream broke.
 async fn open_control(
     conn: &Connection,
     hello: ControlMsg,
-) -> Result<(ControlStream, Hello), Option<ByeReason>> {
+) -> Result<(ControlStream, u8), Option<ByeReason>> {
     let (send, recv) = conn.open_bi().await.map_err(|_| None)?;
     let mut ctl = ControlStream::new(send, recv);
     ctl.send(&hello).await.map_err(|_| None)?;
     loop {
         match ctl.recv().await {
-            Ok(Some(ControlMsg::Hello(h))) => return Ok((ctl, h)),
+            Ok(Some(ControlMsg::Hello(h))) => return Ok((ctl, h.minor)),
             Ok(Some(ControlMsg::Bye(reason))) => return Err(Some(reason)),
             Ok(Some(_)) => continue,
             Ok(None) | Err(_) => return Err(None),
@@ -515,51 +512,6 @@ fn is_mic_frame(dg: &[u8]) -> bool {
     dg.get(..2) == Some(&[ModuleId::Mic as u8, KIND_MIC_FRAME][..])
 }
 
-/// Sends the phone's [`PoseSample`]s on one session's connection: the only public way to send
-/// them. Only to a PC that negotiated Pose (both `Hello.minor` ≥
-/// [`pcphonic_proto::POSE_MIN_MINOR`], PC `Hello.modules` bit 5), and only while that PC wants
-/// them (its last `PoseWanted`; `false` on a new connection). A cheap handle (`Clone`),
-/// synchronous, never waits; nothing allocates when the caller supplies pooled buffers. Whether
-/// the Mic runs is the caller's rule, not this handle's.
-#[derive(Clone)]
-pub struct PoseSender {
-    conn: Connection,
-    /// The PC negotiated Pose.
-    allowed: bool,
-    /// The PC's last `PoseWanted` (only ever `true` when `allowed`).
-    wanted: Arc<AtomicBool>,
-}
-
-impl PoseSender {
-    /// Whether the PC wants Pose now.
-    pub fn wanted(&self) -> bool {
-        self.wanted.load(Ordering::Relaxed)
-    }
-
-    /// Queues one [`PoseSample`] datagram, encoded into `buf` (a pooled buffer of at least
-    /// [`POSE_SAMPLE_LEN`] bytes: then nothing allocates). `Ok(false)` and nothing sent when the
-    /// PC does not take Pose, does not want it now, or quinn's datagram send buffer has no room:
-    /// Pose is shed first and never pushes out queued audio. A lost sample is never retried.
-    pub fn send(&self, p: &PoseSample, mut buf: BytesMut) -> Result<bool, MicSendError> {
-        if !self.allowed || !self.wanted() {
-            return Ok(false);
-        }
-        if buf.len() < POSE_SAMPLE_LEN {
-            // Only a caller that ignored the doc gets here: correct, but it may allocate.
-            buf.resize(POSE_SAMPLE_LEN, 0);
-        }
-        let Ok(n) = encode_pose(p, &mut buf) else {
-            return Ok(false);
-        };
-        if self.conn.datagram_send_buffer_space() < n {
-            return Ok(false);
-        }
-        buf.truncate(n);
-        self.conn.send_datagram(buf.freeze())?;
-        Ok(true)
-    }
-}
-
 /// A live session with a PC.
 pub struct PhoneSession {
     conn: Connection,
@@ -568,77 +520,22 @@ pub struct PhoneSession {
     last_heard: Arc<AtomicU64>,
     /// The PC's protocol minor, from its `Hello`.
     pc_minor: u8,
-    pose: PoseSender,
 }
 
 impl PhoneSession {
-    fn start(conn: Connection, ctl: ControlStream, clock: Clock, pc: Hello) -> Self {
+    fn start(conn: Connection, ctl: ControlStream, clock: Clock, pc_minor: u8) -> Self {
         let (cmds, cmd_rx) = unbounded_channel();
         let (ev_tx, events) = unbounded_channel();
         let last_heard = Arc::new(AtomicU64::new(clock()));
-        let pose = PoseSender {
-            conn: conn.clone(),
-            allowed: pose_allowed(pc.minor, PROTO_MINOR)
-                && pc.modules & (1 << ModuleId::Pose as u32) != 0,
-            wanted: Arc::new(AtomicBool::new(false)),
-        };
-        tokio::spawn(control_task(
-            conn.clone(),
-            ctl,
-            cmd_rx,
-            ev_tx,
-            pose.allowed.then(|| Arc::clone(&pose.wanted)),
-        ));
+        tokio::spawn(control_task(conn.clone(), ctl, cmd_rx, ev_tx));
         tokio::spawn(datagram_task(conn.clone(), clock, Arc::clone(&last_heard)));
         Self {
             conn,
             cmds,
             events,
             last_heard,
-            pc_minor: pc.minor,
-            pose,
+            pc_minor,
         }
-    }
-
-    /// Whether the PC wants Pose now (its last `PoseWanted`; `false` on a new connection and
-    /// always `false` for a PC that did not negotiate Pose).
-    pub fn pose_wanted(&self) -> bool {
-        self.pose.wanted()
-    }
-
-    /// Queues one Pose sample (see [`PoseSender::send`]).
-    pub fn send_pose(&self, p: &PoseSample, buf: BytesMut) -> Result<bool, MicSendError> {
-        self.pose.send(p, buf)
-    }
-
-    /// The handle a sensor thread sends Pose samples with.
-    pub fn pose_sender(&self) -> PoseSender {
-        self.pose.clone()
-    }
-
-    /// Tells the PC what this phone looks like (`PhoneShape`; once after connecting). `model`
-    /// is `Build.MANUFACTURER + " " + Build.MODEL`, cut to 48 bytes; screen sizes in tenths of a
-    /// millimetre, 0 when unknown. `Ok(false)` and nothing sent to a PC older than minor 2.
-    pub async fn send_shape(
-        &mut self,
-        model: &str,
-        screen_w: u16,
-        screen_h: u16,
-    ) -> Result<bool, TransportError> {
-        if !pose_allowed(self.pc_minor, PROTO_MINOR) {
-            return Ok(false);
-        }
-        let msg = ControlMsg::PhoneShape {
-            model: truncate(model, MAX_MODEL),
-            screen_w,
-            screen_h,
-        };
-        let (ack, done) = oneshot::channel();
-        self.cmds
-            .send(Cmd::Send(msg, ack))
-            .map_err(|_| TransportError::ControlClosed)?;
-        done.await.map_err(|_| TransportError::ControlClosed)??;
-        Ok(true)
     }
 
     /// Queues one Mic frame (see [`MicSender::send_frame`]).
@@ -692,23 +589,6 @@ impl PhoneSession {
         }
     }
 
-    /// Tells the PC this phone has no usable motion sensor (`ModuleState{Pose, Unsupported}`),
-    /// once, in answer to its first `PoseWanted{on: true}`. Nothing is sent to a PC older than
-    /// minor 2 (it never asks).
-    pub async fn pose_unsupported(&mut self) {
-        if !pose_allowed(self.pc_minor, PROTO_MINOR) {
-            return;
-        }
-        let (ack, done) = oneshot::channel();
-        let msg = ControlMsg::ModuleState {
-            module: ModuleId::Pose as u8,
-            state: ModState::Unsupported,
-        };
-        if self.cmds.send(Cmd::Send(msg, ack)).is_ok() {
-            let _ = done.await;
-        }
-    }
-
     /// The next thing the PC said or did.
     pub async fn next_event(&mut self) -> PhoneEvent {
         self.events.recv().await.unwrap_or(PhoneEvent::Closed)
@@ -749,14 +629,11 @@ fn to_event(msg: ControlMsg) -> Option<PhoneEvent> {
     }
 }
 
-/// `pose_wanted`: where the PC's `PoseWanted` goes, `None` when the PC did not negotiate Pose
-/// (then a `PoseWanted` from it is ignored).
 async fn control_task(
     conn: Connection,
     mut ctl: ControlStream,
     mut cmds: UnboundedReceiver<Cmd>,
     events: UnboundedSender<PhoneEvent>,
-    pose_wanted: Option<Arc<AtomicBool>>,
 ) {
     loop {
         // Cancel-safe branches only; writes happen outside the `select!`. Reading comes first
@@ -764,11 +641,6 @@ async fn control_task(
         tokio::select! {
             biased;
             msg = ctl.recv() => match msg {
-                Ok(Some(ControlMsg::PoseWanted { on })) => {
-                    if let Some(w) = &pose_wanted {
-                        w.store(on, Ordering::Relaxed);
-                    }
-                }
                 Ok(Some(msg)) => {
                     if let Some(e) = to_event(msg) {
                         let _ = events.send(e);

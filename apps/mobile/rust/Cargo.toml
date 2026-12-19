@@ -37,7 +37,6 @@ ndk.workspace = true
 android_logger.workspace = true
 log.workspace = true
 libc.workspace = true
-ndk-sys.workspace = true
 # Routes `tracing` events to `log`, which android_logger sends to logcat.
 tracing = { workspace = true, features = ["log"] }
 

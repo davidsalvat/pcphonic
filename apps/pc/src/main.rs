@@ -2,7 +2,7 @@
 //! spec §2, §6).
 //!
 //! The receiver starts first; then the tray and the window. Closing the window hides it to the
-//! tray (the receiver keeps running, the phone stops sending its pose); "Salir" in the tray
+//! tray (the receiver keeps running); "Salir" in the tray
 //! stops everything. A second launch focuses the window that is already open.
 //!
 //! Development flags: `--data-dir <folder>` (instead of `%APPDATA%\PCphonic`) and the hidden
@@ -22,11 +22,7 @@ use std::thread;
 use std::time::Duration;
 
 use anyhow::Context as _;
-use pcphonic_desktop::{
-    DataDir, OutputChoice, PhoneEntry, PhoneKey, PhoneShapeInfo, PoseReading, ReceiverConfig,
-    RunArgs,
-};
-use tauri::ipc::Channel;
+use pcphonic_desktop::{DataDir, OutputChoice, PhoneEntry, PhoneKey, ReceiverConfig, RunArgs};
 use tauri::{AppHandle, Emitter as _, Manager as _, RunEvent, State, WebviewWindowBuilder, Wry};
 use tracing::warn;
 
@@ -36,16 +32,10 @@ use crate::bridge::{Bridge, Emit, HintKey, StartError, TrayState, tray_state};
 const MAIN: &str = "main";
 /// How often the window gets the snapshot (and the tray its colour).
 const SNAPSHOT_EVERY: Duration = Duration::from_millis(100);
-/// How often a new pose is looked for (the phone sends about 30 a second).
-const POSE_EVERY: Duration = Duration::from_millis(33);
 
 /// What the commands and the app's threads share.
 struct App {
     bridge: Bridge,
-    /// Where the pose goes (`subscribe_pose`); `None` until the window asks.
-    pose: Mutex<Option<Channel<PoseReading>>>,
-    /// A new pose subscription or a visibility change: send the next pose whatever its `seq`.
-    pose_reset: AtomicBool,
     /// The app is quitting: the threads stop.
     quitting: AtomicBool,
 }
@@ -120,11 +110,6 @@ fn phones(app: State<'_, Arc<App>>) -> Vec<PhoneEntry> {
 }
 
 #[tauri::command]
-fn phone_shape(app: State<'_, Arc<App>>) -> Option<PhoneShapeInfo> {
-    app.bridge.phone_shape()
-}
-
-#[tauri::command]
 fn pairing_uri(app: State<'_, Arc<App>>) -> Option<String> {
     app.bridge.pairing_uri()
 }
@@ -139,29 +124,6 @@ fn start_error(app: State<'_, Arc<App>>) -> Option<StartError> {
     app.bridge.start_error()
 }
 
-#[tauri::command]
-fn subscribe_pose(app: State<'_, Arc<App>>, channel: Channel<PoseReading>) {
-    match app.pose.lock() {
-        Ok(mut p) => *p = Some(channel),
-        Err(poisoned) => *poisoned.into_inner() = Some(channel),
-    }
-    app.pose_reset.store(true, Ordering::Relaxed);
-}
-
-/// Reads the window's visibility and tells the receiver whether the pose is wanted.
-fn window_seen(handle: &AppHandle<Wry>) {
-    let Some(w) = handle.get_webview_window(MAIN) else {
-        return;
-    };
-    let visible = w.is_visible().unwrap_or(false);
-    let minimized = w.is_minimized().unwrap_or(false);
-    let app = handle.state::<Arc<App>>();
-    let before = app.bridge.pose_is_wanted();
-    if app.bridge.window_seen(visible, minimized, visible) != before {
-        app.pose_reset.store(true, Ordering::Relaxed);
-    }
-}
-
 /// Shows the window (from the tray or a second launch) and gives it the focus.
 fn open_window(handle: &AppHandle<Wry>) {
     if let Some(w) = handle.get_webview_window(MAIN) {
@@ -169,7 +131,6 @@ fn open_window(handle: &AppHandle<Wry>) {
         let _ = w.show();
         let _ = w.set_focus();
     }
-    window_seen(handle);
 }
 
 /// 10 times a second: the snapshot to the window, the colour to the tray.
@@ -190,35 +151,6 @@ fn snapshot_loop(handle: AppHandle<Wry>, app: Arc<App>) {
             let _ = handle.emit("snapshot", snap);
         }
         thread::sleep(SNAPSHOT_EVERY);
-    }
-}
-
-/// About 30 times a second: the latest pose to the window, only when it is new and wanted.
-fn pose_loop(app: Arc<App>) {
-    let mut last_seq: Option<u16> = None;
-    while !app.quitting.load(Ordering::Relaxed) {
-        thread::sleep(POSE_EVERY);
-        if app.pose_reset.swap(false, Ordering::Relaxed) {
-            last_seq = None;
-        }
-        if !app.bridge.pose_is_wanted() {
-            continue;
-        }
-        let Some(pose) = app.bridge.latest_pose() else {
-            continue;
-        };
-        if last_seq == Some(pose.seq) {
-            continue;
-        }
-        let channel = match app.pose.lock() {
-            Ok(p) => p.clone(),
-            Err(poisoned) => poisoned.into_inner().clone(),
-        };
-        if let Some(channel) = channel
-            && channel.send(pose).is_ok()
-        {
-            last_seq = Some(pose.seq);
-        }
     }
 }
 
@@ -259,8 +191,6 @@ fn run() -> anyhow::Result<()> {
             let bridge = Bridge::start(cfg, Arc::new(WindowEvents(handle.clone())));
             let app = Arc::new(App {
                 bridge,
-                pose: Mutex::new(None),
-                pose_reset: AtomicBool::new(false),
                 quitting: AtomicBool::new(false),
             });
             tauri_app.manage(Arc::clone(&app));
@@ -274,32 +204,20 @@ fn run() -> anyhow::Result<()> {
                 .context("tauri.conf.json has no main window")?
                 .clone();
             WebviewWindowBuilder::from_config(&handle, &config)?.build()?;
-            window_seen(&handle);
             if let Some(e) = app.bridge.start_error() {
                 let _ = handle.emit("startError", e);
             }
-            {
-                let (handle, app) = (handle.clone(), Arc::clone(&app));
-                thread::Builder::new()
-                    .name("pcphonic-ui-snapshot".into())
-                    .spawn(move || snapshot_loop(handle, app))?;
-            }
             thread::Builder::new()
-                .name("pcphonic-ui-pose".into())
-                .spawn(move || pose_loop(app))?;
+                .name("pcphonic-ui-snapshot".into())
+                .spawn(move || snapshot_loop(handle, app))?;
             Ok(())
         })
-        .on_window_event(|window, event| match event {
-            tauri::WindowEvent::CloseRequested { api, .. } => {
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 // Closing hides to the tray: the receiver keeps running.
                 api.prevent_close();
                 let _ = window.hide();
-                window_seen(window.app_handle());
             }
-            tauri::WindowEvent::Resized(_) | tauri::WindowEvent::Focused(_) => {
-                window_seen(window.app_handle());
-            }
-            _ => {}
         })
         .invoke_handler(tauri::generate_handler![
             set_mute,
@@ -309,9 +227,7 @@ fn run() -> anyhow::Result<()> {
             open_pairing,
             forget_phone,
             phones,
-            phone_shape,
             pairing_uri,
-            subscribe_pose,
             start_error,
             hint,
         ])

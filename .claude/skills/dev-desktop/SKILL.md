@@ -18,9 +18,9 @@ unstable, red problem).
    frontend. The receiver starts before the window; with no paired phone the window shows the
    pairing QR. The audio goes to "CABLE Input" only, never to the speakers. `--null-output` (hidden)
    opens no audio device at all (no VB-CABLE needed).
-3. Closing the window hides it to the tray (the receiver keeps running and the phone stops sending
-   its pose). The tray menu has "Abrir" and "Salir"; "Salir" stops everything. Launching the app
-   again focuses the open window. While it runs, `pcphonic-desktop run` on the same data folder
+3. Closing the window hides it to the tray (the receiver keeps running). The tray menu has "Abrir"
+   and "Salir"; "Salir" stops everything. Launching the app again focuses the open window. While it
+   runs, `pcphonic-desktop run` on the same data folder
    fails with "PCphonic is already running" (and the other way round).
 4. A debug build without the dev server: `cargo tauri build --debug --no-bundle` from `apps/pc`
    (embeds `ui/dist`), then `target/debug/PCphonic.exe --data-dir target/scratch-app`.
@@ -76,8 +76,7 @@ write any of that. Console text is English (developer tool); numbers are fine he
    Hidden (development and measurement only, removed in task 8b): `--transport udp-legacy` (the
    unencrypted phase-1 path, prints a warning; pairs with the phone's `UdpLegacy` dev setting),
    `--cc floor|default` (congestion control of what the PC sends), `--print-uri` (prints the
-   pairing link as text for the `pair_with` example), `--pose-wanted` (asks the phone to stream its
-   pose as with the app's window open, for the window open vs hidden delay run), `--port` (discovery port, tests only),
+   pairing link as text for the `pair_with` example), `--port` (discovery port, tests only),
    and the global `--data-dir <folder>` (instead of `%APPDATA%\PCphonic`; use a scratch folder in
    tests so the real identity and phones are untouched).
 4. Data folder `%APPDATA%\PCphonic`: `identity.key` (DPAPI-protected), `identity.crt`,

@@ -9,9 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use pcphonic_proto::datagram::{
-    Datagram, MicEvent, decode, encode_clock_ping, event_kind, pose_flags,
-};
+use pcphonic_proto::datagram::{Datagram, MicEvent, decode, encode_clock_ping, event_kind};
 use pcphonic_proto::{
     ControlMsg, Hello, Majors, ModState, ModuleId, ModuleOpen, PROTO_MINOR, SUPPORTED_MAJORS,
 };
@@ -28,7 +26,6 @@ use crate::clock;
 use crate::mic::{MicControl, MicWiring};
 use crate::net::{Cmd, Iface, MIC_OPEN, PcInfo, QuicEngine, QuicParams, Timing};
 use crate::pairing;
-use crate::pose::{Reading, SensorCaps, SensorSource};
 
 const LAN: [u8; 4] = [192, 168, 1, 20];
 const PC_NAME: &str = "Test PC";
@@ -274,89 +271,6 @@ impl Drop for FakeMic {
     }
 }
 
-// ---------- the fake motion sensors ----------
-
-/// The engine's screen size in these tests, tenths of a millimetre.
-const SCREEN_W: u16 = 700;
-const SCREEN_H: u16 = 1_550;
-
-/// A phone with every motion sensor.
-const ALL_SENSORS: SensorCaps = SensorCaps {
-    rotation: true,
-    linear: true,
-    accel: true,
-};
-
-/// What the test sees of the fake sensors.
-#[derive(Clone, Default)]
-struct SensorProbe {
-    enables: Arc<AtomicUsize>,
-    disables: Arc<AtomicUsize>,
-    on: Arc<AtomicBool>,
-}
-
-impl SensorProbe {
-    fn enables(&self) -> usize {
-        self.enables.load(Ordering::SeqCst)
-    }
-
-    fn disables(&self) -> usize {
-        self.disables.load(Ordering::SeqCst)
-    }
-
-    fn is_on(&self) -> bool {
-        self.on.load(Ordering::SeqCst)
-    }
-}
-
-/// While registered, a rotation and a linear-acceleration reading every 5 ms (200 Hz), timed on
-/// the engine clock, like the NDK queue.
-struct FakeSensors {
-    caps: SensorCaps,
-    probe: SensorProbe,
-    on: bool,
-}
-
-impl SensorSource for FakeSensors {
-    fn caps(&self) -> SensorCaps {
-        self.caps
-    }
-
-    fn enable(&mut self) -> bool {
-        if !self.caps.supported() {
-            return false;
-        }
-        if !self.on {
-            self.on = true;
-            self.probe.enables.fetch_add(1, Ordering::SeqCst);
-            self.probe.on.store(true, Ordering::SeqCst);
-        }
-        true
-    }
-
-    fn disable(&mut self) {
-        if self.on {
-            self.on = false;
-            self.probe.disables.fetch_add(1, Ordering::SeqCst);
-            self.probe.on.store(false, Ordering::SeqCst);
-        }
-    }
-
-    fn wait(&mut self, timeout: Duration, out: &mut dyn FnMut(Reading, u64)) {
-        if !self.on {
-            thread::sleep(timeout);
-            return;
-        }
-        let end = Instant::now() + timeout;
-        while Instant::now() < end {
-            thread::sleep(Duration::from_millis(5));
-            let t = clock::now_us();
-            out(Reading::Linear([0.5, 0.0, 0.0]), t);
-            out(Reading::Rotation([0.0, 0.0, 0.0, 1.0]), t);
-        }
-    }
-}
-
 // ---------- helpers ----------
 
 fn start_engine(phone: &Identity, pc: PcInfo, timing: Timing) -> (QuicEngine, MicProbe) {
@@ -370,22 +284,8 @@ fn start_engine_on(
     timing: Timing,
     interfaces: Vec<Iface>,
 ) -> (QuicEngine, MicProbe) {
-    let (engine, mic, _) = start_engine_with(phone, pc, timing, interfaces, ALL_SENSORS);
-    (engine, mic)
-}
-
-/// [`start_engine_on`] with fake motion sensors of these kinds.
-fn start_engine_with(
-    phone: &Identity,
-    pc: PcInfo,
-    timing: Timing,
-    interfaces: Vec<Iface>,
-    caps: SensorCaps,
-) -> (QuicEngine, MicProbe, SensorProbe) {
     let probe = MicProbe::default();
     let p = probe.clone();
-    let sensors = SensorProbe::default();
-    let s = sensors.clone();
     let engine = QuicEngine::start(
         QuicParams {
             identity: phone.clone(),
@@ -395,15 +295,6 @@ fn start_engine_with(
             congestion: Congestion::Floor,
             timing,
             frame_len: 480,
-            screen_w: SCREEN_W,
-            screen_h: SCREEN_H,
-            sensors: Box::new(move || {
-                Box::new(FakeSensors {
-                    caps,
-                    probe: s,
-                    on: false,
-                })
-            }),
         },
         move |wiring| {
             Box::new(FakeMic {
@@ -414,7 +305,7 @@ fn start_engine_with(
         },
     )
     .unwrap();
-    (engine, probe, sensors)
+    (engine, probe)
 }
 
 /// Polls `cond` every 10 ms until it holds or `within` passes.
@@ -759,11 +650,11 @@ fn pair_once_with_a_damaged_identity_says_so() {
 const EV: [u8; 2] = [ModuleId::Mic as u8, 1];
 const FR: [u8; 2] = [ModuleId::Mic as u8, 0];
 
-/// Through the real send thread to a minor-2 PC: each event goes out three times with one
+/// Through the real send thread to a minor-1 PC: each event goes out three times with one
 /// `event_seq`, each copy right before a Mic frame.
 #[test]
 fn sensor_event_goes_out_three_times_before_the_next_frames() {
-    assert_eq!(PROTO_MINOR, 2);
+    assert_eq!(PROTO_MINOR, 1);
     let phone = Identity::generate().unwrap();
     let pc = Pc::start(trusted(&[&phone]));
     let (engine, _mic) = streaming(&phone, &pc, Timing::PRODUCTION);
@@ -851,8 +742,6 @@ struct OldPc {
     id: Identity,
     port: u16,
     kinds: Arc<Mutex<Vec<[u8; 2]>>>,
-    /// `PhoneShape` and Pose `ModuleState` messages received (a minor-0 PC must get none).
-    pose_msgs: Arc<AtomicUsize>,
 }
 
 impl OldPc {
@@ -876,13 +765,10 @@ impl OldPc {
         };
         let port = ep.local_addr().unwrap().port();
         let k = Arc::clone(&kinds);
-        let pose_msgs = Arc::new(AtomicUsize::new(0));
-        let pm = Arc::clone(&pose_msgs);
         rt.spawn(async move {
             while let Some(incoming) = ep.accept().await {
                 let Ok(conn) = incoming.await else { continue };
                 let k = Arc::clone(&k);
-                let pm = Arc::clone(&pm);
                 tokio::spawn(async move {
                     let Ok((send, recv)) = conn.accept_bi().await else {
                         return;
@@ -922,16 +808,6 @@ impl OldPc {
                                 module: ModuleId::Mic as u8,
                                 state: ModState::Open,
                             },
-                            ControlMsg::PhoneShape { .. } => {
-                                pm.fetch_add(1, Ordering::SeqCst);
-                                continue;
-                            }
-                            ControlMsg::ModuleState { module, .. }
-                                if module == ModuleId::Pose as u8 =>
-                            {
-                                pm.fetch_add(1, Ordering::SeqCst);
-                                continue;
-                            }
                             _ => continue,
                         };
                         if ctl.send(&answer).await.is_err() {
@@ -946,7 +822,6 @@ impl OldPc {
             id,
             port,
             kinds,
-            pose_msgs,
         }
     }
 
@@ -995,170 +870,4 @@ fn minor_0_pc_never_receives_sensor_events_from_the_send_thread() {
     assert!(mic.is_open());
     engine.shutdown();
     drop(old.rt);
-}
-
-// ---------- Pose (module 5, minor 2) ----------
-
-/// Every server event so far, added to `seen`.
-fn collect(pc: &mut Pc, seen: &mut Vec<ServerEvent>) {
-    seen.extend(pc.events());
-}
-
-fn pose_samples(seen: &[ServerEvent]) -> Vec<pcphonic_proto::PoseSample> {
-    seen.iter()
-        .filter_map(|e| match e {
-            ServerEvent::PoseSample { sample, .. } => Some(*sample),
-            _ => None,
-        })
-        .collect()
-}
-
-fn count_events(seen: &[ServerEvent], f: impl Fn(&ServerEvent) -> bool) -> usize {
-    seen.iter().filter(|e| f(e)).count()
-}
-
-/// The PC wants Pose, but another phone has the microphone: this phone's sensors stay off and
-/// nothing is sent until its own microphone runs.
-#[test]
-fn nothing_sent_while_mic_stopped() {
-    let phone = Identity::generate().unwrap();
-    let other = Identity::generate().unwrap();
-    let mut pc = Pc::start(trusted(&[&phone, &other]));
-    pc.server().set_pose_wanted(true);
-    let (_ep, mut first) = other_phone(&pc, &other);
-    let (engine, _mic, sensors) =
-        start_engine_with(&phone, pc.info(), Timing::PRODUCTION, vec![], ALL_SENSORS);
-    wait_state(&engine, EngineState::Busy, Duration::from_secs(5));
-    let mut seen = Vec::new();
-    thread::sleep(Duration::from_millis(800));
-    collect(&mut pc, &mut seen);
-    assert!(pose_samples(&seen).is_empty());
-    assert_eq!(sensors.enables(), 0);
-    // The other phone stops: this one streams, and its pose follows.
-    pc.rt.block_on(first.close_mic());
-    wait_state(&engine, EngineState::Streaming, Duration::from_secs(3));
-    assert!(eventually(Duration::from_secs(2), || {
-        collect(&mut pc, &mut seen);
-        pose_samples(&seen).len() >= 5
-    }));
-    assert!(sensors.is_on());
-    engine.shutdown();
-    assert!(!sensors.is_on(), "the sensors are unregistered at the stop");
-    drop(first);
-}
-
-/// `PoseWanted{on}` turns the sensors on (about 30 samples a second reach the PC, with the
-/// proximity flag), `off` turns them off; on again registers them again.
-#[test]
-fn pose_on_off_follows_pose_wanted() {
-    let phone = Identity::generate().unwrap();
-    let mut pc = Pc::start(trusted(&[&phone]));
-    let (engine, _mic, sensors) =
-        start_engine_with(&phone, pc.info(), Timing::PRODUCTION, vec![], ALL_SENSORS);
-    wait_state(&engine, EngineState::Streaming, Duration::from_secs(5));
-    // Streaming, but not wanted: nothing registered.
-    thread::sleep(Duration::from_millis(500));
-    assert_eq!(sensors.enables(), 0);
-    let mut seen = Vec::new();
-    pc.server().set_pose_wanted(true);
-    assert!(eventually(Duration::from_secs(2), || sensors.is_on()));
-    // Something near (the proximity sensor, through Kotlin's `sensor_event`).
-    assert!(engine.sensor_event(event_kind::PROXIMITY, 1, clock::now_us()));
-    assert!(eventually(Duration::from_secs(2), || {
-        collect(&mut pc, &mut seen);
-        !pose_samples(&seen).is_empty()
-    }));
-    seen.clear();
-    pc.events();
-    thread::sleep(Duration::from_secs(1));
-    collect(&mut pc, &mut seen);
-    let samples = pose_samples(&seen);
-    assert!((24..=36).contains(&samples.len()), "{}", samples.len());
-    for w in samples.windows(2) {
-        assert_eq!(w[1].seq, w[0].seq.wrapping_add(1), "consecutive seqs");
-        assert!(w[1].capture_time_us > w[0].capture_time_us);
-    }
-    assert!(samples.iter().all(|s| s.quat == [16_384, 0, 0, 0]));
-    assert!(samples.iter().all(|s| s.flags == pose_flags::NEAR));
-    // 0.5 m/s² of linear acceleration.
-    assert!(samples.iter().all(|s| s.motion == 32), "{samples:?}");
-    // Off: the sensors are unregistered.
-    pc.server().set_pose_wanted(false);
-    assert!(eventually(Duration::from_secs(1), || !sensors.is_on()));
-    assert_eq!(sensors.disables(), 1);
-    // On again.
-    pc.server().set_pose_wanted(true);
-    assert!(eventually(Duration::from_secs(1), || sensors.is_on()));
-    assert_eq!(sensors.enables(), 2);
-    engine.shutdown();
-}
-
-/// `PhoneShape` goes once per connection right after `Hello`, with the phone's name and screen,
-/// and only to a PC that speaks minor 2.
-#[test]
-fn shape_sent_once_after_hello_to_minor_2_pc_only() {
-    let phone = Identity::generate().unwrap();
-    let mut pc = Pc::start(trusted(&[&phone]));
-    let (engine, _mic) = streaming(&phone, &pc, Timing::PRODUCTION);
-    thread::sleep(Duration::from_millis(500));
-    let mut seen = Vec::new();
-    collect(&mut pc, &mut seen);
-    let shapes: Vec<_> = seen
-        .iter()
-        .filter_map(|e| match e {
-            ServerEvent::PhoneShape {
-                model,
-                screen_w,
-                screen_h,
-                ..
-            } => Some((model.clone(), *screen_w, *screen_h)),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(shapes, vec![("Pixel Test".to_owned(), SCREEN_W, SCREEN_H)]);
-    engine.shutdown();
-
-    // A minor-0 PC gets no shape (nor anything else about Pose).
-    let old = OldPc::start(&phone);
-    let (engine, _mic) = start_engine(&phone, old.info(), Timing::PRODUCTION);
-    wait_state(&engine, EngineState::Streaming, Duration::from_secs(5));
-    thread::sleep(Duration::from_millis(500));
-    assert_eq!(old.pose_msgs.load(Ordering::SeqCst), 0);
-    engine.shutdown();
-    drop(old.rt);
-}
-
-/// A phone with neither a game rotation vector nor an accelerometer answers the first
-/// `PoseWanted{on: true}` with one `ModuleState{Pose, Unsupported}`, and nothing after.
-#[test]
-fn no_sensor_answers_unsupported_once() {
-    let phone = Identity::generate().unwrap();
-    let mut pc = Pc::start(trusted(&[&phone]));
-    let none = SensorCaps::default();
-    let (engine, _mic, sensors) =
-        start_engine_with(&phone, pc.info(), Timing::PRODUCTION, vec![], none);
-    wait_state(&engine, EngineState::Streaming, Duration::from_secs(5));
-    let mut seen = Vec::new();
-    thread::sleep(Duration::from_millis(500));
-    collect(&mut pc, &mut seen);
-    let unsupported = |e: &ServerEvent| matches!(e, ServerEvent::PoseUnsupported { .. });
-    assert_eq!(
-        count_events(&seen, unsupported),
-        0,
-        "not before it is asked"
-    );
-    pc.server().set_pose_wanted(true);
-    assert!(eventually(Duration::from_secs(2), || {
-        collect(&mut pc, &mut seen);
-        count_events(&seen, unsupported) == 1
-    }));
-    pc.server().set_pose_wanted(false);
-    thread::sleep(Duration::from_millis(300));
-    pc.server().set_pose_wanted(true);
-    thread::sleep(Duration::from_millis(800));
-    collect(&mut pc, &mut seen);
-    assert_eq!(count_events(&seen, unsupported), 1);
-    assert!(pose_samples(&seen).is_empty());
-    assert_eq!(sensors.enables(), 0);
-    engine.shutdown();
 }

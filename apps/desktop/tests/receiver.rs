@@ -135,18 +135,10 @@ fn pairing_view_shows_qr_with_no_phones() {
 
 #[test]
 fn snapshot_maps_profile_to_position() {
-    assert_eq!(position_of(ProfileId::Ear, false), Position::Ear);
-    assert_eq!(position_of(ProfileId::Hand, false), Position::Hand);
-    assert_eq!(position_of(ProfileId::Table, false), Position::Table);
-    assert_eq!(position_of(ProfileId::Far, false), Position::Far);
-    for p in [
-        ProfileId::Ear,
-        ProfileId::Hand,
-        ProfileId::Table,
-        ProfileId::Far,
-    ] {
-        assert_eq!(position_of(p, true), Position::Pocket, "{p:?}");
-    }
+    assert_eq!(position_of(ProfileId::Ear), Position::Ear);
+    assert_eq!(position_of(ProfileId::Hand), Position::Hand);
+    assert_eq!(position_of(ProfileId::Table), Position::Table);
+    assert_eq!(position_of(ProfileId::Far), Position::Far);
 }
 
 #[test]

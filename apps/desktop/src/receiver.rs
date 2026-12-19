@@ -17,8 +17,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use anyhow::Context as _;
-use pcphonic_dsp::voice::auto::CLOSE_VOICE_EXIT_DBFS;
-use pcphonic_dsp::voice::{Posture, ProfileId, VoiceCommand, lin_to_db};
+use pcphonic_dsp::voice::{ProfileId, VoiceCommand, lin_to_db};
 use pcphonic_engine::{Stats, load_f32};
 use pcphonic_proto::{Majors, PcId, QUIC_PORT, SUPPORTED_MAJORS};
 use pcphonic_transport::{MIC_RESERVE_TIMEOUT, Server, ServerOptions, TrustState, WindowTiming};
@@ -33,7 +32,6 @@ use crate::net::{
 };
 use crate::paths::DataDir;
 use crate::phones::{self, Forget};
-use crate::pose::{PhoneShapeInfo, PoseReading, PoseState};
 use crate::report::Snapshot;
 use crate::route::{bars, decode_route};
 use crate::run::{
@@ -94,14 +92,13 @@ pub enum Connection {
     Problem,
 }
 
-/// Where the phone is, as the window draws it.
+/// Where the phone is (it picks the voice profile).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Position {
     Ear,
     Hand,
     Table,
-    Pocket,
     Far,
 }
 
@@ -196,12 +193,8 @@ impl std::fmt::Debug for PhoneEntry {
     }
 }
 
-/// The window's position for the voice profile in use. `pocket`: the phone is in a pocket (it
-/// then uses the Hand profile, but the window draws the pocket).
-pub fn position_of(profile: ProfileId, pocket: bool) -> Position {
-    if pocket {
-        return Position::Pocket;
-    }
+/// The position for the voice profile in use.
+pub fn position_of(profile: ProfileId) -> Position {
     match profile {
         ProfileId::Ear => Position::Ear,
         ProfileId::Hand => Position::Hand,
@@ -210,51 +203,11 @@ pub fn position_of(profile: ProfileId, pocket: bool) -> Position {
     }
 }
 
-/// The phone is in a pocket: near, held and the voice muffled or quiet (below
-/// [`CLOSE_VOICE_EXIT_DBFS`] on the speech-level meter). The same condition the automatic voice
-/// profile uses to refuse Ear (`pcphonic_dsp::voice::auto`, Task 14 device run D1): there it
-/// gives Hand, here the window draws the pocket.
-pub fn pocket_situation(near: bool, posture: Posture, muffled: bool) -> bool {
-    near && posture == Posture::Handheld && muffled
-}
-
-/// Follows [`pocket_situation`] from the phone's latest sensor state and the speech level, the
-/// way the automatic profile does: the voice is judged only on speech (a pause keeps the last
-/// judgment) and only near and held; a Moving moment (walking with the phone in a pocket) keeps
-/// the answer; anything else forgets the voice.
-#[derive(Debug, Default)]
-struct PocketWatch {
-    /// The last speech heard near and held was muffled (`None`: none heard).
-    muffled: Option<bool>,
-    pocket: bool,
-}
-
-impl PocketWatch {
-    /// `speech_dbfs`: the speech-level meter (NaN when there was no speech).
-    fn update(&mut self, near: Option<bool>, posture: Option<Posture>, speech_dbfs: f32) -> bool {
-        match (near, posture) {
-            (Some(true), Some(Posture::Handheld)) => {
-                if speech_dbfs.is_finite() {
-                    self.muffled = Some(speech_dbfs < CLOSE_VOICE_EXIT_DBFS);
-                }
-                self.pocket = pocket_situation(true, Posture::Handheld, self.muffled == Some(true));
-            }
-            // Walking with the phone in a pocket (or at the ear): no change.
-            (Some(true), Some(Posture::Moving)) => {}
-            _ => {
-                self.muffled = None;
-                self.pocket = false;
-            }
-        }
-        self.pocket
-    }
-}
-
-/// The voice profile for a position the user chose (a pocket is processed as Hand).
+/// The voice profile for a position the user chose.
 fn profile_for(p: Position) -> ProfileId {
     match p {
         Position::Ear => ProfileId::Ear,
-        Position::Hand | Position::Pocket => ProfileId::Hand,
+        Position::Hand => ProfileId::Hand,
         Position::Table => ProfileId::Table,
         Position::Far => ProfileId::Far,
     }
@@ -343,7 +296,6 @@ struct UiObserver {
     speaking: Speaking,
     numbers: Numbers,
     last_tick_us: Option<u64>,
-    pocket: PocketWatch,
 }
 
 impl UiObserver {
@@ -354,7 +306,6 @@ impl UiObserver {
             speaking: Speaking::default(),
             numbers: Numbers::default(),
             last_tick_us: None,
-            pocket: PocketWatch::default(),
         }
     }
 }
@@ -388,16 +339,8 @@ impl StatsObserver for UiObserver {
             self.speaking = Speaking::default();
             false
         };
-        // The pocket: near, held and a muffled voice (the condition the automatic profile uses
-        // to refuse Ear), from the phone's sensor events and the voice stage's speech level. Only
-        // when the automatic choice is on: a position the user picked is shown as picked.
-        let (near, posture) = shared.phone_sensors();
-        let pocket = self
-            .pocket
-            .update(near, posture, load_f32(&stats.voice.speech_rms_dbfs_1s))
-            && !self.ui.chosen_by_user.load(Ordering::Relaxed);
         let position = if session && voice {
-            stats.voice.profile().map(|p| position_of(p, pocket))
+            stats.voice.profile().map(position_of)
         } else {
             None
         };
@@ -482,8 +425,6 @@ pub struct ReceiverHandle {
     control: mpsc::Sender<ControlMsg>,
     dir: DataDir,
     stop: Arc<AtomicBool>,
-    /// The Mic owner's pose, size and Pose support (written by the control thread).
-    pose: Arc<PoseState>,
     /// The secure server's UDP port.
     port: u16,
     running: Option<Running>,
@@ -601,7 +542,6 @@ pub fn start(cfg: ReceiverConfig, view: Arc<dyn PairingView>) -> anyhow::Result<
         None
     };
 
-    let pose = Arc::new(PoseState::new());
     let (ctl_tx, ctl_rx) = mpsc::channel();
     {
         let ctl_tx = ctl_tx.clone();
@@ -627,7 +567,6 @@ pub fn start(cfg: ReceiverConfig, view: Arc<dyn PairingView>) -> anyhow::Result<
             pc_id,
             port,
             majors,
-            pose: Arc::clone(&pose),
         });
         let stop = Arc::clone(&stop);
         let handle = rt.handle().clone();
@@ -652,14 +591,12 @@ pub fn start(cfg: ReceiverConfig, view: Arc<dyn PairingView>) -> anyhow::Result<
     });
     let health = Arc::clone(&output.health);
     let clock = output.clock;
-    let pose_wanted = args.pose_wanted;
     let mut handle = ReceiverHandle {
         ui: Arc::clone(&ui),
         commands,
         control: ctl_tx,
         dir,
         stop: Arc::clone(&stop),
-        pose,
         port,
         running: Some(Running {
             args,
@@ -673,11 +610,6 @@ pub fn start(cfg: ReceiverConfig, view: Arc<dyn PairingView>) -> anyhow::Result<
             _instance: instance,
         }),
     };
-
-    // The delay comparison runs (window open vs hidden) ask for the pose with no window.
-    if pose_wanted {
-        handle.set_pose_wanted(true);
-    }
 
     // 5. The stats loop on its own thread until `stop` (or the output dies). From here on an
     // error drops `handle`, which stops everything started above.
@@ -825,33 +757,6 @@ impl ReceiverHandle {
     /// `true` while comparing: the original voice, without processing.
     pub fn compare(&self, on: bool) {
         self.command(VoiceCommand::SetBypass(on));
-    }
-
-    /// The streaming phone's latest pose (`None`: no phone streams, Pose is not wanted, or none
-    /// arrived yet). Reads a lock-free slot: call it at the display rate from any thread.
-    pub fn latest_pose(&self) -> Option<PoseReading> {
-        self.pose.slot.latest()
-    }
-
-    /// Whether the window wants the phone's pose (it is visible). The phone streams it only
-    /// while this is `true` and its microphone runs; older phones never do.
-    pub fn set_pose_wanted(&self, on: bool) {
-        if let Some(r) = &self.running {
-            r.server.set_pose_wanted(on);
-        }
-        // Empties the slot on the control thread, its only writer.
-        let _ = self.control.send(ControlMsg::PoseWanted);
-    }
-
-    /// The streaming phone's size and name (`None`: no phone streams, or it did not say).
-    pub fn phone_shape(&self) -> Option<PhoneShapeInfo> {
-        self.pose.shape()
-    }
-
-    /// `false` when the streaming phone has no usable motion sensor: draw it without live
-    /// tilt. `true` until it says so, and again for each new session.
-    pub fn pose_supported(&self) -> bool {
-        self.pose.supported()
     }
 
     /// The UDP port the secure server listens on (phones find it by themselves; tests,
@@ -1029,60 +934,15 @@ mod tests {
     }
 
     #[test]
-    fn pocket_is_processed_as_hand() {
-        assert_eq!(profile_for(Position::Pocket), ProfileId::Hand);
+    fn every_profile_has_its_position() {
         for p in [
             ProfileId::Ear,
             ProfileId::Hand,
             ProfileId::Table,
             ProfileId::Far,
         ] {
-            assert_eq!(profile_for(position_of(p, false)), p);
+            assert_eq!(profile_for(position_of(p)), p);
         }
-    }
-
-    #[test]
-    fn pocket_situation_needs_all_three() {
-        assert!(pocket_situation(true, Posture::Handheld, true));
-        for (near, posture, muffled) in [
-            (false, Posture::Handheld, true),
-            (true, Posture::Handheld, false),
-            (true, Posture::LyingStill, true),
-            (true, Posture::Moving, true),
-            (false, Posture::LyingStill, false),
-        ] {
-            assert!(
-                !pocket_situation(near, posture, muffled),
-                "{near} {posture:?} {muffled}"
-            );
-        }
-    }
-
-    /// The window's pocket follows the phone's sensors and the speech level: near, held and a
-    /// voice below the close-voice exit level; a pause in the speech or a Moving moment (walking)
-    /// keeps it; a close voice, far, or lying flat ends it.
-    #[test]
-    fn pocket_watch_follows_sensors_and_voice() {
-        let mut w = PocketWatch::default();
-        let held = Some(Posture::Handheld);
-        // Nothing known yet.
-        assert!(!w.update(None, None, f32::NAN));
-        // Near and held, no speech yet: not known to be muffled.
-        assert!(!w.update(Some(true), held, f32::NAN));
-        // A muffled voice: a pocket.
-        assert!(w.update(Some(true), held, -40.0));
-        // A pause, then walking: still the pocket.
-        assert!(w.update(Some(true), held, f32::NAN));
-        assert!(w.update(Some(true), Some(Posture::Moving), -40.0));
-        // A close voice: the ear, not a pocket.
-        assert!(!w.update(Some(true), held, -30.0));
-        assert!(w.update(Some(true), held, -36.5));
-        // Out of the pocket: far, or lying flat, forgets the voice.
-        assert!(!w.update(Some(false), held, -40.0));
-        assert!(!w.update(Some(true), held, f32::NAN));
-        assert!(w.update(Some(true), held, -45.0));
-        assert!(!w.update(Some(true), Some(Posture::LyingStill), -45.0));
-        assert!(!w.update(Some(true), held, f32::NAN));
     }
 
     #[test]

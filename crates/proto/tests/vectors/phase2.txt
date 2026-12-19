@@ -39,10 +39,3 @@ probe_reply 504302072a00000000000000b9ba0102
 
 # Minor 1. MicEvent { event_seq 5, capture 1000000, kind 0 (proximity), value 1 (near) }
 dg_mic_event 0101050040420f0000000000000100
-
-# Minor 2. PoseSample { seq 5, capture 1000000, quat [16384, 0, 0, 0] (identity), motion 12, flags 1 (near) }
-dg_pose 0500050040420f000000000000400000000000000c01
-# Minor 2. PoseWanted { on: true }
-ctl_pose_wanted 030008010101
-# Minor 2. PhoneShape { model "Pixel 8", screen 700 x 1550 (tenths of a mm) }
-ctl_phone_shape 1100090107506978656c20380202bc0203020e06

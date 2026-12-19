@@ -3162,7 +3162,6 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "audio_thread_priority",
- "bytes",
  "clap",
  "cpal",
  "ctrlc",
@@ -3240,7 +3239,6 @@ dependencies = [
  "libc",
  "log",
  "ndk",
- "ndk-sys",
  "pcphonic-diagnostics",
  "pcphonic-engine",
  "pcphonic-proto",

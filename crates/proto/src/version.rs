@@ -12,10 +12,7 @@ pub const SUPPORTED_MAJORS: &[u8] = &[2];
 ///
 /// - 0: phase 2.
 /// - 1: Mic datagram kind 1, [`crate::datagram::MicEvent`] (phone → PC).
-/// - 2: the Pose module ([`crate::ModuleId::Pose`], `Hello.modules` bit 5): datagram module 5 kind 0
-///   [`crate::datagram::PoseSample`] (phone → PC), and the control messages `PoseWanted`
-///   (PC → phone) and `PhoneShape` (phone → PC).
-pub const PROTO_MINOR: u8 = 2;
+pub const PROTO_MINOR: u8 = 1;
 /// The phone sends [`crate::datagram::MicEvent`]s only to a PC whose `Hello.minor` is at least
 /// this: an older PC would count them as unknown datagrams.
 pub const MIC_EVENT_MIN_MINOR: u8 = 1;
@@ -24,17 +21,6 @@ pub const MIC_EVENT_MIN_MINOR: u8 = 1;
 pub const fn pc_takes_mic_events(pc_minor: u8) -> bool {
     pc_minor >= MIC_EVENT_MIN_MINOR
 }
-
-/// Pose ([`crate::ModuleId::Pose`], `PoseWanted`, `PhoneShape`) is used only when both sides said
-/// at least this `Hello.minor`: an older peer never sees any of it.
-pub const POSE_MIN_MINOR: u8 = 2;
-
-/// Whether a PC and a phone that said these `Hello.minor`s may use Pose (each side also needs
-/// the other's `Hello.modules` bit 5).
-pub const fn pose_allowed(pc_minor: u8, phone_minor: u8) -> bool {
-    pc_minor >= POSE_MIN_MINOR && phone_minor >= POSE_MIN_MINOR
-}
-
 /// Preferred QUIC port on the PC. If it is taken the PC binds any port and advertises the real one.
 pub const QUIC_PORT: u16 = 47801;
 /// UDP port of the PC's discovery responder (same as phase 1).
@@ -107,23 +93,8 @@ mod tests {
     }
 
     #[test]
-    fn minor_is_2() {
-        assert_eq!(PROTO_MINOR, 2);
-        assert_eq!(POSE_MIN_MINOR, 2);
-    }
-
-    #[test]
-    fn pose_allowed_needs_both_minor_2() {
-        assert!(!pose_allowed(1, 2));
-        assert!(!pose_allowed(2, 1));
-        assert!(!pose_allowed(0, 0));
-        assert!(pose_allowed(2, 2));
-        assert!(pose_allowed(3, 2));
-        assert!(pose_allowed(PROTO_MINOR, PROTO_MINOR));
-    }
-
-    #[test]
     fn mic_events_go_only_to_minor_1_and_later() {
+        assert_eq!(PROTO_MINOR, 1);
         assert!(!pc_takes_mic_events(0));
         assert!(pc_takes_mic_events(1));
         assert!(pc_takes_mic_events(7));
