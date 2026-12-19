@@ -468,7 +468,8 @@ mod tests {
                 rng ^= rng << 13;
                 rng ^= rng >> 7;
                 rng ^= rng << 17;
-                (rng >> 40) as f32 / (1u64 << 23) as f32 * 2.0 - 1.0
+                // 24 random bits to [0, 1), centred to full scale [-1, 1).
+                (rng >> 40) as f32 / (1u64 << 24) as f32 * 2.0 - 1.0
             };
             let mut b = Biquad::new(from);
             for _ in 0..480 {

@@ -5,9 +5,17 @@
 //! logging, no I/O; per-sample work is bounded.
 
 pub mod biquad;
+pub mod compressor;
+pub mod deesser;
+pub mod leveler;
+pub mod limiter;
 pub mod meter;
 
 pub use biquad::{Biquad, Coeffs, Hpf4, k_weighting};
+pub use compressor::Compressor;
+pub use deesser::DeEsser;
+pub use leveler::Leveler;
+pub use limiter::Limiter;
 pub use meter::{InputLevel, KMeter, input_level};
 
 /// Samples per frame (10 ms at 48 kHz), the unit the chain processes.
