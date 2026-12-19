@@ -161,3 +161,21 @@ fn snapshot_serializes_in_camel_case_with_lowercase_states() {
     assert!(json["numbers"].get("lossPct").is_some(), "{json}");
     handle.shutdown().unwrap();
 }
+
+/// Tauri commands and app teardown run inside a tokio runtime: stopping the receiver there
+/// must not panic (`block_on` inside a runtime does).
+#[test]
+fn shutdown_and_drop_inside_a_tokio_runtime() {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let handle = start(config(&dir), Arc::new(RecordingView::default())).unwrap();
+    wait_running(&handle);
+    rt.block_on(async move { drop(handle) });
+    let handle = start(config(&dir), Arc::new(RecordingView::default())).unwrap();
+    wait_running(&handle);
+    rt.block_on(async move { handle.shutdown() }).unwrap();
+}

@@ -712,6 +712,19 @@ fn stop_all(r: Running, stop: &AtomicBool) -> anyhow::Result<()> {
     }
 }
 
+/// Runs [`stop_all`] on a short thread of its own and waits for it: the server's `block_on` and
+/// the runtime's `shutdown_timeout` panic when called from inside a tokio runtime (a Tauri
+/// command, the app's teardown), and a plain thread is never inside one.
+fn stop_elsewhere(r: Running, stop: &Arc<AtomicBool>) -> anyhow::Result<()> {
+    let stop = Arc::clone(stop);
+    thread::Builder::new()
+        .name("pcphonic-stop".into())
+        .spawn(move || stop_all(r, &stop))
+        .context("cannot start the thread that stops the receiver")?
+        .join()
+        .unwrap_or_else(|_| Err(anyhow::anyhow!("stopping the receiver panicked")))
+}
+
 impl ReceiverHandle {
     /// What the window shows now.
     pub fn snapshot(&self) -> UiSnapshot {
@@ -845,11 +858,11 @@ impl ReceiverHandle {
     }
 
     /// Stops everything and waits for it. `Err` says why the session ended badly (the output
-    /// stopped, or the console's record could not be written). Never call it from inside a
-    /// tokio runtime.
+    /// stopped, or the console's record could not be written). Safe from any thread, a tokio
+    /// runtime's included (the stopping runs on a thread of its own).
     pub fn shutdown(mut self) -> anyhow::Result<()> {
         match self.running.take() {
-            Some(r) => stop_all(r, &self.stop),
+            Some(r) => stop_elsewhere(r, &self.stop),
             None => Ok(()),
         }
     }
@@ -871,7 +884,7 @@ impl ReceiverHandle {
 impl Drop for ReceiverHandle {
     fn drop(&mut self) {
         if let Some(r) = self.running.take()
-            && stop_all(r, &self.stop).is_err()
+            && stop_elsewhere(r, &self.stop).is_err()
         {
             warn!("the receiver did not stop cleanly");
         }
