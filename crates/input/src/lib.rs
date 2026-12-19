@@ -14,14 +14,18 @@
 // only exercised by their unit tests.
 #![cfg_attr(not(test), allow(dead_code))]
 
+pub mod action;
 pub mod mask;
 pub mod scancode;
 mod seq;
 pub mod state;
+pub mod target;
 
+pub use action::{ACTIONS_CAP, Actions, InjectAction, MouseButton};
 pub use mask::InputMask;
 pub use scancode::{ScanCode, is_alt, is_ctrl, is_win, sc};
 pub use state::{
     GamepadState, InputError, KeyState, MAX_HELD_KEYS, MouseState, PadReport, mouse_button,
     pad_button,
 };
+pub use target::{ClientRect, Foreground, TargetWindow, map_abs};
