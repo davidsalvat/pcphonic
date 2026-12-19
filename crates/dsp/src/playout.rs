@@ -279,6 +279,22 @@ impl Playout {
         result
     }
 
+    /// Stores a stand-in for a lost frame (the voice stage's concealment) in its `seq` slot.
+    /// It plays like a received frame, but it is not an arrival: it has no arrival time of its
+    /// own (it was made when a later frame revealed the gap), so the arrival spread and the
+    /// adaptive target never see it. Otherwise a gap of `k` frames would look like a frame
+    /// `k` periods late and raise the target. No allocation, no lock.
+    pub fn push_concealed(&mut self, seq: u32, samples: &[i16]) -> Push {
+        let result = self.jitter.push(seq, samples);
+        let resyncs = self.jitter.resyncs();
+        if resyncs != self.last_resyncs {
+            // The stream jumped: earlier arrivals say nothing about the new one.
+            self.last_resyncs = resyncs;
+            self.spread.reset();
+        }
+        result
+    }
+
     /// Current (adaptive) target depth in frames.
     pub fn target_frames(&self) -> usize {
         self.jitter.target()
@@ -1230,6 +1246,76 @@ mod tests {
         );
         assert_eq!(silence(&calm_trace), 0);
     }
+    // ---- Concealed frames ------------------------------------------------------------------
+
+    /// A calm desktop stream in which every 50th frame starts a gap of `k` lost frames. The
+    /// voice stage's stand-ins for the gap arrive with the frame that reveals it, `k` periods
+    /// after the first missing slot, through `push_concealed` when `excluded` (else through
+    /// `push`, stamped with the revealing frame's arrival). Returns the highest target seen.
+    fn peak_target_with_concealment(k: u32, excluded: bool) -> usize {
+        let mut p = desktop();
+        let mut out = vec![0i16; FL];
+        let lost = |seq: u32| seq >= 100 && seq % 50 < k;
+        let mut peak = 0;
+        for period in 0..2_000u32 {
+            let arrival = u64::from(period) * FL as u64;
+            if !lost(period) {
+                if period >= 100 && period % 50 == k {
+                    // The revealing frame: the stand-ins for the gap come with it, first.
+                    for seq in period - k..period {
+                        if excluded {
+                            p.push_concealed(seq, &ramp(seq));
+                        } else {
+                            p.push(seq, &ramp(seq), arrival);
+                        }
+                    }
+                }
+                p.push(period, &ramp(period), arrival);
+            }
+            p.fill(&mut out);
+            peak = peak.max(p.target_frames());
+        }
+        peak
+    }
+
+    #[test]
+    fn concealed_frames_do_not_move_the_target() {
+        let mut calm_peak = 0;
+        let mut p = desktop();
+        for t in simulate(&mut p, 2_000, calm) {
+            calm_peak = calm_peak.max(t.target);
+        }
+        for k in 1..=5 {
+            assert_eq!(
+                peak_target_with_concealment(k, true),
+                calm_peak,
+                "gap of {k}: concealed frames moved the target"
+            );
+        }
+        // Control: the same stand-ins seen as arrivals (the bug) do raise it.
+        assert!(peak_target_with_concealment(3, false) > calm_peak);
+    }
+
+    #[test]
+    fn concealed_frames_fill_their_slots() {
+        let mut p = desktop();
+        let mut out = vec![0i16; FL];
+        for seq in 0..3u32 {
+            assert_eq!(
+                p.push(seq, &ramp(seq), u64::from(seq) * FL as u64),
+                Push::Stored
+            );
+        }
+        assert_eq!(p.push_concealed(3, &ramp(3)), Push::Stored);
+        assert_eq!(p.push(4, &ramp(4), 4 * FL as u64), Push::Stored);
+        let mut missing = 0;
+        for _ in 0..5 {
+            missing += p.fill(&mut out).frames_missing;
+        }
+        assert_eq!(missing, 0, "a concealed slot plays like a received frame");
+        assert_eq!(p.push_concealed(0, &ramp(0)), Push::Late);
+    }
+
     #[test]
     fn reset_returns_to_the_base_target() {
         let mut p = desktop();

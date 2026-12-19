@@ -33,8 +33,9 @@
 //!
 //! Checks, per pair: method A `total` p50 (on - off) <= 12 ms and p99 (on - off) <= 14 ms
 //! (spec §6); `lost`, `frames_shed` and `late` per minute equal within +-1 (concealed frames
-//! count as lost); `silence_frames` with the chain on = chain off - `voice.concealed`, +-1 per
-//! minute (a concealed frame plays, so it is not silence: spec §2.b, controller ruling on §7);
+//! count as lost); `silence_frames` with the chain on at most chain off + 1 per minute
+//! (concealment never adds silence: spec §2.b, controller ruling R2; `on - (off - concealed)`
+//! is printed for information);
 //! the loss pair conceals (`voice.concealed` > 0); the chirps found with `chirp::detect` at the
 //! playout output move by `voice.delay_us` +- 0.25 ms (tighter than the spec's 1 ms, so a
 //! missing 48-sample limiter lookahead is caught), with a correlation of at least 0.6 with the
@@ -868,7 +869,7 @@ struct Diff {
     silence_per_min: f64,
     shed_per_min: f64,
     late_per_min: f64,
-    /// `silence_on - (silence_off - concealed_on)`, per minute (expected 0).
+    /// `silence_on - (silence_off - concealed_on)`, per minute (information only).
     silence_minus_concealment_per_min: f64,
 }
 
@@ -977,12 +978,13 @@ fn judge(pair: &str, off: &Run, on: &Run, drops: u64, d: &Diff) -> Vec<String> {
     ] {
         check(v.abs() <= 1.0, format!("{what} per minute moved {v:+.1}"));
     }
-    // Controller ruling (§2.b): a concealed frame plays, so it is not silence.
+    // Controller ruling R2 (§2.b): concealment never adds silence (a concealed frame plays).
+    // `silence_minus_concealment_per_min` is printed for information only.
     check(
-        d.silence_minus_concealment_per_min.abs() <= 1.0,
+        d.silence_per_min <= 1.0,
         format!(
-            "silence on {} != off {} - concealed {} (+-1/min)",
-            on.silence_frames, off.silence_frames, on.voice_concealed
+            "silence on {} > off {} (+1/min)",
+            on.silence_frames, off.silence_frames
         ),
     );
     // Spec §7 / §12 ruling 8, tightened: the content moved by the chain's published delay.

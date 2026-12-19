@@ -520,7 +520,14 @@ impl AudioSide {
         // Arrival on the PC clock in samples: lateness is measured from when the datagram
         // reached the PC, not from when this callback happened to drain it.
         let arrival = frame.arrival_time_us.saturating_mul(u64::from(SAMPLE_RATE)) / 1_000_000;
-        match self.playout.push(frame.seq, frame.pcm(), arrival) {
+        // A concealment frame is not an arrival (it was made when a later frame revealed the
+        // gap): it fills its slot without teaching the playout's spread a fake lateness.
+        let pushed = if frame.concealed {
+            self.playout.push_concealed(frame.seq, frame.pcm())
+        } else {
+            self.playout.push(frame.seq, frame.pcm(), arrival)
+        };
+        match pushed {
             Push::Stored if frame.concealed => {
                 // The voice stage's stand-in for a lost frame: it plays, but counts as lost
                 // (today's meaning of `lost`), and its made-up timestamps are not measured.

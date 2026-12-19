@@ -586,6 +586,49 @@ mod tests {
         }
     }
 
+    /// Highest playout target over 20 s of a calm stream through the whole receiver (desktop
+    /// target 2), with a gap of `k` frames every 50 frames from frame 100 (`k` = 0: no loss).
+    fn peak_target_with_gaps(k: u32) -> u64 {
+        let mut p = receiver_with_voice(
+            ReceiverConfig {
+                target_frames: 2,
+                capacity_frames: 32,
+                ..cfg()
+            },
+            hand(),
+        );
+        p.voice.warm_up();
+        let mut t = 1_000_000;
+        let mut out = vec![0i16; FL];
+        let mut peak = 0;
+        for seq in 0..2_000u32 {
+            if !(seq >= 100 && seq % 50 < k) {
+                assert_eq!(p.net.on_datagram(&audio(seq), t), NetEvent::Audio);
+            }
+            p.voice.run_once(t + 200);
+            // The device callback half a frame after the arrival.
+            p.audio.fill(&mut out, t + 5_000, 20_000);
+            peak = peak.max(count(&p.stats.target_frames));
+            t += 10_000;
+        }
+        assert_eq!(
+            count(&p.stats.voice.concealed),
+            u64::from(k) * 38,
+            "k {k}: every gap concealed"
+        );
+        peak
+    }
+
+    /// Spec §2.b, controller ruling R1: the stage's concealment frames are not arrivals, so a
+    /// gap of 1-5 frames leaves the playout's target where the same stream without loss has it.
+    #[test]
+    fn concealed_frames_leave_the_playout_target_unchanged() {
+        let calm = peak_target_with_gaps(0);
+        for k in 1..=5 {
+            assert_eq!(peak_target_with_gaps(k), calm, "gap of {k}");
+        }
+    }
+
     #[test]
     fn gap_of_6_resets_and_pushes_as_is() {
         let mut r = rig(16);
