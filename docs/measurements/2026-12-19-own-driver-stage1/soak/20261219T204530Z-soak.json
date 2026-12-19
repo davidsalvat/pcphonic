@@ -1,0 +1,5865 @@
+{
+  "breaks": [
+    {
+      "after_long_callback_ms": 252.396,
+      "kind": "step",
+      "offset_s": 7.343
+    },
+    {
+      "after_long_callback_ms": 314.888,
+      "kind": "step",
+      "offset_s": 7.406
+    },
+    {
+      "after_long_callback_ms": 356.556,
+      "kind": "step",
+      "offset_s": 7.448
+    },
+    {
+      "after_long_callback_ms": 377.403,
+      "kind": "step",
+      "offset_s": 7.468
+    },
+    {
+      "after_long_callback_ms": 419.049,
+      "kind": "step",
+      "offset_s": 7.51
+    },
+    {
+      "after_long_callback_ms": 439.882,
+      "kind": "step",
+      "offset_s": 7.531
+    },
+    {
+      "after_long_callback_ms": 481.569,
+      "kind": "step",
+      "offset_s": 7.573
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 7.635
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 7.698
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 7.76
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 7.823
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 7.864
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 7.885
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 7.927
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 7.948
+    },
+    {
+      "after_long_callback_ms": 280.474,
+      "kind": "gap",
+      "offset_s": 162.064
+    },
+    {
+      "after_long_callback_ms": 97.677,
+      "kind": "step",
+      "offset_s": 164.481
+    },
+    {
+      "after_long_callback_ms": 114.353,
+      "kind": "step",
+      "offset_s": 164.497
+    },
+    {
+      "after_long_callback_ms": 146.662,
+      "kind": "step",
+      "offset_s": 164.53
+    },
+    {
+      "after_long_callback_ms": 443.069,
+      "kind": "step",
+      "offset_s": 165.795
+    },
+    {
+      "after_long_callback_ms": 473.85,
+      "kind": "step",
+      "offset_s": 165.828
+    },
+    {
+      "after_long_callback_ms": 381.882,
+      "kind": "step",
+      "offset_s": 168.775
+    },
+    {
+      "after_long_callback_ms": 424.079,
+      "kind": "step",
+      "offset_s": 168.817
+    },
+    {
+      "after_long_callback_ms": 444.962,
+      "kind": "step",
+      "offset_s": 168.838
+    },
+    {
+      "after_long_callback_ms": 486.588,
+      "kind": "step",
+      "offset_s": 168.879
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 168.942
+    },
+    {
+      "after_long_callback_ms": 11.072,
+      "kind": "step",
+      "offset_s": 169.004
+    },
+    {
+      "after_long_callback_ms": 73.579,
+      "kind": "step",
+      "offset_s": 169.067
+    },
+    {
+      "after_long_callback_ms": 136.081,
+      "kind": "step",
+      "offset_s": 169.129
+    },
+    {
+      "after_long_callback_ms": 178.7,
+      "kind": "step",
+      "offset_s": 169.171
+    },
+    {
+      "after_long_callback_ms": 200.324,
+      "kind": "step",
+      "offset_s": 169.192
+    },
+    {
+      "after_long_callback_ms": 240.26,
+      "kind": "step",
+      "offset_s": 169.233
+    },
+    {
+      "after_long_callback_ms": 261.073,
+      "kind": "step",
+      "offset_s": 169.254
+    },
+    {
+      "after_long_callback_ms": 302.745,
+      "kind": "step",
+      "offset_s": 169.296
+    },
+    {
+      "after_long_callback_ms": 365.255,
+      "kind": "step",
+      "offset_s": 169.358
+    },
+    {
+      "after_long_callback_ms": 427.758,
+      "kind": "step",
+      "offset_s": 169.421
+    },
+    {
+      "after_long_callback_ms": 490.251,
+      "kind": "step",
+      "offset_s": 169.483
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 169.525
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 169.546
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 169.588
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 169.608
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 169.65
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 169.713
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 169.775
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 169.838
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 169.9
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 169.942
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 169.963
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 170.004
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 170.025
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 170.067
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 170.129
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 170.192
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 170.254
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 170.296
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 170.317
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 170.358
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 170.379
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 170.421
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 170.483
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 170.546
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 170.608
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 170.65
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 170.671
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 170.713
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 170.733
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 170.775
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 170.838
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 170.9
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 170.963
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 171.025
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 171.067
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 171.088
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 171.129
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 171.15
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 171.192
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 171.254
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 171.317
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 171.379
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 171.421
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 171.442
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 171.483
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 171.504
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 171.546
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 171.608
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 171.671
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 171.733
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 171.796
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 171.838
+    },
+    {
+      "after_long_callback_ms": 4.846,
+      "kind": "step",
+      "offset_s": 171.858
+    },
+    {
+      "after_long_callback_ms": 47.042,
+      "kind": "step",
+      "offset_s": 171.9
+    },
+    {
+      "after_long_callback_ms": 67.85,
+      "kind": "step",
+      "offset_s": 171.921
+    },
+    {
+      "after_long_callback_ms": 109.003,
+      "kind": "step",
+      "offset_s": 171.963
+    },
+    {
+      "after_long_callback_ms": 171.51,
+      "kind": "step",
+      "offset_s": 172.025
+    },
+    {
+      "after_long_callback_ms": 234.029,
+      "kind": "step",
+      "offset_s": 172.088
+    },
+    {
+      "after_long_callback_ms": 296.511,
+      "kind": "step",
+      "offset_s": 172.15
+    },
+    {
+      "after_long_callback_ms": 338.179,
+      "kind": "step",
+      "offset_s": 172.192
+    },
+    {
+      "after_long_callback_ms": 359.018,
+      "kind": "step",
+      "offset_s": 172.213
+    },
+    {
+      "after_long_callback_ms": 400.691,
+      "kind": "step",
+      "offset_s": 172.254
+    },
+    {
+      "after_long_callback_ms": 421.514,
+      "kind": "step",
+      "offset_s": 172.275
+    },
+    {
+      "after_long_callback_ms": 463.195,
+      "kind": "step",
+      "offset_s": 172.317
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 172.379
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 172.442
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 172.504
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 172.546
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 172.567
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 172.608
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 172.629
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 172.671
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 172.733
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 172.796
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 172.858
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 172.921
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 172.963
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 172.983
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 173.025
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 173.046
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 173.088
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 173.15
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 173.213
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 173.275
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 173.317
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 173.338
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 173.379
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 173.4
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 173.442
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 173.504
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 173.567
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 173.629
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 173.692
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 173.733
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 173.754
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 173.796
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 173.817
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 173.858
+    },
+    {
+      "after_long_callback_ms": 107.817,
+      "kind": "step",
+      "offset_s": 174.671
+    },
+    {
+      "after_long_callback_ms": 171.822,
+      "kind": "step",
+      "offset_s": 174.733
+    },
+    {
+      "after_long_callback_ms": 232.814,
+      "kind": "step",
+      "offset_s": 174.796
+    },
+    {
+      "after_long_callback_ms": 112.87,
+      "kind": "step",
+      "offset_s": 175.296
+    },
+    {
+      "after_long_callback_ms": 154.55,
+      "kind": "step",
+      "offset_s": 175.338
+    },
+    {
+      "after_long_callback_ms": 175.382,
+      "kind": "step",
+      "offset_s": 175.358
+    },
+    {
+      "after_long_callback_ms": 106.442,
+      "kind": "step",
+      "offset_s": 177.9
+    },
+    {
+      "after_long_callback_ms": 127.268,
+      "kind": "step",
+      "offset_s": 177.921
+    },
+    {
+      "after_long_callback_ms": 136.099,
+      "kind": "step",
+      "offset_s": 178.9
+    },
+    {
+      "after_long_callback_ms": 145.941,
+      "kind": "step",
+      "offset_s": 179.15
+    },
+    {
+      "after_long_callback_ms": 121.847,
+      "kind": "step",
+      "offset_s": 195.275
+    },
+    {
+      "after_long_callback_ms": 184.351,
+      "kind": "step",
+      "offset_s": 195.338
+    },
+    {
+      "after_long_callback_ms": 124.704,
+      "kind": "step",
+      "offset_s": 195.588
+    },
+    {
+      "after_long_callback_ms": 134.22,
+      "kind": "step",
+      "offset_s": 196.067
+    },
+    {
+      "after_long_callback_ms": 155.075,
+      "kind": "step",
+      "offset_s": 196.088
+    },
+    {
+      "after_long_callback_ms": 113.648,
+      "kind": "step",
+      "offset_s": 228.817
+    },
+    {
+      "after_long_callback_ms": 134.452,
+      "kind": "step",
+      "offset_s": 228.838
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 233.733
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 233.796
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 233.858
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 233.921
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 233.983
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 234.025
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 234.046
+    },
+    {
+      "after_long_callback_ms": 24.013,
+      "kind": "step",
+      "offset_s": 234.088
+    },
+    {
+      "after_long_callback_ms": 45.34,
+      "kind": "step",
+      "offset_s": 234.108
+    },
+    {
+      "after_long_callback_ms": 87.48,
+      "kind": "step",
+      "offset_s": 234.15
+    },
+    {
+      "after_long_callback_ms": 148.998,
+      "kind": "step",
+      "offset_s": 234.213
+    },
+    {
+      "after_long_callback_ms": 211.512,
+      "kind": "step",
+      "offset_s": 234.275
+    },
+    {
+      "after_long_callback_ms": 273.991,
+      "kind": "step",
+      "offset_s": 234.338
+    },
+    {
+      "after_long_callback_ms": 315.648,
+      "kind": "step",
+      "offset_s": 234.379
+    },
+    {
+      "after_long_callback_ms": 336.499,
+      "kind": "step",
+      "offset_s": 234.4
+    },
+    {
+      "after_long_callback_ms": 378.177,
+      "kind": "step",
+      "offset_s": 234.442
+    },
+    {
+      "after_long_callback_ms": 398.998,
+      "kind": "step",
+      "offset_s": 234.463
+    },
+    {
+      "after_long_callback_ms": 441.193,
+      "kind": "step",
+      "offset_s": 234.504
+    },
+    {
+      "after_long_callback_ms": 24.858,
+      "kind": "step",
+      "offset_s": 234.567
+    },
+    {
+      "after_long_callback_ms": 85.858,
+      "kind": "step",
+      "offset_s": 234.629
+    },
+    {
+      "after_long_callback_ms": 148.346,
+      "kind": "step",
+      "offset_s": 234.692
+    },
+    {
+      "after_long_callback_ms": 191.014,
+      "kind": "step",
+      "offset_s": 234.733
+    },
+    {
+      "after_long_callback_ms": 210.842,
+      "kind": "step",
+      "offset_s": 234.754
+    },
+    {
+      "after_long_callback_ms": 252.52,
+      "kind": "step",
+      "offset_s": 234.796
+    },
+    {
+      "after_long_callback_ms": 273.352,
+      "kind": "step",
+      "offset_s": 234.817
+    },
+    {
+      "after_long_callback_ms": 315.03,
+      "kind": "step",
+      "offset_s": 234.858
+    },
+    {
+      "after_long_callback_ms": 377.516,
+      "kind": "step",
+      "offset_s": 234.921
+    },
+    {
+      "after_long_callback_ms": 441.022,
+      "kind": "step",
+      "offset_s": 234.983
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 235.046
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 235.108
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 235.15
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 235.171
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 235.213
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 235.233
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 235.275
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 235.338
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 235.4
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 235.463
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 235.504
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 235.525
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 235.567
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 235.588
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 235.629
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 235.692
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 235.754
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "gap",
+      "offset_s": 235.778
+    },
+    {
+      "after_long_callback_ms": 20.156,
+      "kind": "step",
+      "offset_s": 238.732
+    },
+    {
+      "after_long_callback_ms": 83.721,
+      "kind": "step",
+      "offset_s": 238.796
+    },
+    {
+      "after_long_callback_ms": 131.134,
+      "kind": "step",
+      "offset_s": 238.844
+    },
+    {
+      "after_long_callback_ms": 163.43,
+      "kind": "step",
+      "offset_s": 238.876
+    },
+    {
+      "after_long_callback_ms": 211.345,
+      "kind": "step",
+      "offset_s": 238.924
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 239.521
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 239.542
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 239.584
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 239.605
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 239.646
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 239.709
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 239.771
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 239.834
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 239.875
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 239.896
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 239.938
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 239.959
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 240.0
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 240.063
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 240.125
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 240.188
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 240.25
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 240.292
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 240.313
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 240.355
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 240.375
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 240.417
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 240.48
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 240.542
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 240.605
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 240.646
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 240.667
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 240.709
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 240.73
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 240.771
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 240.834
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 240.896
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 240.959
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 241.0
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 241.021
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 241.063
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 241.084
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 241.125
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 241.188
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 241.25
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 241.313
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 241.375
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 241.417
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 241.438
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 241.48
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 241.5
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 241.542
+    },
+    {
+      "after_long_callback_ms": 10.969,
+      "kind": "step",
+      "offset_s": 241.605
+    },
+    {
+      "after_long_callback_ms": 74.484,
+      "kind": "step",
+      "offset_s": 241.667
+    },
+    {
+      "after_long_callback_ms": 135.973,
+      "kind": "step",
+      "offset_s": 241.73
+    },
+    {
+      "after_long_callback_ms": 177.627,
+      "kind": "step",
+      "offset_s": 241.771
+    },
+    {
+      "after_long_callback_ms": 198.47,
+      "kind": "step",
+      "offset_s": 241.792
+    },
+    {
+      "after_long_callback_ms": 240.13,
+      "kind": "step",
+      "offset_s": 241.834
+    },
+    {
+      "after_long_callback_ms": 260.973,
+      "kind": "step",
+      "offset_s": 241.855
+    },
+    {
+      "after_long_callback_ms": 302.619,
+      "kind": "step",
+      "offset_s": 241.896
+    },
+    {
+      "after_long_callback_ms": 365.139,
+      "kind": "step",
+      "offset_s": 241.959
+    },
+    {
+      "after_long_callback_ms": 428.153,
+      "kind": "step",
+      "offset_s": 242.021
+    },
+    {
+      "after_long_callback_ms": 491.147,
+      "kind": "step",
+      "offset_s": 242.084
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 242.146
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 242.188
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 242.209
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 242.25
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 242.271
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 242.313
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 242.375
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 242.438
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 242.5
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 242.542
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 242.563
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 242.605
+    },
+    {
+      "after_long_callback_ms": 2.459,
+      "kind": "step",
+      "offset_s": 242.625
+    },
+    {
+      "after_long_callback_ms": 43.114,
+      "kind": "step",
+      "offset_s": 242.667
+    },
+    {
+      "after_long_callback_ms": 105.617,
+      "kind": "step",
+      "offset_s": 242.73
+    },
+    {
+      "after_long_callback_ms": 168.092,
+      "kind": "step",
+      "offset_s": 242.792
+    },
+    {
+      "after_long_callback_ms": 230.621,
+      "kind": "step",
+      "offset_s": 242.855
+    },
+    {
+      "after_long_callback_ms": 273.295,
+      "kind": "step",
+      "offset_s": 242.896
+    },
+    {
+      "after_long_callback_ms": 293.116,
+      "kind": "step",
+      "offset_s": 242.917
+    },
+    {
+      "after_long_callback_ms": 336.286,
+      "kind": "step",
+      "offset_s": 242.959
+    },
+    {
+      "after_long_callback_ms": 355.604,
+      "kind": "step",
+      "offset_s": 242.98
+    },
+    {
+      "after_long_callback_ms": 397.277,
+      "kind": "step",
+      "offset_s": 243.021
+    },
+    {
+      "after_long_callback_ms": 459.79,
+      "kind": "step",
+      "offset_s": 243.084
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 243.146
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 243.209
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 243.271
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 243.313
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 243.334
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 243.375
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 243.396
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 243.438
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 243.5
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 243.563
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 243.625
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 243.667
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 243.688
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 243.73
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 243.75
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 243.792
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 243.855
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 243.917
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 243.98
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 244.042
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 244.084
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 244.105
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 244.146
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 244.167
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 244.209
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 244.271
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 244.334
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 244.396
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 244.438
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 244.459
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 244.5
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 244.521
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 244.563
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 244.625
+    },
+    {
+      "after_long_callback_ms": 111.395,
+      "kind": "step",
+      "offset_s": 246.875
+    },
+    {
+      "after_long_callback_ms": 173.878,
+      "kind": "step",
+      "offset_s": 246.938
+    },
+    {
+      "after_long_callback_ms": 215.543,
+      "kind": "step",
+      "offset_s": 246.98
+    },
+    {
+      "after_long_callback_ms": 236.385,
+      "kind": "step",
+      "offset_s": 247.0
+    },
+    {
+      "after_long_callback_ms": 128.06,
+      "kind": "step",
+      "offset_s": 247.542
+    },
+    {
+      "after_long_callback_ms": 150.422,
+      "kind": "step",
+      "offset_s": 247.563
+    },
+    {
+      "after_long_callback_ms": 121.506,
+      "kind": "step",
+      "offset_s": 250.105
+    },
+    {
+      "after_long_callback_ms": 121.096,
+      "kind": "step",
+      "offset_s": 252.605
+    },
+    {
+      "after_long_callback_ms": 105.003,
+      "kind": "step",
+      "offset_s": 255.417
+    },
+    {
+      "after_long_callback_ms": 116.328,
+      "kind": "step",
+      "offset_s": 289.23
+    },
+    {
+      "after_long_callback_ms": 178.865,
+      "kind": "step",
+      "offset_s": 289.292
+    },
+    {
+      "after_long_callback_ms": 221.525,
+      "kind": "step",
+      "offset_s": 289.334
+    },
+    {
+      "after_long_callback_ms": 242.34,
+      "kind": "step",
+      "offset_s": 289.355
+    },
+    {
+      "after_long_callback_ms": 116.589,
+      "kind": "step",
+      "offset_s": 292.73
+    },
+    {
+      "after_long_callback_ms": 158.255,
+      "kind": "step",
+      "offset_s": 292.771
+    },
+    {
+      "after_long_callback_ms": 179.078,
+      "kind": "step",
+      "offset_s": 292.792
+    },
+    {
+      "after_long_callback_ms": 220.741,
+      "kind": "step",
+      "offset_s": 292.834
+    },
+    {
+      "after_long_callback_ms": 118.242,
+      "kind": "step",
+      "offset_s": 303.021
+    },
+    {
+      "after_long_callback_ms": 93.044,
+      "kind": "step",
+      "offset_s": 347.146
+    },
+    {
+      "after_long_callback_ms": 155.552,
+      "kind": "step",
+      "offset_s": 347.209
+    },
+    {
+      "after_long_callback_ms": 105.428,
+      "kind": "step",
+      "offset_s": 491.438
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 568.188
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 774.375
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 972.375
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 972.396
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 972.438
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1352.0
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "gap",
+      "offset_s": 1446.953
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1447.008
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1447.071
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1447.133
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1447.175
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1447.196
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1447.238
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1447.258
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1447.3
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1447.363
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1447.425
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1447.488
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1447.529
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1447.55
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1447.592
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1447.613
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1447.654
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1447.717
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1447.779
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1447.842
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1447.883
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1447.904
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1447.946
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1447.967
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1448.008
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1448.071
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1448.133
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1448.196
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1448.258
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1448.3
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1448.321
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1448.363
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1448.383
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1448.425
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1448.488
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1448.55
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1448.613
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1448.654
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1448.675
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1448.717
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1448.738
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1448.779
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1448.842
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1448.904
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1448.967
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1449.029
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1449.071
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1449.092
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1449.133
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1449.154
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1449.196
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1449.258
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1449.321
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1449.383
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1449.425
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1449.446
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1449.488
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1449.508
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1449.55
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1449.613
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1449.675
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1449.738
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1449.779
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1449.8
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1449.842
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1449.863
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1449.904
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1449.967
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1450.029
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1450.092
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1450.154
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1450.196
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1450.217
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1450.258
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1450.279
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1450.321
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1450.383
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1450.446
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1450.508
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1450.55
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1450.571
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1450.613
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1450.633
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1450.675
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1450.738
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1450.8
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1450.863
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1450.925
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1450.967
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1450.988
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1451.029
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1451.092
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1451.154
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1451.217
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1451.279
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1451.321
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1451.342
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1451.383
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1451.404
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1451.446
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1451.508
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1451.571
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1451.633
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1451.675
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1451.696
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1451.738
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1451.758
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1451.8
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1451.863
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1451.925
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1451.988
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1452.05
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1452.092
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1452.113
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1452.154
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1452.175
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1452.217
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1452.279
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1452.342
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1452.404
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1452.446
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1452.467
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1452.508
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1452.529
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1452.571
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1452.633
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1452.696
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1452.758
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1452.821
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1452.863
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1452.883
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1452.925
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1452.988
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1453.05
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1453.113
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1453.175
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1453.217
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1453.238
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1453.279
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1453.3
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1453.342
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1453.404
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1453.467
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1453.529
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1453.571
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1453.592
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1453.633
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1453.654
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1453.696
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1453.758
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1453.821
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1471.071
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1471.133
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1471.175
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1471.196
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1473.55
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1473.571
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1557.988
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1578.925
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1608.467
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1608.488
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1608.529
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1608.55
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1608.592
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1608.654
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1608.717
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1608.779
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1608.842
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1608.883
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1608.904
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1608.946
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1608.967
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1609.008
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1609.071
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1609.133
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1609.196
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1609.238
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1609.258
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1609.3
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1609.321
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1609.363
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1609.425
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1609.488
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1609.55
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1609.592
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1609.613
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1609.654
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1609.675
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1609.717
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1609.779
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1609.842
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1609.904
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1609.967
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1610.008
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1610.029
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1610.071
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1610.092
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1610.133
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1610.196
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1610.258
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1610.446
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1610.488
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1610.508
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1610.55
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1610.571
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1610.613
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1610.675
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1610.738
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1610.8
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1610.842
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1610.863
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1610.904
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1610.925
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1610.967
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1611.029
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1611.092
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1611.154
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1611.217
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1611.258
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1611.279
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1611.321
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1611.342
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1611.383
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1611.446
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1617.467
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1617.529
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1617.592
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1617.654
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1617.696
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1617.717
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1617.758
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1617.779
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1617.821
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1617.883
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1617.946
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1618.008
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1618.071
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1618.113
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1618.133
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1618.175
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1618.196
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1618.238
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1618.3
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1618.363
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1618.425
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1618.467
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1618.488
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1618.529
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1618.55
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1618.592
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1618.654
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1618.717
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1618.779
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1618.842
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1618.883
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1618.904
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1618.946
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1618.967
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1619.008
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1619.071
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1619.133
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1619.196
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1619.238
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1619.258
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1619.3
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1619.321
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1619.363
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1619.425
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1619.488
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1619.55
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1619.592
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1619.613
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1619.654
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1619.675
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1619.717
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1619.779
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1619.842
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1619.904
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1619.967
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1620.008
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1620.071
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1620.092
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1620.133
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1620.196
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1620.258
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1620.321
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1620.383
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1620.425
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1620.446
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1620.488
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1620.508
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1620.55
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1620.613
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1620.675
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1620.738
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1620.863
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1620.904
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1620.925
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1621.717
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1621.779
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1621.842
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1621.904
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1622.717
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "gap",
+      "offset_s": 1623.479
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1636.22
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1651.476
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1651.493
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "gap",
+      "offset_s": 1664.745
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1667.801
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1667.812
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1667.86
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1667.892
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1674.963
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1675.009
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1675.073
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1680.716
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1680.797
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1680.845
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1680.877
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1680.925
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1687.218
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1687.25
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1687.298
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1687.378
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1699.963
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1699.996
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "gap",
+      "offset_s": 1712.946
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1716.218
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1716.265
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1716.298
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1716.346
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1716.473
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1716.503
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1716.535
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1716.583
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1716.631
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1716.663
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1716.711
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1716.743
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1716.791
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1716.839
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1716.871
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1716.919
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1716.951
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1719.973
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1719.999
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1720.047
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1720.08
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1720.128
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1720.16
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1720.208
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1720.256
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1720.288
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1720.336
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1720.368
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1720.416
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1720.464
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1720.993
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1721.056
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1721.097
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1721.118
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1721.16
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1721.181
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1721.222
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1721.285
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1721.347
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1721.41
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1721.451
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1721.472
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1721.514
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1721.535
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1721.576
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1721.639
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1721.701
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1721.764
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1721.826
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1721.868
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1721.889
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1721.931
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1721.951
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1721.993
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1722.056
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1722.118
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1722.181
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1722.222
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1722.243
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1722.285
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1722.306
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1722.347
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1722.41
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1722.472
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1722.535
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1722.597
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1722.639
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1722.66
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1722.701
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1722.722
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1722.764
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1722.826
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1722.889
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1722.951
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1722.993
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1723.014
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1723.056
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1723.076
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1723.118
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1723.181
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1723.243
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1723.306
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1723.347
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1723.368
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1723.41
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1723.431
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1723.472
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1723.535
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1723.597
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1723.66
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1723.722
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1723.764
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1723.785
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1723.826
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1723.847
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1723.889
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1723.951
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1724.014
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1724.076
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1724.118
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1724.139
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1724.181
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1724.201
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1724.243
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1724.306
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1724.368
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1724.431
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1724.493
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1724.535
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1724.556
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1724.597
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1724.618
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1724.66
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1724.722
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1724.785
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1724.847
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1724.889
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1724.91
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1724.951
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1724.972
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1725.014
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1725.076
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1725.139
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1725.201
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1725.243
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1725.264
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1725.306
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1725.326
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1725.368
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1725.431
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1725.493
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1725.556
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1725.618
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1725.66
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1725.681
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1725.722
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1725.743
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1725.785
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1725.847
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1725.91
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1725.972
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1726.014
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1726.035
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1726.076
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1726.097
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1726.139
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "gap",
+      "offset_s": 1729.888
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "gap",
+      "offset_s": 1734.452
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1737.473
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1737.485
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1737.533
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1737.581
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1737.613
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1737.661
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1737.693
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1737.741
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1737.789
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1737.821
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1737.869
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1737.901
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "gap",
+      "offset_s": 1743.245
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "gap",
+      "offset_s": 1745.927
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1748.719
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1748.751
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1748.783
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1748.831
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1748.879
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1748.911
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1748.959
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1748.991
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1749.039
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1749.087
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1749.12
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1749.168
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1749.2
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1749.248
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1749.296
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1749.328
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1749.376
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1751.223
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1751.256
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1751.288
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1751.336
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1751.368
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1751.416
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1751.464
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1751.496
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1751.544
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1751.576
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1751.624
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1751.672
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1751.705
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1755.73
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1755.746
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1755.779
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1755.826
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1755.859
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1755.907
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1755.955
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1755.987
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1756.035
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1756.067
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1756.115
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1756.163
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1756.195
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1756.243
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1756.275
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1756.323
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1756.371
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1756.404
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1756.451
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1756.484
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1756.532
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1756.58
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1756.612
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1756.66
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1756.692
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1756.74
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1757.432
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1757.494
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1757.557
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1757.598
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1757.619
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1757.661
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1757.682
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1757.723
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1757.786
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1757.848
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1757.911
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1757.973
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1758.015
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1758.036
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1758.078
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1758.098
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1758.14
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1758.203
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1758.265
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1758.328
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1758.369
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1758.39
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1758.432
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1758.453
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1758.494
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1758.557
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1758.619
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1758.682
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1758.723
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1758.744
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1758.786
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1758.807
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1758.848
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1758.911
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1758.973
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1759.036
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1759.098
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1759.14
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1759.161
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1759.203
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1759.223
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1759.265
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1759.328
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1759.39
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1759.453
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1759.494
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1759.515
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1759.557
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1759.578
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1759.619
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1759.682
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1759.744
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1759.807
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1759.869
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1759.911
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1759.932
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1759.973
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1759.994
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1760.036
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1760.098
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1760.161
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1760.223
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1760.265
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1760.286
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1760.328
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1760.348
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1760.39
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1760.453
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1760.515
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1760.578
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1760.619
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1760.64
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1760.682
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1760.703
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1760.744
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1760.807
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1760.869
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1760.932
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1760.994
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1761.036
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1761.057
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1761.098
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1761.119
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1761.161
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1761.223
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1761.286
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1761.348
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1761.39
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1761.411
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1761.453
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1761.473
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1761.515
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1761.578
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1761.64
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1761.703
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1761.765
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1761.807
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1761.828
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1761.869
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1761.89
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1761.932
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1761.994
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1762.057
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1762.119
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1762.161
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1762.182
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1762.223
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1762.244
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1762.286
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1762.348
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1762.411
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1762.473
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1762.515
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1762.536
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1762.578
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "gap",
+      "offset_s": 1764.609
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1769.473
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1769.518
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1769.598
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1769.646
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1769.679
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1769.726
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1770.293
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1770.356
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1770.397
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1770.418
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1770.46
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1770.481
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1770.522
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1770.585
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1770.647
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1770.71
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1770.751
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1770.772
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1770.814
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1770.835
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1770.876
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1770.939
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1771.001
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1771.064
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1771.126
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "gap",
+      "offset_s": 1771.293
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1780.723
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1780.734
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1780.782
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1780.862
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1780.91
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1780.942
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1780.99
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1781.07
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1781.118
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1781.15
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1781.198
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1781.742
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1781.784
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1781.805
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1781.846
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1781.867
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1781.909
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1781.971
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1782.034
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1782.096
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1782.138
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1782.159
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1782.2
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1782.221
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1782.263
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1782.325
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1782.388
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1782.45
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1782.492
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1782.513
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1782.555
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1782.575
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1782.617
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1782.68
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1782.742
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1782.805
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1782.867
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1782.909
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1782.93
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1782.971
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1782.992
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1783.034
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1783.096
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1783.159
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1783.221
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1783.263
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1783.284
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1783.325
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1783.346
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1783.388
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1783.45
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1783.513
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1783.575
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1783.638
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1783.68
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1783.7
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1783.742
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1783.805
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1783.867
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1783.93
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1783.992
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1784.034
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1784.055
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1784.096
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1784.117
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1784.159
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1784.221
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1784.284
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1784.346
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1784.388
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1784.409
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1784.45
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1784.471
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1784.513
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1784.575
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1784.638
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1784.7
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1784.763
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1784.805
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1784.825
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1784.867
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1784.888
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1784.93
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1784.992
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1785.055
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1785.117
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1785.159
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1785.18
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1785.221
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1785.242
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1785.284
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1785.346
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1785.409
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1785.471
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1785.534
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1785.575
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1785.596
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1785.638
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1785.7
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1785.763
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1785.825
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1785.888
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1785.93
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1785.95
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1785.992
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1786.013
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1786.055
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1786.117
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1786.18
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1786.242
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1786.284
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1786.305
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1786.346
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1786.367
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1786.409
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1786.471
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1786.534
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1786.596
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1786.659
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1786.7
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1786.721
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1786.763
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1786.784
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1786.825
+    },
+    {
+      "after_long_callback_ms": null,
+      "kind": "step",
+      "offset_s": 1786.888
+    }
+  ],
+  "cable_input_writers": {
+    "inactive": 0,
+    "others_active": 0,
+    "own_active": 1
+  },
+  "cable_output_readers": {
+    "inactive": 2,
+    "others_active": 0,
+    "own_active": 0
+  },
+  "callback_frames": 480,
+  "capture_timing": {
+    "jumps": 12,
+    "jumps_s": [
+      7.752,
+      7.762,
+      68.232,
+      68.872,
+      131.512,
+      459.452,
+      459.462,
+      618.092,
+      1195.442,
+      1195.452,
+      1446.852,
+      1446.862
+    ],
+    "max_deviation_us": 6354
+  },
+  "discontinuities": 1157,
+  "fake_phone": {
+    "frames": 180209,
+    "late_max_us": 65383,
+    "late_over_1ms": 12670
+  },
+  "health_errors": 0,
+  "input_device": "CABLE Output (VB-Audio Virtual Cable)",
+  "kind": "soak",
+  "level_shifts_s": [],
+  "minutes_requested": 30,
+  "output_buffer": "Fixed(480)",
+  "output_callbacks": {
+    "count": 179349,
+    "interval_max_us": 25816,
+    "interval_p50_us": 10100,
+    "interval_p99_us": 11300,
+    "over_1_5x_period": 649
+  },
+  "output_device": "CABLE Input (VB-Audio Virtual Cable)",
+  "output_frames": null,
+  "output_latency_max_us": 44563,
+  "output_latency_p50_us": 40700,
+  "output_latency_p99_us": 42700,
+  "playout": {
+    "frames_shed": 0,
+    "late": 0,
+    "lost": 0,
+    "resyncs": 0,
+    "ring_full": 0,
+    "samples_dropped": 7687,
+    "samples_duplicated": 1773
+  },
+  "realtime_denied": false,
+  "render_mode": "cpal",
+  "render_period_frames": null,
+  "render_stream": null,
+  "ring_frames": 1056,
+  "seconds_scanned": 1800.0,
+  "silence_frames": 12,
+  "started_utc": "20261219T204530Z",
+  "stopped_early": false,
+  "tone": {
+    "hz": 440.0,
+    "peak": 0.5,
+    "step_factor": 1.5
+  }
+}

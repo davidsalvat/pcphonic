@@ -39,6 +39,19 @@ impl EnginePeriods {
     }
 }
 
+/// The period `iac3` opens at: `requested` (frames) rounded down to a multiple of the fundamental
+/// period and kept within the endpoint's limits, or [`EnginePeriods::low_latency`] (the default
+/// when there is nothing shorter) without a request.
+pub fn iac3_period(p: &EnginePeriods, requested: Option<u32>) -> u32 {
+    match requested {
+        None => p.low_latency().unwrap_or(p.default),
+        Some(r) => {
+            let f = p.fundamental.max(1);
+            (r / f * f).clamp(p.min, p.max.max(p.min))
+        }
+    }
+}
+
 /// `frames` at `rate` Hz as a `REFERENCE_TIME` (100 ns units), rounded to nearest.
 pub fn frames_to_hns(frames: u32, rate: u32) -> i64 {
     let rate = u64::from(rate.max(1));
@@ -179,8 +192,8 @@ mod imp {
     use windows::core::{GUID, HSTRING, Interface as _};
 
     use super::{
-        EnginePeriods, RenderMode, SampleKind, TAG_EXTENSIBLE, frames_to_hns, render_latency_us,
-        sample_kind, write_samples,
+        EnginePeriods, RenderMode, SampleKind, TAG_EXTENSIBLE, frames_to_hns, iac3_period,
+        render_latency_us, sample_kind, write_samples,
     };
     use crate::devices;
     use crate::health::StreamHealth;
@@ -489,12 +502,14 @@ mod imp {
     }
 
     impl LowLatStream {
-        /// Opens "CABLE Input" in `mode` (`Iac3` or `Exclusive`) and starts it. `fill` gets an
+        /// Opens "CABLE Input" in `mode` (`Iac3` or `Exclusive`) at `period` frames (`None`: the
+        /// shortest the endpoint offers) and starts it. `fill` gets an
         /// interleaved f32 buffer to fill, its channel count, the PC time (µs) its first frame is
         /// handed over and the latency the stream reports after that (as cpal's
         /// `playback − callback`). It runs on the render thread and must be real-time safe.
         pub fn start<F>(
             mode: RenderMode,
+            period: Option<u32>,
             health: Arc<StreamHealth>,
             fill: F,
         ) -> anyhow::Result<Self>
@@ -509,7 +524,7 @@ mod imp {
             let thread_stop = Arc::clone(&stop);
             let thread = thread::Builder::new()
                 .name("pcphonic-render".to_owned())
-                .spawn(move || render_thread(mode, &thread_stop, &health, fill, &tx))
+                .spawn(move || render_thread(mode, period, &thread_stop, &health, fill, &tx))
                 .context("cannot start the render thread")?;
             let info = match rx.recv_timeout(Duration::from_secs(5)) {
                 Ok(Ok(info)) => info,
@@ -530,7 +545,7 @@ mod imp {
         }
     }
 
-    fn open(mode: RenderMode) -> anyhow::Result<Opened> {
+    fn open(mode: RenderMode, period: Option<u32>) -> anyhow::Result<Opened> {
         let (dev, name) = cable_endpoint(eRender)?;
         // SAFETY: COM calls on interfaces owned here. Every format pointer handed to WASAPI is a
         // local or a `MixFormat` that outlives the call.
@@ -554,7 +569,7 @@ mod imp {
                         &mut p.max,
                     )
                     .context("GetSharedModeEnginePeriod failed")?;
-                    let period = p.low_latency().unwrap_or(p.default);
+                    let period = iac3_period(&p, period);
                     c3.InitializeSharedAudioStream(
                         AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
                         period,
@@ -564,7 +579,7 @@ mod imp {
                     .with_context(|| format!("InitializeSharedAudioStream({period}) failed"))?;
                     (c3.cast::<IAudioClient>()?, mix_ch, kind, period)
                 }
-                RenderMode::Exclusive => open_exclusive(&dev, client, mix_ch)?,
+                RenderMode::Exclusive => open_exclusive(&dev, client, mix_ch, period)?,
                 RenderMode::Cpal => bail!("not a low-latency mode"),
             };
             let event = Event(CreateEventW(None, false, false, None)?);
@@ -599,6 +614,7 @@ mod imp {
         dev: &IMMDevice,
         client: IAudioClient,
         channels: u16,
+        period: Option<u32>,
     ) -> anyhow::Result<(IAudioClient, u16, SampleKind, u32)> {
         // SAFETY: COM calls on interfaces owned here; `fmt` outlives every call that reads it.
         unsafe {
@@ -626,7 +642,8 @@ mod imp {
                     None,
                 )
             };
-            match init(&client, min) {
+            let hns = period.map_or(min, |f| frames_to_hns(f, RATE).max(min));
+            match init(&client, hns) {
                 Ok(()) => {
                     let frames = client.GetBufferSize()?;
                     Ok((client, channels, kind, frames))
@@ -699,6 +716,7 @@ mod imp {
     /// `stop`. After `Start`: no allocation, lock, log or I/O.
     fn render_thread<F>(
         mode: RenderMode,
+        period: Option<u32>,
         stop: &AtomicBool,
         health: &StreamHealth,
         mut fill: F,
@@ -707,7 +725,7 @@ mod imp {
         F: FnMut(&mut [f32], usize, u64, u64),
     {
         com_init();
-        let o = match open(mode) {
+        let o = match open(mode, period) {
             Ok(o) => o,
             Err(e) => {
                 let _ = ready.send(Err(e));
@@ -789,6 +807,29 @@ mod tests {
         assert_eq!(p(128, 480).low_latency(), Some(128));
         assert_eq!(p(480, 480).low_latency(), None);
         assert_eq!(p(0, 480).low_latency(), None);
+    }
+
+    #[test]
+    fn iac3_period_honours_a_request_within_the_endpoint_limits() {
+        let p = EnginePeriods {
+            default: 480,
+            fundamental: 32,
+            min: 128,
+            max: 480,
+        };
+        assert_eq!(iac3_period(&p, None), 128);
+        assert_eq!(iac3_period(&p, Some(240)), 224);
+        assert_eq!(iac3_period(&p, Some(256)), 256);
+        assert_eq!(iac3_period(&p, Some(16)), 128);
+        assert_eq!(iac3_period(&p, Some(4_800)), 480);
+        let fixed = EnginePeriods {
+            default: 480,
+            fundamental: 480,
+            min: 480,
+            max: 480,
+        };
+        assert_eq!(iac3_period(&fixed, Some(128)), 480);
+        assert_eq!(iac3_period(&EnginePeriods::default(), None), 0);
     }
 
     #[test]

@@ -107,6 +107,10 @@ pub struct SoakArgs {
     /// shared period) or exclusive (own-driver plan stage 1, Task 1.2).
     #[arg(long, value_enum, default_value_t = RenderMode::Cpal, hide = true)]
     pub render_mode: RenderMode,
+    /// Period of the low-latency render stream in frames instead of the shortest the device
+    /// offers (`iac3` rounds it to the engine's steps). Not with the cpal render mode.
+    #[arg(long, hide = true, value_parser = parse_output_frames)]
+    pub render_period_frames: Option<u32>,
     /// Where the result JSON is written.
     #[arg(long, default_value = "target/measurements")]
     pub out_dir: PathBuf,
@@ -301,6 +305,10 @@ pub struct RunArgs {
     /// shared period) or exclusive (own-driver plan stage 1, Task 1.2).
     #[arg(long, value_enum, default_value_t = RenderMode::Cpal, hide = true)]
     pub render_mode: RenderMode,
+    /// Period of the low-latency render stream in frames instead of the shortest the device
+    /// offers (`iac3` rounds it to the engine's steps). Not with the cpal render mode.
+    #[arg(long, hide = true, value_parser = parse_output_frames)]
+    pub render_period_frames: Option<u32>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -332,6 +340,10 @@ pub struct MeasureArgs {
     /// shared period) or exclusive (own-driver plan stage 1, Task 1.2).
     #[arg(long, value_enum, default_value_t = RenderMode::Cpal, hide = true)]
     pub render_mode: RenderMode,
+    /// Period of the low-latency render stream in frames instead of the shortest the device
+    /// offers (`iac3` rounds it to the engine's steps). Not with the cpal render mode.
+    #[arg(long, hide = true, value_parser = parse_output_frames)]
+    pub render_period_frames: Option<u32>,
 }
 
 /// Accepts only 10 ms frames (480 samples at 48 kHz) in phase 1.
@@ -696,7 +708,23 @@ mod tests {
         let Command::Soak(s) = parse(&["soak", "--render-mode", "iac3"]).unwrap().command else {
             panic!("soak expected")
         };
-        assert_eq!(s.render_mode, RenderMode::Iac3);
+        assert_eq!(
+            (s.render_mode, s.render_period_frames),
+            (RenderMode::Iac3, None)
+        );
+        let Command::Soak(s) = parse(&[
+            "soak",
+            "--render-mode",
+            "exclusive",
+            "--render-period-frames",
+            "240",
+        ])
+        .unwrap()
+        .command
+        else {
+            panic!("soak expected")
+        };
+        assert_eq!(s.render_period_frames, Some(240));
         assert!(parse(&["run", "--render-mode", "asio"]).is_err());
         assert!(matches!(
             parse(&["measure", "cable-info"]).unwrap().command,
@@ -716,6 +744,7 @@ mod tests {
             }
             let help = sub.render_long_help().to_string();
             assert!(!help.contains("--render-mode"), "{path:?}: {help}");
+            assert!(!help.contains("--render-period-frames"), "{path:?}: {help}");
         }
     }
 

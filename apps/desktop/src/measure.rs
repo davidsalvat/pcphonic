@@ -252,8 +252,17 @@ fn output_frames(kind: &MeasureKind) -> anyhow::Result<Option<u32>> {
         MeasureKind::Acoustic(a) if a.output_frames.is_some() => {
             anyhow::bail!("--output-frames is for `measure cable` only")
         }
-        MeasureKind::Acoustic(a) if a.render_mode != RenderMode::Cpal => {
+        MeasureKind::Acoustic(a)
+            if a.render_mode != RenderMode::Cpal || a.render_period_frames.is_some() =>
+        {
             anyhow::bail!("--render-mode is for `measure cable` only")
+        }
+        MeasureKind::Cable(a)
+            if a.render_mode == RenderMode::Cpal && a.render_period_frames.is_some() =>
+        {
+            anyhow::bail!(
+                "--render-period-frames applies to the iac3 and exclusive render modes only"
+            )
         }
         MeasureKind::Cable(a) if a.output_frames.is_some() && a.render_mode != RenderMode::Cpal => {
             anyhow::bail!("--output-frames applies to the cpal render mode only")
@@ -392,10 +401,15 @@ pub fn measure(kind: &MeasureKind, stop: &Arc<AtomicBool>) -> anyhow::Result<()>
             health: Arc::clone(&out_health),
         };
         // The stream's channel count is known once it is open: it comes with every buffer.
-        let s = LowLatStream::start(mode, Arc::clone(&out_health), move |buf, ch, cb, lat| {
-            player.channels = ch.max(1);
-            player.fill(buf, cb, lat);
-        })?;
+        let s = LowLatStream::start(
+            mode,
+            args.render_period_frames,
+            Arc::clone(&out_health),
+            move |buf, ch, cb, lat| {
+                player.channels = ch.max(1);
+                player.fill(buf, cb, lat);
+            },
+        )?;
         OutStream::LowLat(s)
     };
     // The default speaker's name can be personal (Bluetooth): never logged or saved.
@@ -545,6 +559,7 @@ pub fn measure(kind: &MeasureKind, stop: &Arc<AtomicBool>) -> anyhow::Result<()>
             "output_device": out_label,
             "input_device": in_name,
             "render_mode": mode,
+            "render_period_frames": args.render_period_frames,
             "render_stream": stream_info,
             "output_ring_frames": out_health.ring_frames(),
             "output_callback_frames": out_health.callback_frames(),
@@ -761,6 +776,7 @@ mod tests {
             out_dir: "x".into(),
             output_frames,
             render_mode,
+            render_period_frames: None,
         }
     }
 
@@ -791,6 +807,11 @@ mod tests {
             output_frames(&MeasureKind::Cable(args(None, RenderMode::Iac3))).ok(),
             Some(None)
         );
+        let mut cpal_period = args(None, RenderMode::Cpal);
+        cpal_period.render_period_frames = Some(240);
+        let err = output_frames(&MeasureKind::Cable(cpal_period))
+            .expect_err("the cpal stream has no period to choose");
+        assert!(err.to_string().contains("iac3"), "{err}");
     }
 
     #[test]

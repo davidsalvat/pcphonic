@@ -497,7 +497,13 @@ pub fn soak(args: &SoakArgs, dir: &DataDir, stop: &Arc<AtomicBool>) -> anyhow::R
         &in_health,
     )?;
     in_stream.play().context("cannot start recording")?;
-    let output = run::open_output(&devs, audio, args.output_frames, args.render_mode)?;
+    let output = run::open_output(
+        &devs,
+        audio,
+        args.output_frames,
+        args.render_mode,
+        args.render_period_frames,
+    )?;
     output.health.wait_for_callbacks(Duration::from_secs(1));
     println!(
         "soak: {} min into \"{}\", recording \"{}\"; output {:?} {:?}: {}",
@@ -703,6 +709,7 @@ pub fn soak(args: &SoakArgs, dir: &DataDir, stop: &Arc<AtomicBool>) -> anyhow::R
         "input_device": devs.cap_name,
         "output_frames": args.output_frames,
         "render_mode": args.render_mode,
+        "render_period_frames": args.render_period_frames,
         "render_stream": render_stream,
         "cable_output_readers": readers,
         "cable_input_writers": writers,

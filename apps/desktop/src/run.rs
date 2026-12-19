@@ -309,7 +309,13 @@ pub struct Output {
 /// Opens and starts the output stream on "CABLE Input" (never another device), logs it and
 /// waits for its first callbacks.
 pub fn start_output(devs: &Devices, audio: AudioSide, args: &RunArgs) -> anyhow::Result<Output> {
-    let output = open_output(devs, audio, args.output_frames, args.render_mode)?;
+    let output = open_output(
+        devs,
+        audio,
+        args.output_frames,
+        args.render_mode,
+        args.render_period_frames,
+    )?;
     info!(
         device = %devs.out_name,
         channels = output.stream_cfg.channels,
@@ -338,7 +344,11 @@ pub fn open_output(
     audio: AudioSide,
     output_frames: Option<u32>,
     mode: RenderMode,
+    period: Option<u32>,
 ) -> anyhow::Result<Output> {
+    if mode == RenderMode::Cpal && period.is_some() {
+        bail!("--render-period-frames applies to the iac3 and exclusive render modes only");
+    }
     if mode != RenderMode::Cpal && output_frames.is_some() {
         bail!("--output-frames applies to the cpal render mode only");
     }
@@ -367,9 +377,14 @@ pub fn open_output(
     } else {
         // Anchored before the first buffer: the render thread's timestamps are QPC time too.
         let clock = PcClock::anchored(wasapi_lowlat::now_instant());
-        let stream = LowLatStream::start(mode, Arc::clone(&health), move |out, ch, cb, lat| {
-            renderer.render_channels(out, ch, cb, lat);
-        })?;
+        let stream = LowLatStream::start(
+            mode,
+            period,
+            Arc::clone(&health),
+            move |out, ch, cb, lat| {
+                renderer.render_channels(out, ch, cb, lat);
+            },
+        )?;
         let info = stream.info.clone();
         (OutputStream::LowLat(stream), Some(info), clock)
     };
@@ -501,6 +516,7 @@ impl Recording {
                 "output_ring_frames": health.ring_frames(),
                 "output_callback_frames": health.callback_frames(),
                 "render_mode": args.render_mode,
+                "render_period_frames": args.render_period_frames,
                 "render_stream": lowlat,
                 "transport": transport,
             },
