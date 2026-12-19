@@ -119,3 +119,17 @@ impl TestPhone {
         ))
     }
 }
+
+impl TestPhone {
+    /// The same phone (same keys), as a separate value.
+    pub fn clone_phone(&self) -> Self {
+        let rng = SystemRandom::new();
+        let pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &self.pkcs8, &rng)
+            .expect("parse key");
+        Self {
+            key: self.key,
+            pair,
+            pkcs8: self.pkcs8.clone(),
+        }
+    }
+}

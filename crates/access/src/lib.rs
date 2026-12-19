@@ -15,6 +15,7 @@ mod app;
 mod device;
 mod error;
 mod proof;
+mod revoke;
 mod rights;
 mod session;
 mod state;
@@ -29,6 +30,7 @@ pub use proof::{
     AdminProof, Challenge, ChallengeId, Nonce, NonceSource, OsNonces, PROOF_DOMAIN,
     PROOF_MESSAGE_LEN, ProofPurpose, proof_message,
 };
+pub use revoke::{Actor, Forgotten, Introduced};
 pub use rights::{AppGrants, InputPolicy, InputRights, ViewPolicy};
 pub use session::{ReauthReason, Session, SessionId};
 pub use state::{AccessState, DeviceRecord, GrantRecord, Revocation, STATE_VERSION, SharedApp};

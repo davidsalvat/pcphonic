@@ -87,6 +87,8 @@ impl Access {
         if key == self.state.pc || self.device(&key).is_some() {
             return Err(AccessError::AlreadyPaired);
         }
+        // A fresh QR pairing on the PC of a forgotten device: it starts as a new device.
+        self.state.revocations.retain(|r| r.removed != key);
         self.state.devices.push(DeviceRecord {
             key,
             role,

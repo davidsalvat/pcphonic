@@ -470,34 +470,33 @@ impl Access {
 
     /// Drops every pending request of a device, with its outstanding start challenge.
     pub(crate) fn drop_pending_of(&mut self, device: &DeviceKey) {
-        let mut dropped = Vec::new();
-        self.runtime.pending.retain(|p| {
-            if p.ask.device != *device {
-                return true;
-            }
-            if let Stage::Proof(c) = p.stage {
-                dropped.push(c);
-            }
-            false
-        });
-        for c in dropped {
-            self.drop_challenge(device, c);
-        }
+        let device = *device;
+        self.drop_pending_where(|p| p.ask.device == device);
     }
 
-    /// Drops every pending request for an application (and the start challenges).
+    /// Drops every pending request for an application.
     pub(crate) fn drop_pending_for_app(&mut self, app: AppId) {
-        let mut dropped = Vec::new();
+        self.drop_pending_where(|p| p.ask.app == app);
+    }
+
+    /// Drops every pending request whose picture would go to `screen`.
+    pub(crate) fn drop_pending_shown_on(&mut self, screen: &DeviceKey) {
+        let sink = Sink::Screen(*screen);
+        self.drop_pending_where(|p| p.ask.sink == sink);
+    }
+
+    fn drop_pending_where(&mut self, drop: impl Fn(&Pending) -> bool) {
+        let mut challenges = Vec::new();
         self.runtime.pending.retain(|p| {
-            if p.ask.app != app {
+            if !drop(p) {
                 return true;
             }
             if let Stage::Proof(c) = p.stage {
-                dropped.push((p.ask.device, c));
+                challenges.push((p.ask.device, c));
             }
             false
         });
-        for (device, c) in dropped {
+        for (device, c) in challenges {
             self.drop_challenge(&device, c);
         }
     }
