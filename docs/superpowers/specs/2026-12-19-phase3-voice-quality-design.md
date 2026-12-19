@@ -429,7 +429,13 @@ Reviews to run: `/review-realtime` (voice stage, chain, rings, commands), `/revi
    Own-vibration spans duck like handling spans, and the duck works whether the profile is automatic or chosen.
    `--voice auto` (starts as Hand) is the desktop default; a `SetProfile` is the user's choice until the session marker.
    The active profile is the per-second CSV column `voice_profile` (empty without the stage); the session JSON keeps
-   the starting profile and the first 16 automatic switches (seconds from the start, from, to, reason) plus their total.
+   the starting profile, the last 16 automatic switches (a ring; review M6: seconds from the start, from, to, reason)
+   and their total.
+   *Amended after the Task 11 review (I1):* Far is entered below −45 dBFS for 5 s and left only after 2 s of speech
+   above −42 dBFS (3 dB of level hysteresis plus the 2 s hold), so a brief loud blip never flaps Far ↔ Table. A Moving
+   frame pauses the quiet and loud timers instead of clearing them; Handheld (or no posture) clears them. Only a Far
+   chosen from quiet speech is held this way: a Far set from outside (configuration, a user choice carried over a
+   session end) or carried over a session marker follows the table rule (Table after 2 s without quiet speech).
 4. **Mic source:** test `UNPROCESSED` (falling back to `VOICE_RECOGNITION` when
    `PROPERTY_SUPPORT_AUDIO_SOURCE_UNPROCESSED` is false) against `VOICE_COMMUNICATION`, each with the chain on. **Decision
    (provisional): `UNPROCESSED` becomes the default unless the listening test prefers the other — why: phase 1 showed that

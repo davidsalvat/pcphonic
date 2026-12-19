@@ -2251,15 +2251,16 @@ mod tests {
             }
             // On speech: against the uninterrupted signal under each profile, with the same
             // history (the earlier switches at the same frames, given as the user's choice with
-            // the automatic profile off): one run without this switch, and one with it made 3
-            // frames earlier, so its 20 ms ramps are over before the window.
+            // the automatic profile off): one run without this switch, and one with it made 6
+            // frames earlier, so its 20 ms ramps and the 10 ms denoiser delay are over before the
+            // window (review M2).
             for (n, &(s, after)) in switches[..2].iter().enumerate() {
                 let earlier: Vec<(u32, VoiceCommand)> = switches[..n]
                     .iter()
                     .map(|&(at, p)| (at, VoiceCommand::SetProfile(p)))
                     .collect();
                 let mut moved = earlier.clone();
-                moved.push((s - 3, VoiceCommand::SetProfile(after)));
+                moved.push((s - 6, VoiceCommand::SetProfile(after)));
                 let own = frames(
                     &auto_run(cfg, false, B, &[], &earlier).out,
                     s - 1,

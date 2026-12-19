@@ -837,6 +837,69 @@ mod tests {
         assert!(window <= own, "{window} > {own} ({:.2}x)", window / own);
     }
 
+    /// Review M1: every ordered pair of profiles switches without a click: on a steady 2 kHz
+    /// tone, with the gain at the source profile's maximum, no sample step around the switch
+    /// is larger than the tone's own steps before or after it.
+    #[test]
+    fn every_profile_switch_is_click_free() {
+        use super::super::profiles::profile;
+        let all = [
+            ProfileId::Ear,
+            ProfileId::Hand,
+            ProfileId::Table,
+            ProfileId::Far,
+        ];
+        let mut worst = 0.0f32;
+        for from in all {
+            for to in all.into_iter().filter(|&t| t != from) {
+                let mut c = VoiceChain::with_denoiser(
+                    VoiceConfig {
+                        profile: from,
+                        less_delay: false,
+                        denoise: true,
+                    },
+                    Silent,
+                );
+                c.warm_up();
+                let mut report = ChainReport::default();
+                let mut seed = 5u64;
+                for k in 0..1_500 {
+                    let rms = db_to_lin(if k % 40 < 30 { -45.0 } else { -90.0 });
+                    let mut f = noise(&mut seed, rms);
+                    c.process(&mut f, &mut report);
+                }
+                assert_eq!(report.gain_db, profile(from).leveler_max_db, "{from:?}");
+                let mut out = Vec::new();
+                for k in 0..400usize {
+                    if k == 100 {
+                        c.command(VoiceCommand::SetProfile(to));
+                    }
+                    let mut f = [0.0f32; FRAME];
+                    for (i, s) in f.iter_mut().enumerate() {
+                        let t = (k * FRAME + i) as f32 / 48_000.0;
+                        *s = 0.002 * (2.0 * std::f32::consts::PI * 2_000.0 * t).sin();
+                    }
+                    c.process(&mut f, &mut report);
+                    out.extend_from_slice(&f);
+                }
+                let step = |a: usize, b: usize| {
+                    out[a * FRAME..b * FRAME]
+                        .windows(2)
+                        .fold(0.0f32, |m, w| m.max((w[1] - w[0]).abs()))
+                };
+                let own = step(50, 99).max(step(250, 400));
+                let window = step(99, 250);
+                assert!(
+                    window <= own,
+                    "{from:?}->{to:?}: {window} > {own} ({:.3}x)",
+                    window / own
+                );
+                worst = worst.max(window / own);
+            }
+        }
+        println!("worst pair step: {worst:.3}x the tone's own");
+    }
+
     /// `SetAuto` belongs to the voice stage (the automatic profile): the chain ignores it.
     #[test]
     fn set_auto_changes_nothing_in_the_chain() {

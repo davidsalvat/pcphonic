@@ -6,7 +6,8 @@
 //! - handheld → Hand;
 //! - lying flat and still → Table, also face down (near: a phone at the ear is held, not lying
 //!   flat; controller ruling in Task 11);
-//! - Table, and the speech level below -45 dBFS for 5 s → Far.
+//! - Table, and the speech level below -45 dBFS for 5 s → Far; Far is left (to Table) only after
+//!   2 s of speech above -42 dBFS. A Moving frame pauses both timers.
 //!
 //! Moving, or no posture yet, keeps the current profile. A change to Ear, Hand or Table needs
 //! 2 s of the new condition (the 5 s of quiet speech are Far's own wait), and is applied only
@@ -92,6 +93,8 @@ pub const HOLD_FRAMES: u64 = 200;
 pub const FAR_QUIET_FRAMES: u64 = 500;
 /// Speech below this level (input RMS over the last second's speech frames) is quiet, dBFS.
 pub const QUIET_SPEECH_DBFS: f32 = -45.0;
+/// Speech above this level for [`HOLD_FRAMES`] leaves Far (3 dB of hysteresis), dBFS.
+pub const LOUD_SPEECH_DBFS: f32 = -42.0;
 /// A change is applied only on a frame whose VAD is below this.
 pub const SWITCH_VAD: f32 = 0.3;
 /// Extra denoiser attenuation during a handling span, dB.
@@ -112,6 +115,10 @@ pub struct AutoProfile {
     candidate: Option<(ProfileId, u64)>,
     /// Since when the speech on a table has been quiet.
     quiet_since: Option<u64>,
+    /// Since when the speech on a table has been loud (leaving Far).
+    loud_since: Option<u64>,
+    /// `current` is a Far this chose from quiet speech: it is left only on loud speech.
+    far_held: bool,
     /// Last frame of a handling or vibration span.
     span_last: Option<u64>,
     /// Why the last automatic switch was made.
@@ -133,6 +140,8 @@ impl AutoProfile {
             current: ProfileId::Hand,
             candidate: None,
             quiet_since: None,
+            loud_since: None,
+            far_held: false,
             span_last: None,
             last_reason: None,
         }
@@ -156,6 +165,7 @@ impl AutoProfile {
     /// or the configuration).
     pub fn set_current(&mut self, id: ProfileId) {
         self.current = id;
+        self.far_held = false;
         self.candidate = None;
     }
 
@@ -169,12 +179,15 @@ impl AutoProfile {
         self.overridden = true;
     }
 
-    /// Session end: the user override ends, and the timers and spans restart. On/off and the
+    /// Session end: the user override ends, and the timers and spans restart (a Far is no
+    /// longer held: the new session must show quiet speech again). On/off and the
     /// current profile are kept.
     pub fn reset_session(&mut self) {
         self.overridden = false;
+        self.far_held = false;
         self.candidate = None;
         self.quiet_since = None;
+        self.loud_since = None;
         self.span_last = None;
     }
 
@@ -192,29 +205,48 @@ impl AutoProfile {
             self.span_last = Some(now_frames);
         }
         // Lying flat and still is a table, face up or face down (near): a phone at the ear is
-        // held, not lying flat.
-        let table = s.posture == Some(Posture::LyingStill);
-        if !table {
-            self.quiet_since = None;
-        } else if speech_rms_dbfs.is_finite() {
-            // No speech in the last second (NaN) neither starts nor ends the quiet time.
-            if speech_rms_dbfs < QUIET_SPEECH_DBFS {
-                self.quiet_since.get_or_insert(now_frames);
-            } else {
+        // held, not lying flat. On a table the speech level runs two timers: quiet (below
+        // -45 dBFS) to enter Far, loud (above -42 dBFS) to leave it. A second without speech
+        // (NaN) neither starts nor ends them; a Moving frame pauses them (this is called once
+        // per frame); any other posture clears them.
+        match s.posture {
+            Some(Posture::LyingStill) => {
+                if speech_rms_dbfs.is_finite() {
+                    if speech_rms_dbfs < QUIET_SPEECH_DBFS {
+                        self.quiet_since.get_or_insert(now_frames);
+                    } else {
+                        self.quiet_since = None;
+                    }
+                    if speech_rms_dbfs > LOUD_SPEECH_DBFS {
+                        self.loud_since.get_or_insert(now_frames);
+                    } else {
+                        self.loud_since = None;
+                    }
+                }
+            }
+            Some(Posture::Moving) => {
+                self.quiet_since = self.quiet_since.map(|t| t.saturating_add(1));
+                self.loud_since = self.loud_since.map(|t| t.saturating_add(1));
+            }
+            Some(Posture::Handheld) | None => {
                 self.quiet_since = None;
+                self.loud_since = None;
             }
         }
-        let quiet_long = self
-            .quiet_since
-            .is_some_and(|t| now_frames.saturating_sub(t) >= FAR_QUIET_FRAMES);
+        // Far is left only after `HOLD_FRAMES` of loud speech: the Table candidate starts with
+        // the loud time and any frame that is not loud clears it.
+        let far = if self.current == ProfileId::Far && self.far_held {
+            self.loud_since.is_none()
+        } else {
+            self.quiet_since
+                .is_some_and(|t| now_frames.saturating_sub(t) >= FAR_QUIET_FRAMES)
+        };
         let desired = match s.posture {
             Some(Posture::Handheld) if s.near == Some(true) => {
                 Some((ProfileId::Ear, AutoReason::NearAndHeld))
             }
             Some(Posture::Handheld) => Some((ProfileId::Hand, AutoReason::Handheld)),
-            Some(Posture::LyingStill) if quiet_long => {
-                Some((ProfileId::Far, AutoReason::QuietOnTable))
-            }
+            Some(Posture::LyingStill) if far => Some((ProfileId::Far, AutoReason::QuietOnTable)),
             Some(Posture::LyingStill) if s.near == Some(true) => {
                 Some((ProfileId::Table, AutoReason::FaceDown))
             }
@@ -239,6 +271,7 @@ impl AutoProfile {
             self.current = d;
             self.candidate = None;
             self.last_reason = Some(reason);
+            self.far_held = d == ProfileId::Far;
             return Some(d);
         }
         None
@@ -425,6 +458,118 @@ mod tests {
         let mut now = 0;
         assert!(run(&mut a, &mut now, 450, s, 0.0, -50.0).is_empty());
         assert!(run(&mut a, &mut now, 1, s, 0.0, -44.0).is_empty());
+        let start = now;
+        assert_eq!(
+            run(&mut a, &mut now, 600, s, 0.0, -50.0),
+            [(start + FAR_QUIET_FRAMES, ProfileId::Far)]
+        );
+    }
+
+    /// Review I1: a brief level blip in Far (here -44 dBFS every 8 s, inside the -45/-42
+    /// hysteresis band, or one frame above -42) never leaves Far.
+    #[test]
+    fn far_ignores_brief_level_blips() {
+        let mut a = AutoProfile::new();
+        let mut now = 0;
+        let s = state(Some(false), Some(Posture::LyingStill));
+        assert_eq!(
+            run(&mut a, &mut now, 600, s, 0.0, -50.0),
+            [
+                (HOLD_FRAMES, ProfileId::Table),
+                (FAR_QUIET_FRAMES, ProfileId::Far)
+            ]
+        );
+        for _ in 0..10 {
+            assert!(run(&mut a, &mut now, 1, s, 0.0, -44.0).is_empty());
+            assert!(run(&mut a, &mut now, 799, s, 0.0, -50.0).is_empty());
+        }
+        // Above the exit threshold, but shorter than the hold.
+        for _ in 0..5 {
+            assert!(run(&mut a, &mut now, HOLD_FRAMES - 1, s, 0.0, -41.0).is_empty());
+            assert!(run(&mut a, &mut now, 1, s, 0.0, -50.0).is_empty());
+        }
+        assert_eq!(a.current(), ProfileId::Far);
+    }
+
+    /// Review I1: 2 s of speech above -42 dBFS leaves Far; between -45 and -42 it never does.
+    #[test]
+    fn far_leaves_on_sustained_loud_speech_only() {
+        let mut a = AutoProfile::new();
+        let mut now = 0;
+        let s = state(Some(false), Some(Posture::LyingStill));
+        // Into Far by quiet speech (Table at 2 s, Far at 5 s).
+        assert_eq!(run(&mut a, &mut now, 600, s, 0.0, -50.0).len(), 2);
+        assert_eq!(a.current(), ProfileId::Far);
+        assert!(run(&mut a, &mut now, 1_000, s, 0.0, -43.0).is_empty());
+        let start = now;
+        assert_eq!(
+            run(&mut a, &mut now, 300, s, 0.0, -41.0),
+            [(start + HOLD_FRAMES, ProfileId::Table)]
+        );
+        assert_eq!(a.last_reason(), Some(AutoReason::LyingStill));
+        // A second without speech (NaN) neither starts nor ends the loud time.
+        assert_eq!(run(&mut a, &mut now, 600, s, 0.0, -50.0).len(), 1);
+        assert_eq!(a.current(), ProfileId::Far);
+        let start = now;
+        assert!(run(&mut a, &mut now, 150, s, 0.0, -41.0).is_empty());
+        assert!(run(&mut a, &mut now, 30, s, 0.0, NAN).is_empty());
+        assert_eq!(
+            run(&mut a, &mut now, 100, s, 0.0, -41.0),
+            [(start + HOLD_FRAMES, ProfileId::Table)]
+        );
+    }
+
+    /// The loud-speech gate holds only a Far that the quiet speech chose: a Far set from
+    /// outside (configuration, or the user's choice carried over a session end) follows the
+    /// table rule like any other profile.
+    #[test]
+    fn far_set_from_outside_is_not_held() {
+        let s = state(Some(false), Some(Posture::LyingStill));
+        for speech in [NAN, -43.0] {
+            let mut a = AutoProfile::new();
+            a.set_current(ProfileId::Far);
+            let mut now = 0;
+            assert_eq!(
+                run(&mut a, &mut now, 300, s, 0.0, speech),
+                [(HOLD_FRAMES, ProfileId::Table)],
+                "{speech}"
+            );
+        }
+        let mut a = AutoProfile::new();
+        let mut now = 0;
+        run(&mut a, &mut now, 600, s, 0.0, -50.0);
+        assert_eq!(a.current(), ProfileId::Far);
+        a.reset_session();
+        let start = now;
+        assert_eq!(
+            run(&mut a, &mut now, 300, s, 0.0, NAN),
+            [(start + HOLD_FRAMES, ProfileId::Table)]
+        );
+    }
+
+    /// Review I1: a Moving frame pauses the 5 s of quiet speech instead of clearing them, and
+    /// does not take the phone out of Far.
+    #[test]
+    fn moving_blip_pauses_the_quiet_timer() {
+        let mut a = AutoProfile::new();
+        a.set_current(ProfileId::Table);
+        let mut now = 0;
+        let s = state(Some(false), Some(Posture::LyingStill));
+        let moving = state(Some(false), Some(Posture::Moving));
+        assert!(run(&mut a, &mut now, 400, s, 0.0, -50.0).is_empty());
+        assert!(run(&mut a, &mut now, 3, moving, 0.0, -50.0).is_empty());
+        // 400 + 3 paused + 100 more quiet frames.
+        assert_eq!(
+            run(&mut a, &mut now, 200, s, 0.0, -50.0),
+            [(FAR_QUIET_FRAMES + 3, ProfileId::Far)]
+        );
+        assert!(run(&mut a, &mut now, 1, moving, 0.0, -50.0).is_empty());
+        assert!(run(&mut a, &mut now, 1_000, s, 0.0, -50.0).is_empty());
+        assert_eq!(a.current(), ProfileId::Far);
+        // Held clears it: back on the table, the 5 s start over.
+        let held = state(Some(false), Some(Posture::Handheld));
+        assert!(run(&mut a, &mut now, 1, held, 0.0, -50.0).is_empty());
+        a.set_current(ProfileId::Table);
         let start = now;
         assert_eq!(
             run(&mut a, &mut now, 600, s, 0.0, -50.0),

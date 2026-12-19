@@ -255,8 +255,8 @@ pub struct VoiceStats {
     pub wake: Histogram,
     /// The active voice profile: the `ProfileId` value + 1; 0 before the stage sets it.
     pub profile: AtomicU32,
-    /// The first [`AUTO_LOG`] automatic profile switches, packed ([`AutoSwitch`]); slot `k`
-    /// is written before `auto_switches` passes `k`.
+    /// The last [`AUTO_LOG`] automatic profile switches, a ring packed as [`AutoSwitch`]: switch
+    /// `k` is in slot `k % AUTO_LOG`, written before `auto_switches` passes `k`.
     pub auto_log: [AtomicU64; AUTO_LOG],
     /// Automatic profile switches so far (also those past the log).
     pub auto_switches: AtomicU64,
@@ -325,28 +325,32 @@ impl VoiceStats {
             .and_then(ProfileId::from_u8)
     }
 
-    /// Records an automatic switch (voice thread only: one writer). Kept in the log while it
-    /// has room; always counted. No allocation, no lock.
+    /// Records an automatic switch (voice thread only: one writer) in the ring of the last
+    /// [`AUTO_LOG`], and counts it. No allocation, no lock.
     pub fn record_auto_switch(&self, s: AutoSwitch) {
         let n = self.auto_switches.load(Ordering::Relaxed);
-        if let Some(slot) = usize::try_from(n).ok().and_then(|k| self.auto_log.get(k)) {
-            slot.store(s.pack(), Ordering::Relaxed);
-        }
+        self.auto_log[ring_slot(n)].store(s.pack(), Ordering::Relaxed);
         // Release: a reader that sees the new count sees the slot.
         self.auto_switches.store(n + 1, Ordering::Release);
     }
 
-    /// The logged switches (at most [`AUTO_LOG`], oldest first) and how many there were in all.
-    /// For the stats thread (allocates).
+    /// The last switches (at most [`AUTO_LOG`], oldest first) and how many there were in all.
+    /// For the stats thread (allocates). Read while the voice thread is idle (end of session):
+    /// a switch recorded during the read may replace the oldest entry.
     pub fn auto_switch_log(&self) -> (Vec<AutoSwitch>, u64) {
         let n = self.auto_switches.load(Ordering::Acquire);
-        let kept = usize::try_from(n).unwrap_or(usize::MAX).min(AUTO_LOG);
-        let log = self.auto_log[..kept]
-            .iter()
-            .filter_map(|a| AutoSwitch::unpack(a.load(Ordering::Relaxed)))
+        let kept = n.min(AUTO_LOG as u64);
+        let log = (n - kept..n)
+            .filter_map(|k| AutoSwitch::unpack(self.auto_log[ring_slot(k)].load(Ordering::Relaxed)))
             .collect();
         (log, n)
     }
+}
+
+/// The ring slot of switch number `k`.
+fn ring_slot(k: u64) -> usize {
+    // The remainder is below AUTO_LOG, so it fits a usize.
+    (k % AUTO_LOG as u64) as usize
 }
 
 /// Clock offset (add to PC time to get phone time) in one atomic, so readers never see a torn
@@ -520,7 +524,7 @@ mod tests {
     }
 
     #[test]
-    fn auto_switch_log_keeps_the_first_entries_and_counts_all() {
+    fn auto_switch_log_keeps_the_last_entries_and_counts_all() {
         let v = VoiceStats::default();
         assert_eq!(v.auto_switch_log(), (Vec::new(), 0));
         let sw = |k: u64| AutoSwitch {
@@ -540,7 +544,11 @@ mod tests {
         assert_eq!(total, AUTO_LOG as u64 + 5);
         assert_eq!(log.len(), AUTO_LOG);
         for (k, e) in log.iter().enumerate() {
-            assert_eq!(*e, sw(k as u64), "entry {k} round-trips");
+            assert_eq!(
+                *e,
+                sw(k as u64 + 5),
+                "entry {k}: the last ones, oldest first"
+            );
         }
         // Times beyond 40 bits of ms (35 years) wrap, never corrupt the other fields.
         let v = VoiceStats::default();

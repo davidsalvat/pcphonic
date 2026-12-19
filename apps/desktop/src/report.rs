@@ -135,7 +135,7 @@ fn voice_cells(v: &VoiceSnapshot) -> [String; VOICE_COLUMN_COUNT] {
 /// The automatic profile switches of a session, for its JSON ([`auto_timeline`]).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct AutoTimeline {
-    /// The logged switches (the first [`pcphonic_engine::AUTO_LOG`]), oldest first.
+    /// The logged switches (the last [`pcphonic_engine::AUTO_LOG`]), oldest first.
     pub switches: Vec<TimedSwitch>,
     /// All the switches of the session, also those past the log.
     pub total: u64,
@@ -878,7 +878,7 @@ voice_profile";
     }
 
     /// Under auto the JSON keeps the starting profile and the switches: time from the session's
-    /// start, from, to and why, at most `AUTO_LOG` of them, plus how many there were in all.
+    /// start, from, to and why, the last `AUTO_LOG` of them, plus how many there were in all.
     #[test]
     fn voice_summary_records_the_auto_switches() {
         let cfg = VoiceConfig {
