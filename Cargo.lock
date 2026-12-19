@@ -1528,12 +1528,15 @@ name = "pcphonic-desktop"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "audio_thread_priority",
  "clap",
  "cpal",
  "ctrlc",
  "directories",
+ "hound",
  "image",
  "netdev",
+ "pcphonic-dsp",
  "pcphonic-engine",
  "pcphonic-proto",
  "pcphonic-sync",

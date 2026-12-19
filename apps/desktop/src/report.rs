@@ -1,5 +1,6 @@
 //! Per-second report: console line, CSV row and the end-of-session summary.
 
+use pcphonic_dsp::voice::{ProfileId, VoiceConfig};
 use pcphonic_engine::Percentiles;
 
 /// One reporting interval (normally one second).
@@ -43,6 +44,37 @@ pub struct Snapshot {
     /// QUIC's own round-trip estimate on the streaming connection (comparison only; the clock
     /// sync uses its own pings). Unknown over the phase-1 transport.
     pub quic_rtt_us: Option<i64>,
+    /// What the voice stage measured; `None` without it (`--voice off`, `udp-legacy`).
+    pub voice: Option<VoiceSnapshot>,
+}
+
+/// The voice stage over one interval (spec §3): levels and gains of the last frame, timings of
+/// the interval, counters for the interval only (except `delay_us`, the chain's fixed delay).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct VoiceSnapshot {
+    /// Largest input sample of the interval, dBFS.
+    pub in_peak_dbfs: f32,
+    pub in_rms_dbfs: f32,
+    pub in_clips: u64,
+    pub vad: f32,
+    pub gain_db: f32,
+    pub deess_gr_db: f32,
+    pub comp_gr_db: f32,
+    pub lim_gr_db: f32,
+    pub out_lufs_s: f32,
+    pub proc_p99_us: u64,
+    pub proc_max_us: u64,
+    /// Frame arrival -> picked up by the voice thread, p99.
+    pub wake_p99_us: u64,
+    pub bypassed: u64,
+    pub short: u64,
+    pub late: u64,
+    pub concealed: u64,
+    pub gap_resets: u64,
+    pub restarts: u64,
+    pub ring_full: u64,
+    pub saturated: u64,
+    pub delay_us: u64,
 }
 
 pub const CSV_HEADER: &str = "elapsed_s,connected,\
@@ -53,7 +85,83 @@ output_count,output_p50_us,output_p95_us,output_p99_us,output_max_us,\
 total_count,total_p50_us,total_p95_us,total_p99_us,total_max_us,\
 received,lost,late,duplicate,silence_frames,frames_shed,resyncs,samples_dropped,samples_duplicated,\
 ignored,ring_full,depth_frames,drift_clock_ppm,drift_audio_ppm,drift_buffer_ppm,clock_rtt_us,\
-target_frames,frames_skipped_quiet,quic_rtt_us";
+target_frames,frames_skipped_quiet,quic_rtt_us,\
+voice_in_peak_dbfs,voice_in_rms_dbfs,voice_in_clips,voice_vad,voice_gain_db,voice_deess_gr_db,\
+voice_comp_gr_db,voice_lim_gr_db,voice_out_lufs_s,voice_proc_p99_us,voice_proc_max_us,\
+voice_wake_p99_us,voice_bypassed,voice_short,voice_late,voice_concealed,voice_gap_resets,\
+voice_restarts,voice_ring_full,voice_saturated,voice_delay_us";
+
+/// The `voice_*` columns at the end of [`CSV_HEADER`] (empty without the voice stage).
+const VOICE_COLUMN_COUNT: usize = 21;
+
+/// The `voice_*` cells of one row, in [`CSV_HEADER`] order. A non-finite level is empty.
+fn voice_cells(v: &VoiceSnapshot) -> [String; VOICE_COLUMN_COUNT] {
+    let f = |x: f32, decimals: usize| {
+        if x.is_finite() {
+            format!("{x:.decimals$}")
+        } else {
+            String::new()
+        }
+    };
+    [
+        f(v.in_peak_dbfs, 2),
+        f(v.in_rms_dbfs, 2),
+        v.in_clips.to_string(),
+        f(v.vad, 3),
+        f(v.gain_db, 2),
+        f(v.deess_gr_db, 2),
+        f(v.comp_gr_db, 2),
+        f(v.lim_gr_db, 2),
+        f(v.out_lufs_s, 2),
+        v.proc_p99_us.to_string(),
+        v.proc_max_us.to_string(),
+        v.wake_p99_us.to_string(),
+        v.bypassed.to_string(),
+        v.short.to_string(),
+        v.late.to_string(),
+        v.concealed.to_string(),
+        v.gap_resets.to_string(),
+        v.restarts.to_string(),
+        v.ring_full.to_string(),
+        v.saturated.to_string(),
+        v.delay_us.to_string(),
+    ]
+}
+
+/// The session JSON's `voice` object: the chain's configuration, its worst per-second timings
+/// and its counters over the session. `null` without the voice stage (`--voice off`).
+pub fn voice_summary(rows: &[Snapshot], cfg: Option<VoiceConfig>) -> serde_json::Value {
+    let Some(cfg) = cfg else {
+        return serde_json::Value::Null;
+    };
+    let voice: Vec<&VoiceSnapshot> = rows.iter().filter_map(|r| r.voice.as_ref()).collect();
+    let max = |get: fn(&VoiceSnapshot) -> u64| voice.iter().map(|v| get(v)).max().unwrap_or(0);
+    let sum = |get: fn(&VoiceSnapshot) -> u64| voice.iter().map(|v| get(v)).sum::<u64>();
+    serde_json::json!({
+        "profile": profile_name(cfg.profile),
+        "less_delay": cfg.less_delay,
+        "delay_us": voice.last().map_or(0, |v| v.delay_us),
+        "proc_p99_worst_us": max(|v| v.proc_p99_us),
+        "proc_max_us": max(|v| v.proc_max_us),
+        "wake_p99_worst_us": max(|v| v.wake_p99_us),
+        "concealed": sum(|v| v.concealed),
+        "late": sum(|v| v.late),
+        "gap_resets": sum(|v| v.gap_resets),
+        "restarts": sum(|v| v.restarts),
+        "ring_full": sum(|v| v.ring_full),
+        "saturated": sum(|v| v.saturated),
+    })
+}
+
+/// The profile's name on the command line.
+pub fn profile_name(id: ProfileId) -> &'static str {
+    match id {
+        ProfileId::Ear => "ear",
+        ProfileId::Hand => "hand",
+        ProfileId::Table => "table",
+        ProfileId::Far => "far",
+    }
+}
 
 fn ms(us: u64) -> f64 {
     us as f64 / 1000.0
@@ -81,10 +189,19 @@ pub fn line(p: &Snapshot) -> String {
     let rtt = p
         .clock_rtt_us
         .map_or_else(|| "--".to_owned(), |r| format!("{:.1}", r as f64 / 1000.0));
+    // The voice stage adds its gain only; the rest of its figures are in the CSV.
+    let voice = p.voice.map_or_else(String::new, |v| {
+        let gain = if v.gain_db.is_finite() {
+            format!("{:+.1}", v.gain_db)
+        } else {
+            "--".to_owned()
+        };
+        format!(" | voice gain {gain} dB")
+    });
     format!(
         "[{t:>6.0}s] total p50 {:.1} p95 {:.1} p99 {:.1} max {:.1} ms | p50 cap {:.1} net {:.1} \
          jit {:.1} out {:.1} ms | recv {} lost {} ({:.2}%) late {} silence {} shed {} resync {} \
-         | corr -{}/+{} skip {} | depth {} target {} | drift clk {} audio {} buf {} ppm | sync rtt {rtt} ms",
+         | corr -{}/+{} skip {} | depth {} target {} | drift clk {} audio {} buf {} ppm | sync rtt {rtt} ms{voice}",
         ms(p.total.p50_us),
         ms(p.total.p95_us),
         ms(p.total.p99_us),
@@ -156,6 +273,10 @@ pub fn csv_row(p: &Snapshot) -> String {
     cols.push(p.target_frames.to_string());
     cols.push(p.frames_skipped_quiet.to_string());
     cols.push(p.quic_rtt_us.map_or_else(String::new, |v| v.to_string()));
+    match &p.voice {
+        Some(v) => cols.extend(voice_cells(v)),
+        None => cols.extend(std::iter::repeat_n(String::new(), VOICE_COLUMN_COUNT)),
+    }
     cols.join(",")
 }
 
@@ -534,36 +655,163 @@ mod tests {
         assert!(l.contains("waiting for phone"), "{l}");
     }
 
+    /// The cell of column `name` in `row`.
+    fn cell(row: &str, name: &str) -> String {
+        let i = CSV_HEADER
+            .split(',')
+            .position(|h| h == name)
+            .unwrap_or_else(|| panic!("no column {name}"));
+        row.split(',').nth(i).unwrap().to_owned()
+    }
+
+    /// The phase-3 voice columns, in order (brief Task 6).
+    const VOICE_COLUMNS: &str = "voice_in_peak_dbfs,voice_in_rms_dbfs,voice_in_clips,voice_vad,\
+voice_gain_db,voice_deess_gr_db,voice_comp_gr_db,voice_lim_gr_db,voice_out_lufs_s,\
+voice_proc_p99_us,voice_proc_max_us,voice_wake_p99_us,voice_bypassed,voice_short,voice_late,\
+voice_concealed,voice_gap_resets,voice_restarts,voice_ring_full,voice_saturated,voice_delay_us";
+
+    fn voice_sample() -> VoiceSnapshot {
+        VoiceSnapshot {
+            in_peak_dbfs: -6.5,
+            in_rms_dbfs: -38.25,
+            in_clips: 3,
+            vad: 0.875,
+            gain_db: 14.5,
+            deess_gr_db: 1.25,
+            comp_gr_db: 2.5,
+            lim_gr_db: 0.5,
+            out_lufs_s: -18.5,
+            proc_p99_us: 150,
+            proc_max_us: 410,
+            wake_p99_us: 300,
+            bypassed: 4,
+            short: 5,
+            late: 6,
+            concealed: 7,
+            gap_resets: 8,
+            restarts: 9,
+            ring_full: 10,
+            saturated: 0,
+            delay_us: 11_000,
+        }
+    }
+
     #[test]
-    fn target_and_skips_are_the_last_csv_columns_and_in_the_line() {
+    fn target_and_skips_are_csv_columns_and_in_the_line() {
         let mut s = sample();
         s.target_frames = 11;
         assert!(
-            CSV_HEADER.ends_with(",clock_rtt_us,target_frames,frames_skipped_quiet,quic_rtt_us"),
+            CSV_HEADER.contains(
+                ",clock_rtt_us,target_frames,frames_skipped_quiet,quic_rtt_us,voice_in_peak_dbfs,"
+            ),
             "{CSV_HEADER}"
         );
         s.frames_skipped_quiet = 7;
-        assert_eq!(csv_row(&s).rsplit(',').nth(2), Some("11"));
-        assert_eq!(csv_row(&s).rsplit(',').nth(1), Some("7"));
+        assert_eq!(cell(&csv_row(&s), "target_frames"), "11");
+        assert_eq!(cell(&csv_row(&s), "frames_skipped_quiet"), "7");
         assert!(line(&s).contains("skip 7"), "{}", line(&s));
         assert!(line(&s).contains("target 11"), "{}", line(&s));
     }
 
     #[test]
-    fn quic_rtt_is_the_last_csv_column_and_empty_when_unknown() {
-        assert!(
-            CSV_HEADER.ends_with(",frames_skipped_quiet,quic_rtt_us"),
-            "{CSV_HEADER}"
-        );
+    fn quic_rtt_is_a_csv_column_and_empty_when_unknown() {
         let mut s = sample();
         s.quic_rtt_us = None;
-        assert_eq!(csv_row(&s).rsplit(',').next(), Some(""));
+        assert_eq!(cell(&csv_row(&s), "quic_rtt_us"), "");
         s.quic_rtt_us = Some(4_200);
-        assert_eq!(csv_row(&s).rsplit(',').next(), Some("4200"));
+        assert_eq!(cell(&csv_row(&s), "quic_rtt_us"), "4200");
         assert_eq!(
             csv_row(&s).split(',').count(),
             CSV_HEADER.split(',').count()
         );
+    }
+
+    #[test]
+    fn voice_columns_are_appended_in_order() {
+        assert!(
+            CSV_HEADER.ends_with(&format!(",quic_rtt_us,{VOICE_COLUMNS}")),
+            "{CSV_HEADER}"
+        );
+        let mut s = sample();
+        s.voice = Some(voice_sample());
+        let row = csv_row(&s);
+        assert_eq!(row.split(',').count(), CSV_HEADER.split(',').count());
+        let tail: Vec<&str> = row.rsplit(',').take(21).collect::<Vec<_>>();
+        let tail: Vec<&str> = tail.into_iter().rev().collect();
+        assert_eq!(
+            tail,
+            [
+                "-6.50", "-38.25", "3", "0.875", "14.50", "1.25", "2.50", "0.50", "-18.50", "150",
+                "410", "300", "4", "5", "6", "7", "8", "9", "10", "0", "11000"
+            ]
+        );
+    }
+
+    #[test]
+    fn voice_columns_empty_without_voice() {
+        let row = csv_row(&sample());
+        assert_eq!(row.split(',').count(), CSV_HEADER.split(',').count());
+        assert!(row.rsplit(',').take(21).all(str::is_empty), "{row}");
+        assert_eq!(
+            cell(&row, "quic_rtt_us"),
+            "",
+            "the column before is untouched"
+        );
+        assert!(!line(&sample()).contains("voice"), "{}", line(&sample()));
+    }
+
+    #[test]
+    fn line_adds_only_the_voice_gain() {
+        let mut s = sample();
+        s.voice = Some(voice_sample());
+        let l = line(&s);
+        assert!(l.ends_with(" | voice gain +14.5 dB"), "{l}");
+        assert_eq!(l.matches("voice").count(), 1, "{l}");
+        // A non-finite gain never prints NaN.
+        s.voice = Some(VoiceSnapshot {
+            gain_db: f32::NAN,
+            ..voice_sample()
+        });
+        assert!(line(&s).ends_with(" | voice gain -- dB"), "{}", line(&s));
+    }
+
+    #[test]
+    fn voice_summary_aggregates_rows() {
+        let cfg = VoiceConfig {
+            profile: ProfileId::Table,
+            less_delay: true,
+            denoise: true,
+        };
+        let mut rows = Vec::new();
+        for k in 0..10u64 {
+            let mut r = sample();
+            r.voice = Some(VoiceSnapshot {
+                proc_p99_us: 100 + k,
+                proc_max_us: 400 - k,
+                wake_p99_us: 200 + 2 * k,
+                delay_us: 1_000,
+                ..voice_sample()
+            });
+            rows.push(r);
+        }
+        // A row without the stage (before it started) is ignored.
+        rows.push(sample());
+        let v = voice_summary(&rows, Some(cfg));
+        assert_eq!(v["profile"], "table");
+        assert_eq!(v["less_delay"], true);
+        assert_eq!(v["delay_us"], 1_000);
+        assert_eq!(v["proc_p99_worst_us"], 109);
+        assert_eq!(v["proc_max_us"], 400);
+        assert_eq!(v["wake_p99_worst_us"], 218);
+        assert_eq!(v["concealed"], 70);
+        assert_eq!(v["late"], 60);
+        assert_eq!(v["gap_resets"], 80);
+        assert_eq!(v["restarts"], 90);
+        assert_eq!(v["ring_full"], 100);
+        assert_eq!(v["saturated"], 0);
+        let keys: Vec<&String> = v.as_object().unwrap().keys().collect();
+        assert_eq!(keys.len(), 12, "{keys:?}");
+        assert!(voice_summary(&rows, None).is_null(), "--voice off");
     }
     #[test]
     fn summary_reports_the_adaptive_target() {

@@ -9,6 +9,8 @@
 //! - **net**: phase 1: blocking `recv` (100 ms timeout) → `NetSide::on_datagram`; answers
 //!   discovery and sends the clock-sync pings (10/s for 5 s after a phone appears, then 2/s).
 //!   Phase 2: the QUIC server's tokio tasks ([`crate::net`]).
+//! - **voice** (phase 3, QUIC path only): the engine's voice stage between the net and audio
+//!   sides ([`crate::voice`]). The phase-1 path never has it.
 //! - **main**: once per second takes the stats, prints a line, appends a CSV row and feeds the
 //!   drift estimators; on Ctrl+C stops everything and writes the summary.
 
@@ -24,12 +26,17 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use anyhow::{Context as _, bail};
 use cpal::traits::{DeviceTrait, StreamTrait};
 use cpal::{FromSample, OutputCallbackInfo, SampleFormat, SizedSample};
-use pcphonic_engine::{AudioSide, NetEvent, NetSide, ReceiverConfig, Stats, receiver};
+use pcphonic_dsp::voice::{VoiceCommand, VoiceConfig, lin_to_db};
+use pcphonic_engine::{
+    AudioSide, NetEvent, NetSide, ReceiverConfig, Stats, VoiceStage, VoiceStats, VoiceWaker,
+    load_f32, receiver, receiver_with_voice,
+};
 use pcphonic_proto::wire::{
     DEFAULT_PORT, MAX_DATAGRAM, MAX_FRAME_SAMPLES, Packet, SAMPLE_RATE, encode,
 };
 use pcphonic_sync::DriftEstimator;
 use pcphonic_transport::legacy::{UdpLink, reply_to_hello};
+use rtrb::Producer;
 use tracing::{info, warn};
 
 use crate::cli::RunArgs;
@@ -38,7 +45,7 @@ use crate::devices::{self, Direction};
 use crate::health::StreamHealth;
 use crate::instance::InstanceLock;
 use crate::paths::DataDir;
-use crate::report::{self, Snapshot};
+use crate::report::{self, Snapshot, VoiceSnapshot};
 
 pub const FRAME_LEN: usize = MAX_FRAME_SAMPLES;
 /// Jitter-buffer capacity (and ring size between the net and audio threads), in frames.
@@ -198,17 +205,57 @@ pub fn check_devices() -> anyhow::Result<Devices> {
     })
 }
 
-/// The receiver halves for `args`.
-pub fn engine(args: &RunArgs) -> anyhow::Result<(NetSide, AudioSide, Arc<Stats>)> {
+/// The receiver for `args`: the network and audio halves, and the voice stage between them
+/// when `voice` is `Some` (spec §3).
+pub struct Engine {
+    pub net: NetSide,
+    pub audio: AudioSide,
+    pub stats: Arc<Stats>,
+    pub voice: Option<VoiceParts>,
+}
+
+/// What the voice thread and the console key need.
+pub struct VoiceParts {
+    pub stage: VoiceStage,
+    pub waker: Arc<VoiceWaker>,
+    pub commands: Producer<VoiceCommand>,
+}
+
+/// The receiver for `args`, with the voice stage when `voice` is `Some`.
+pub fn engine(args: &RunArgs, voice: Option<VoiceConfig>) -> anyhow::Result<Engine> {
     if args.frame_ms != 10 {
         bail!("only 10 ms frames are supported");
     }
-    Ok(receiver(ReceiverConfig {
+    let cfg = ReceiverConfig {
         frame_len: FRAME_LEN,
         target_frames: usize::from(args.target_frames),
         capacity_frames: CAPACITY_FRAMES,
         correction_interval: CORRECTION_INTERVAL,
-    }))
+    };
+    Ok(match voice {
+        None => {
+            let (net, audio, stats) = receiver(cfg);
+            Engine {
+                net,
+                audio,
+                stats,
+                voice: None,
+            }
+        }
+        Some(v) => {
+            let p = receiver_with_voice(cfg, v);
+            Engine {
+                net: p.net,
+                audio: p.audio,
+                stats: p.stats,
+                voice: Some(VoiceParts {
+                    stage: p.voice,
+                    waker: p.waker,
+                    commands: p.commands,
+                }),
+            }
+        }
+    })
 }
 
 /// The running output stream on VB-CABLE and the PC clock anchored to it.
@@ -266,10 +313,12 @@ pub struct Recording {
     csv_path: PathBuf,
     stamp: String,
     started: Instant,
+    /// The voice chain of the session (`None`: no voice stage).
+    voice: Option<VoiceConfig>,
 }
 
 impl Recording {
-    pub fn start(out_dir: &std::path::Path) -> anyhow::Result<Self> {
+    pub fn start(out_dir: &std::path::Path, voice: Option<VoiceConfig>) -> anyhow::Result<Self> {
         fs::create_dir_all(out_dir)
             .with_context(|| format!("cannot create {}", out_dir.display()))?;
         let unix = SystemTime::now()
@@ -288,6 +337,7 @@ impl Recording {
             csv_path,
             stamp,
             started: Instant::now(),
+            voice,
         })
     }
 
@@ -361,6 +411,7 @@ impl Recording {
                 |k| format!("output stream error: {k}"),
             ),
             "summary": summary,
+            "voice": report::voice_summary(rows, self.voice),
         });
         fs::write(&json_path, serde_json::to_string_pretty(&json)?)
             .with_context(|| format!("cannot write {}", json_path.display()))?;
@@ -383,8 +434,10 @@ pub fn run_legacy(args: &RunArgs, dir: &DataDir, stop: &Arc<AtomicBool>) -> anyh
     let devs = check_devices()?;
     let _instance = InstanceLock::acquire(dir)?;
 
-    // 2. Engine and socket.
-    let (net, audio, stats) = engine(args)?;
+    // 2. Engine and socket. A measurement path: never the voice stage (spec §12.7).
+    let Engine {
+        net, audio, stats, ..
+    } = engine(args, None)?;
     let link = UdpLink::bind(args.port).with_context(|| {
         format!(
             "cannot listen on UDP port {}: is another program using it?",
@@ -411,7 +464,7 @@ pub fn run_legacy(args: &RunArgs, dir: &DataDir, stop: &Arc<AtomicBool>) -> anyh
     };
 
     // 5. Stats loop on this thread until Ctrl+C.
-    let mut rec = Recording::start(&args.out_dir)?;
+    let mut rec = Recording::start(&args.out_dir, None)?;
     let rows = rec.record(&stats, &shared, &output, stop)?;
 
     // 6. Shutdown.
@@ -673,6 +726,70 @@ impl Counters {
     }
 }
 
+/// The voice stage's cumulative counters, for per-interval deltas.
+#[derive(Debug, Default, Clone, Copy)]
+struct VoiceCounters {
+    in_clips: u64,
+    bypassed: u64,
+    short: u64,
+    late: u64,
+    concealed: u64,
+    gap_resets: u64,
+    restarts: u64,
+    ring_full: u64,
+    saturated: u64,
+}
+
+impl VoiceCounters {
+    fn read(v: &VoiceStats) -> Self {
+        let r = |a: &AtomicU64| a.load(Ordering::Relaxed);
+        Self {
+            in_clips: r(&v.in_clips),
+            bypassed: r(&v.bypassed),
+            short: r(&v.short),
+            late: r(&v.late),
+            concealed: r(&v.concealed),
+            gap_resets: r(&v.gap_resets),
+            restarts: r(&v.restarts),
+            ring_full: r(&v.ring_full),
+            saturated: r(&v.saturated),
+        }
+    }
+}
+
+/// One interval of the voice stage: takes its peak and histograms (they start over), reads its
+/// gauges, and the counters since `prev` (which moves to now).
+fn voice_snapshot(v: &VoiceStats, prev: &mut VoiceCounters) -> VoiceSnapshot {
+    let now = VoiceCounters::read(v);
+    let process = v.process.take();
+    let wake = v.wake.take();
+    let snap = VoiceSnapshot {
+        in_peak_dbfs: lin_to_db(v.take_in_peak()),
+        in_rms_dbfs: load_f32(&v.in_rms_dbfs),
+        in_clips: now.in_clips - prev.in_clips,
+        vad: load_f32(&v.vad),
+        gain_db: load_f32(&v.gain_db),
+        deess_gr_db: load_f32(&v.deesser_gr_db),
+        comp_gr_db: load_f32(&v.comp_gr_db),
+        lim_gr_db: load_f32(&v.limiter_gr_db),
+        out_lufs_s: load_f32(&v.out_lufs_s),
+        proc_p99_us: process.p99_us,
+        proc_max_us: process.max_us,
+        wake_p99_us: wake.p99_us,
+        bypassed: now.bypassed - prev.bypassed,
+        short: now.short - prev.short,
+        late: now.late - prev.late,
+        concealed: now.concealed - prev.concealed,
+        gap_resets: now.gap_resets - prev.gap_resets,
+        restarts: now.restarts - prev.restarts,
+        ring_full: now.ring_full - prev.ring_full,
+        saturated: now.saturated - prev.saturated,
+        delay_us: v.delay_us.load(Ordering::Relaxed),
+    };
+    *prev = now;
+    snap
+}
+
 /// The stats loop's per-session state: counters at the session start and the two audio drift
 /// estimators. Starts over whenever `NetShared::session` changes (a new phone session, or the
 /// current one ending), so no estimate spans a gap without audio.
@@ -740,6 +857,9 @@ fn stats_loop(
 ) -> anyhow::Result<Vec<Snapshot>> {
     let mut rows = Vec::new();
     let mut prev = Counters::read(stats);
+    let mut prev_voice = VoiceCounters::read(&stats.voice);
+    // The voice stage publishes its fixed delay (48 or 528 samples) when it is built; 0 without it.
+    let voice = stats.voice.delay_us.load(Ordering::Relaxed) > 0;
     let mut est = Estimators::new(shared, prev);
     let mut reported_errors = 0;
     let mut realtime_reported = false;
@@ -803,6 +923,7 @@ fn stats_loop(
             clock_rtt_us: (rtt >= 0).then_some(rtt),
             quic_rtt_us: Some(shared.quic_rtt_us.load(Ordering::Relaxed)).filter(|v| *v >= 0),
             target_frames: stats.target_frames.load(Ordering::Relaxed),
+            voice: voice.then(|| voice_snapshot(&stats.voice, &mut prev_voice)),
         };
         prev = now;
         if !shared.quiet.load(Ordering::Relaxed) {
@@ -979,5 +1100,56 @@ mod tests {
         d.push(9_000_000, 900);
         let ppm = d.ppm().unwrap();
         assert!((ppm - 100.0).abs() < 1e-6, "{ppm}");
+    }
+
+    #[test]
+    fn voice_snapshot_reads_gauges_and_interval_counters() {
+        use pcphonic_engine::store_f32;
+        let v = VoiceStats::default();
+        let mut prev = VoiceCounters::read(&v);
+        v.raise_in_peak(0.5);
+        store_f32(&v.gain_db, 12.5);
+        store_f32(&v.vad, 0.75);
+        v.concealed.fetch_add(3, Ordering::Relaxed);
+        v.late.fetch_add(2, Ordering::Relaxed);
+        v.process.record(120);
+        v.wake.record(300);
+        v.delay_us.store(11_000, Ordering::Relaxed);
+        let s = voice_snapshot(&v, &mut prev);
+        assert!(
+            (s.in_peak_dbfs - lin_to_db(0.5)).abs() < 1e-6,
+            "{}",
+            s.in_peak_dbfs
+        );
+        assert_eq!((s.gain_db, s.vad), (12.5, 0.75));
+        assert_eq!((s.concealed, s.late), (3, 2));
+        assert!(s.proc_max_us >= 120 && s.wake_p99_us > 0, "{s:?}");
+        assert_eq!(s.delay_us, 11_000);
+        // The next interval: counters are deltas, the peak and timings start over, the delay
+        // and gauges stay.
+        v.concealed.fetch_add(1, Ordering::Relaxed);
+        let s = voice_snapshot(&v, &mut prev);
+        assert_eq!((s.concealed, s.late), (1, 0));
+        assert_eq!(s.in_peak_dbfs, -120.0);
+        assert_eq!((s.proc_max_us, s.wake_p99_us), (0, 0));
+        assert_eq!((s.gain_db, s.delay_us), (12.5, 11_000));
+    }
+
+    #[test]
+    fn engine_has_the_voice_stage_only_when_asked() {
+        use crate::cli::{Cli, Command, voice_config};
+        use clap::Parser as _;
+        let Command::Run(args) = Cli::try_parse_from(["pcphonic-desktop", "run"])
+            .unwrap()
+            .command
+        else {
+            panic!("run expected")
+        };
+        let e = engine(&args, voice_config(&args)).unwrap();
+        assert!(e.voice.is_some());
+        assert_eq!(e.stats.voice.delay_us.load(Ordering::Relaxed), 11_000);
+        let e = engine(&args, None).unwrap();
+        assert!(e.voice.is_none());
+        assert_eq!(e.stats.voice.delay_us.load(Ordering::Relaxed), 0);
     }
 }

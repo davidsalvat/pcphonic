@@ -1,6 +1,6 @@
 ---
 name: dev-desktop
-description: Starts the desktop (Windows) app in development mode. Until phase 5 it is a headless console binary that pairs phones by QR and plays the phone's microphone into VB-CABLE over an encrypted QUIC connection. Use it when the user wants to try or see the PC app.
+description: Starts the desktop (Windows) app in development mode. Until phase 5 it is a headless console binary that pairs phones by QR and plays the phone's microphone, cleaned by the PC voice chain, into VB-CABLE over an encrypted QUIC connection. Use it when the user wants to try or see the PC app.
 ---
 
 `apps/desktop` is a headless binary (`pcphonic-desktop`), no window and no UI yet.
@@ -14,7 +14,7 @@ Console text is English (developer tool); numbers are fine here.
    the physical speakers: `run`/`pair` only open "CABLE Input".
 2. Build once: `cargo build -p pcphonic-desktop --release`, then run `target/release/pcphonic-desktop.exe`
    (or `cargo run -p pcphonic-desktop --release -- <command>`).
-3. Commands (phase 2):
+3. Commands (phase 2, voice options from phase 3):
    - `pair`: like `run`, plus a pairing window. Clears the console and draws a QR (also written as
      `pair.png` in the data folder); the code rotates every 2 minutes and closes after a phone
      pairs ("Paired: <name>") or after 5 wrong codes ("Too many wrong codes — run `pair` again").
@@ -30,7 +30,21 @@ Console text is English (developer tool); numbers are fine here.
    Only one `run`/`pair` at a time (`run.lock`): a second one exits with "PCphonic is already
    running".
    Options of `run`/`pair`: `--target-frames 2` (jitter-buffer depth, frames of 10 ms),
-   `--frame-ms 10` (the only value accepted), `--out-dir target/measurements`.
+   `--frame-ms 10` (the only value accepted), `--out-dir target/measurements`,
+   `--voice ear|hand|table|far|off` (phase 3 voice processing on the PC, default `hand`; `off` =
+   the phone's audio as it arrives, for delay comparisons) and `--less-delay` (the noise removal
+   only listens: +1 ms instead of +11 ms; changing it needs a restart).
+   While `run`/`pair` runs in a terminal, type `c` then Enter to switch between the original and
+   the clean voice (prints `Original` / `Clean voice`; `busy, try again` if pressed faster than
+   the voice thread reads it). Both sides go through the limiter, so neither can clip.
+   - `voice-file <in.wav> <out.wav> [--voice ear|hand|table|far] [--less-delay] [--no-denoise]`:
+     runs the same voice chain on a file and writes 16-bit mono 48 kHz. Input: 48 kHz, mono or
+     stereo (mixed down), 16/24/32-bit integer or 32-bit float; any other rate is refused
+     ("convert it to 48 000 Hz first"). The output is 528 samples (48 with `--less-delay`)
+     longer than the input: it starts with the processing delay and keeps the tail. Prints frames,
+     mean gain, slowest frame and saturated samples (0 expected). It never plays audio: the user
+     listens to the file when and where they choose. Recordings of the user's voice stay under
+     `target/measurements/` (git-ignored) and are never committed.
    Hidden (development and measurement only, removed in task 8b): `--transport udp-legacy` (the
    unencrypted phase-1 path, prints a warning; pairs with the phone's `UdpLegacy` dev setting),
    `--cc floor|default` (congestion control of what the PC sends), `--print-uri` (prints the
@@ -46,7 +60,9 @@ Console text is English (developer tool); numbers are fine here.
    It prints `Paired`, `Connected`; `phones forget 1 --data-dir <scratch>` makes it print
    `Bye(Forgotten)` within about a second.
 6. Expect, once per second, `waiting for phone` until the phone streams; then one line per second
-   with total p50/p95/p99, per-stage p50, loss, silence, drift and clock-sync round trip.
+   with total p50/p95/p99, per-stage p50, loss, silence, drift and clock-sync round trip, and
+   (unless `--voice off`) `voice gain <x> dB`. Method A's total includes the voice chain's fixed
+   delay (`voice_delay_us`), so chain on/off totals are comparable.
    The first run may show the Windows firewall prompt: the user must allow private networks.
    Windows 11 marks a newly joined wifi as Public, where that rule does not apply: check the
    profile is Private (Settings → Network & internet → Wi-Fi → the network's properties →
@@ -57,7 +73,12 @@ Console text is English (developer tool); numbers are fine here.
 7. Discord (or any app) uses "CABLE Output (VB-Audio Virtual Cable)" as its microphone.
 8. Stop with Ctrl+C: the phone is told the PC is stopping (it keeps searching quietly), the
    session summary is printed and `<out-dir>/<UTC timestamp>.csv` (one row per second, with a
-   `quic_rtt_us` column) and `.json` (config + transport + summary) are written. A process started
+   `quic_rtt_us` column and, at the end, the `voice_*` columns: input peak/RMS/clips, VAD, gain,
+   de-esser/compressor/limiter reduction, short-term output loudness, processing p99/max, wake-up
+   p99, and per-second counts of bypassed, short, late, concealed, gap resets, restarts, ring
+   full, saturated, plus `voice_delay_us`; empty cells with `--voice off`) and `.json` (config +
+   transport + summary + `voice`: profile, less delay, delay, worst timings and counters; `null`
+   with `--voice off`) are written. A process started
    in the background from Git Bash does not receive Ctrl+C (`kill -INT` does not reach native
    programs): the summary is lost but the CSV is complete, and `pair.png` is removed at the next
    start.

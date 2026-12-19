@@ -13,6 +13,9 @@ pcphonic-engine = { path = "../../crates/engine" }
 pcphonic-transport = { path = "../../crates/transport", features = ["mdns"] }
 pcphonic-proto = { path = "../../crates/proto" }
 pcphonic-sync = { path = "../../crates/sync" }
+# The voice chain: profiles and commands for the flags, and the offline `voice-file` command (the
+# live path runs it through the engine's voice stage).
+pcphonic-dsp = { path = "../../crates/dsp" }
 cpal = { version = "0.18", features = ["realtime"] }
 clap = { version = "4", features = ["derive"] }
 anyhow = "1"
@@ -23,6 +26,11 @@ ctrlc = "3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rtrb.workspace = true
+# Real-time priority for the `pcphonic-voice` thread: the version cpal's `realtime` feature already
+# pulls in (MPL-2.0). No default features: they only add D-Bus on Linux.
+audio_thread_priority = { version = "0.35", default-features = false }
+# WAV in and out for `voice-file` (Apache-2.0).
+hound = "3.5.1"
 zeroize.workspace = true
 # %APPDATA%\PCphonic (spec §8.2).
 directories = "6"

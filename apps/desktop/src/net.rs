@@ -10,12 +10,18 @@
 //!   `phones.json`, polls that file every second (a `phones forget` drops the phone within
 //!   ~1 s), polls the interfaces every 2 s (`Addresses`, mDNS, cable warning) and prints the
 //!   firewall hint.
-//! - **main**: the per-second stats loop of phase 1 (with a `quic_rtt_us` column), then shutdown.
+//! - **voice** (`pcphonic-voice`, phase 3, unless `--voice off`): the engine's voice stage between
+//!   the network and the audio side ([`crate::voice`]), started and warmed up before the server.
+//! - **keys** (`pcphonic-keys`, only when stdin is a terminal): `c` then Enter compares the
+//!   original and the clean voice.
+//! - **main**: the per-second stats loop of phase 1 (with `quic_rtt_us` and the `voice_*`
+//!   columns), then shutdown.
 //!
 //! Logging: never names, addresses, fingerprints, tokens, the pairing URI or quinn error text.
 //! Phone names appear on the console only (spec §4.3), made safe for the terminal.
 
 use std::collections::HashMap;
+use std::io::IsTerminal as _;
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
@@ -36,13 +42,13 @@ use pcphonic_transport::{
 };
 use tracing::{info, warn};
 
-use crate::cli::{Cc, RunArgs};
+use crate::cli::{self, Cc, RunArgs};
 use crate::instance::InstanceLock;
 use crate::netif::{self, NetIf};
 use crate::paths::DataDir;
 use crate::phones::{self, SeenOnDisk, printable_name};
 use crate::run::{self, NetShared, Recording, SILENT_PHONE_US, end_phone_session};
-use crate::{identity_store, qr};
+use crate::{identity_store, qr, voice};
 
 /// How often `phones.json` is checked for changes (spec §3.5: a forgotten phone drops ~1 s).
 const TRUST_POLL: Duration = Duration::from_secs(1);
@@ -181,9 +187,34 @@ pub fn run_quic(
     let pairing = pairing || trusted.phones().is_empty();
 
     // 3. Engine and VB-CABLE output (the server's clock is anchored to its stream).
-    let (net, audio, stats) = run::engine(args)?;
+    let voice_cfg = cli::voice_config(args);
+    let run::Engine {
+        net,
+        audio,
+        stats,
+        voice: voice_parts,
+    } = run::engine(args, voice_cfg)?;
     let output = run::start_output(&devs, audio, args)?;
     let shared = Arc::new(NetShared::new());
+
+    // 3b. The voice thread, warmed up before any phone can connect, and the compare key.
+    let voice_thread = match voice_parts {
+        Some(v) => {
+            let handle =
+                voice::spawn_voice_thread(v.stage, v.waker, output.clock, Arc::clone(stop))?;
+            if std::io::stdin().is_terminal() {
+                voice::spawn_console_keys(v.commands)?;
+                println!("Press c then Enter to switch between the original and the clean voice.");
+            }
+            Some(handle)
+        }
+        None => {
+            if args.less_delay {
+                println!("--less-delay does nothing with --voice off (there is no processing)");
+            }
+            None
+        }
+    };
 
     // 4. Secure server, discovery and the control thread.
     let rt = tokio::runtime::Builder::new_multi_thread()
@@ -278,13 +309,19 @@ pub fn run_quic(
     }
 
     // 5. Stats loop on this thread until Ctrl+C.
-    let mut rec = Recording::start(&args.out_dir)?;
+    let mut rec = Recording::start(&args.out_dir, voice_cfg)?;
     let rows = rec.record(&stats, &shared, &output, stop);
     stop.store(true, Ordering::Relaxed);
 
     // 6. Shutdown: phones are told the PC is stopping (they keep searching quietly).
     if control.join().is_err() {
         warn!("the control thread panicked");
+    }
+    // It sees `stop` within one park (5 ms).
+    if let Some(h) = voice_thread
+        && h.join().is_err()
+    {
+        warn!("the voice thread panicked");
     }
     match Arc::try_unwrap(server) {
         Ok(server) => rt.block_on(server.shutdown()),

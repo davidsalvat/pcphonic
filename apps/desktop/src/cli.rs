@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 
 use clap::{ArgGroup, Args, Parser, Subcommand, ValueEnum};
+use pcphonic_dsp::voice::{ProfileId, VoiceConfig};
 use pcphonic_proto::wire::DEFAULT_PORT;
 
 #[derive(Debug, Parser)]
@@ -42,6 +43,86 @@ pub enum Command {
         #[command(subcommand)]
         kind: MeasureKind,
     },
+    /// Run a WAV file through the voice processing into another WAV (16-bit mono 48 kHz). Never
+    /// plays anything.
+    VoiceFile(VoiceFileArgs),
+}
+
+/// The voice processing of `run`/`pair`: a way of holding the phone, or none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum VoiceArg {
+    /// Phone held to the ear.
+    Ear,
+    /// Phone in the hand (the default).
+    Hand,
+    /// Phone lying on a table.
+    Table,
+    /// Speaker far from the phone.
+    Far,
+    /// No voice processing: the phone's audio as it arrives (delay comparisons).
+    Off,
+}
+
+impl VoiceArg {
+    /// The profile, or `None` for `Off`.
+    pub fn profile(self) -> Option<ProfileId> {
+        match self {
+            Self::Ear => Some(ProfileId::Ear),
+            Self::Hand => Some(ProfileId::Hand),
+            Self::Table => Some(ProfileId::Table),
+            Self::Far => Some(ProfileId::Far),
+            Self::Off => None,
+        }
+    }
+}
+
+/// The voice chain for `run`/`pair`; `None` with `--voice off`.
+pub fn voice_config(args: &RunArgs) -> Option<VoiceConfig> {
+    args.voice.profile().map(|profile| VoiceConfig {
+        profile,
+        less_delay: args.less_delay,
+        denoise: true,
+    })
+}
+
+#[derive(Debug, Args)]
+pub struct VoiceFileArgs {
+    /// WAV file to read: 48 kHz, mono or stereo, 16/24/32-bit or 32-bit float.
+    pub input: PathBuf,
+    /// WAV file to write (16-bit mono 48 kHz). Its first 11 ms (1 ms with --less-delay) are the
+    /// processing delay.
+    pub output: PathBuf,
+    /// Profile: ear, hand, table or far (`off` makes no sense here).
+    #[arg(long, default_value = "hand", value_parser = parse_file_voice)]
+    pub voice: VoiceArg,
+    /// Less delay: the noise removal only listens, it does not change the audio.
+    #[arg(long)]
+    pub less_delay: bool,
+    /// Keep the background noise (same delay as with it removed).
+    #[arg(long)]
+    pub no_denoise: bool,
+}
+
+impl VoiceFileArgs {
+    /// The chain configuration (the parser refuses `off`, so there always is one).
+    pub fn config(&self) -> VoiceConfig {
+        VoiceConfig {
+            profile: self.voice.profile().unwrap_or(ProfileId::Hand),
+            less_delay: self.less_delay,
+            denoise: !self.no_denoise,
+        }
+    }
+}
+
+/// `--voice` of `voice-file`: a profile, never `off`.
+fn parse_file_voice(s: &str) -> Result<VoiceArg, String> {
+    match VoiceArg::from_str(s, true) {
+        Ok(VoiceArg::Off) => Err("`off` processes nothing; use ear, hand, table or far".to_owned()),
+        Ok(v) => Ok(v),
+        Err(_) => Err(format!(
+            "`{s}` is not a profile: use ear, hand, table or far"
+        )),
+    }
 }
 
 #[derive(Debug, Subcommand)]
@@ -121,6 +202,13 @@ pub struct RunArgs {
     /// for development clients (the `pair_with` example). Never logged.
     #[arg(long, hide = true)]
     pub print_uri: bool,
+    /// Voice processing: ear, hand, table or far (how the phone is held), or off.
+    #[arg(long, value_enum, default_value_t = VoiceArg::Hand)]
+    pub voice: VoiceArg,
+    /// Less delay (about 10 ms less): the noise removal only listens, it does not change the
+    /// audio.
+    #[arg(long)]
+    pub less_delay: bool,
 }
 
 #[derive(Debug, Subcommand)]
@@ -324,6 +412,112 @@ mod tests {
             .render_long_help()
             .to_string();
         assert!(!help.contains("--elevated"), "{help}");
+    }
+
+    #[test]
+    fn voice_defaults_to_hand() {
+        let a = parse_run_default();
+        assert_eq!(a.voice, VoiceArg::Hand);
+        assert!(!a.less_delay);
+        assert_eq!(
+            voice_config(&a),
+            Some(VoiceConfig {
+                profile: ProfileId::Hand,
+                less_delay: false,
+                denoise: true,
+            })
+        );
+        for (name, id) in [
+            ("ear", ProfileId::Ear),
+            ("hand", ProfileId::Hand),
+            ("table", ProfileId::Table),
+            ("far", ProfileId::Far),
+        ] {
+            let Command::Pair(a) = parse(&["pair", "--voice", name]).unwrap().command else {
+                panic!("pair expected")
+            };
+            assert_eq!(voice_config(&a).map(|c| c.profile), Some(id), "{name}");
+        }
+        assert!(parse(&["run", "--voice", "loud"]).is_err());
+    }
+
+    #[test]
+    fn voice_off_gives_none() {
+        let Command::Run(a) = parse(&["run", "--voice", "off"]).unwrap().command else {
+            panic!("run expected")
+        };
+        assert_eq!(a.voice, VoiceArg::Off);
+        assert_eq!(voice_config(&a), None);
+        let Command::Run(a) = parse(&["run", "--voice", "off", "--less-delay"])
+            .unwrap()
+            .command
+        else {
+            panic!("run expected")
+        };
+        assert_eq!(voice_config(&a), None, "off wins over --less-delay");
+    }
+
+    #[test]
+    fn less_delay_parses() {
+        let Command::Run(a) = parse(&["run", "--less-delay", "--voice", "table"])
+            .unwrap()
+            .command
+        else {
+            panic!("run expected")
+        };
+        assert_eq!(
+            voice_config(&a),
+            Some(VoiceConfig {
+                profile: ProfileId::Table,
+                less_delay: true,
+                denoise: true,
+            })
+        );
+    }
+
+    #[test]
+    fn voice_file_refuses_off() {
+        let cli = parse(&["voice-file", "in.wav", "out.wav"]).unwrap();
+        let Command::VoiceFile(f) = cli.command else {
+            panic!("voice-file expected")
+        };
+        assert_eq!(f.input, PathBuf::from("in.wav"));
+        assert_eq!(f.output, PathBuf::from("out.wav"));
+        assert_eq!(f.voice, VoiceArg::Hand);
+        assert!(!f.less_delay && !f.no_denoise);
+        assert_eq!(
+            f.config(),
+            VoiceConfig {
+                profile: ProfileId::Hand,
+                less_delay: false,
+                denoise: true,
+            }
+        );
+        let cli = parse(&[
+            "voice-file",
+            "in.wav",
+            "out.wav",
+            "--voice",
+            "far",
+            "--less-delay",
+            "--no-denoise",
+        ])
+        .unwrap();
+        let Command::VoiceFile(f) = cli.command else {
+            panic!("voice-file expected")
+        };
+        assert_eq!(
+            f.config(),
+            VoiceConfig {
+                profile: ProfileId::Far,
+                less_delay: true,
+                denoise: false,
+            }
+        );
+        let err =
+            parse(&["voice-file", "in.wav", "out.wav", "--voice", "off"]).expect_err("off refused");
+        assert!(err.to_string().contains("off"), "{err}");
+        assert!(parse(&["voice-file", "in.wav"]).is_err(), "output needed");
     }
 
     #[test]
