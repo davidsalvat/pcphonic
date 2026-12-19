@@ -158,6 +158,7 @@
 </script>
 
 <section class="settings">
+  <div class="bar" aria-hidden="true"></div>
   <button type="button" class="back" inert={covered} bind:this={backButton} onclick={onBack}>
     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
       stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
@@ -318,6 +319,22 @@
     z-index: 8;
     background: var(--bg);
     container-type: size;
+    /* The column's width (cqw: the page's, whatever the scrollbar), and where the back
+       chevron's ink starts in its button: 8 px of padding plus 8/24 of the 16 px icon. */
+    --col-w: min(620px, calc(100cqw - 64px));
+    --ink: calc(8px + 16px / 3);
+  }
+
+  /* The header strip behind "‹ Volver": the page scrolls under it, never through it. Over the
+     column (and the button's room left of it), clear of the scrollbar; plain --bg. */
+  .bar {
+    position: absolute;
+    top: 0;
+    left: calc((100% - var(--col-w)) / 2 - var(--ink));
+    z-index: 1;
+    width: calc(var(--col-w) + var(--ink));
+    height: 64px;
+    background: var(--bg);
   }
 
   .scroll {
@@ -330,18 +347,17 @@
   }
 
   .col {
-    width: min(620px, calc(100cqw - 64px));
+    width: var(--col-w);
     margin: 0 auto;
   }
 
-  /* "‹ Volver": the chevron's ink on the column's left edge, under it "Ajustes" (the ink starts
-     8 px of padding plus 8/24 of the 16 px icon into the button). */
+  /* "‹ Volver": the chevron's ink on the column's left edge, under it "Ajustes"; over the
+     header strip. */
   .back {
-    --ink: calc(8px + 16px / 3);
     position: absolute;
     top: 20px;
-    left: calc((100% - min(620px, 100% - 64px)) / 2 - var(--ink));
-    z-index: 1;
+    left: calc((100% - var(--col-w)) / 2 - var(--ink));
+    z-index: 2;
     height: 36px;
     display: flex;
     align-items: center;
@@ -559,12 +575,11 @@
   /* A narrow window (the default is 420 px wide): the position choice goes under its label,
      and the four positions in two rows. */
   @container (max-width: 520px) {
-    .col {
-      width: calc(100cqw - 48px);
-    }
-
+    /* Every user of the column width: the container cannot restyle itself. */
+    .bar,
+    .col,
     .back {
-      left: calc(24px - var(--ink));
+      --col-w: calc(100cqw - 48px);
     }
 
     h2 {

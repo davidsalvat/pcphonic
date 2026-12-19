@@ -66,20 +66,45 @@ pub fn start_failure_cause(e: &anyhow::Error) -> String {
     parts.join(": ")
 }
 
-/// `text` with every word that looks like a path or a network address replaced by `…`.
+/// `text` with network addresses and paths replaced by `…`. A path can hold spaces (the user's
+/// name in `C:\Users\Ana Pérez`), so from a word that looks like one everything goes up to the
+/// end of that run: a word that ends a clause (`,` `;` `:` `.` `)` or a closing quote), or the
+/// end of the text.
 fn redact(text: &str) -> String {
-    text.split_whitespace()
-        .map(|word| if personal(word) { "…" } else { word })
-        .collect::<Vec<_>>()
-        .join(" ")
+    let mut out: Vec<&str> = Vec::new();
+    let mut in_path = false;
+    for word in text.split_whitespace() {
+        in_path |= path_like(word);
+        if in_path || address_like(word) {
+            if out.last() != Some(&"…") {
+                out.push("…");
+            }
+            if in_path && word.ends_with([',', ';', ':', '.', ')', '"', '\'', '`']) {
+                in_path = false;
+            }
+        } else {
+            out.push(word);
+        }
+    }
+    out.join(" ")
 }
 
-fn personal(word: &str) -> bool {
-    let bare = word.trim_matches(|c: char| "\"'`()[]{}<>,;".contains(c));
-    let bare_end = bare.trim_end_matches(['.', ':']);
-    bare.contains(['\\', '/', '@'])
-        || bare_end.parse::<std::net::IpAddr>().is_ok()
-        || bare_end.parse::<std::net::SocketAddr>().is_ok()
+fn path_like(word: &str) -> bool {
+    word.contains(['\\', '/', '@'])
+}
+
+/// An IPv4 or IPv6 address, with or without a port (`[::1]:80`, `[fe80::1%3]:47001`).
+fn address_like(word: &str) -> bool {
+    let bare = word.trim_matches(|c: char| "\"'`(){}<>,;".contains(c));
+    let bare = bare.trim_end_matches(['.', ':']);
+    let unbracketed: String = bare.chars().filter(|c| !matches!(c, '[' | ']')).collect();
+    bare.contains("::")
+        || bare.parse::<std::net::SocketAddr>().is_ok()
+        || unbracketed.parse::<std::net::IpAddr>().is_ok()
+        || bare
+            .trim_matches(['[', ']'])
+            .parse::<std::net::IpAddr>()
+            .is_ok()
 }
 
 /// Sends an event to the window (an `AppHandle` in the app, a recorder in tests). Must return
@@ -478,6 +503,26 @@ mod tests {
         assert!(!cause.contains("Users"), "{cause}");
         assert!(!cause.contains("Pérez"), "{cause}");
         assert!(!cause.contains("AppData"), "{cause}");
+
+        // A space in the last segment: the whole run goes, up to the sentence's punctuation.
+        let tail = anyhow::anyhow!(r"cannot open C:\Users\Ana Pérez.json, giving up");
+        let cause = start_failure_cause(&tail);
+        assert!(!cause.contains("Pérez"), "{cause}");
+        assert!(!cause.contains(".json"), "{cause}");
+        assert!(cause.starts_with("cannot open …"), "{cause}");
+        assert!(cause.ends_with("giving up"), "{cause}");
+        let quoted = anyhow::anyhow!(r#"cannot read "D:\Mis cosas\Ana Pérez\phones.json""#);
+        let cause = start_failure_cause(&quoted);
+        assert!(
+            !cause.contains("Pérez") && !cause.contains("cosas"),
+            "{cause}"
+        );
+
+        // IPv6, bracketed with a port or bare.
+        let v6 = anyhow::anyhow!("cannot bind [::1]:80 or [fe80::1%3]:47001 or fe80::1");
+        let cause = start_failure_cause(&v6);
+        assert!(!cause.contains("::1") && !cause.contains("fe80"), "{cause}");
+        assert!(cause.starts_with("cannot bind"), "{cause}");
 
         let rate = anyhow::Error::from(SetupError::WrongRate {
             device: "CABLE Input".into(),
