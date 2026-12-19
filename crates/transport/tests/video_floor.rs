@@ -224,11 +224,18 @@ async fn run(script: &Script, modes: &[Option<Video>]) -> Vec<Run> {
             mic_count() == MIC_FRAMES as usize
         })
         .await;
-        let (sent, received) = (
-            l.tx.stats().frame_tx.datagram,
-            l.rx.stats().frame_rx.datagram,
-        );
-        let logged = l.log.lock().unwrap().len() as u64;
+        // quinn counts a datagram when it arrives and the reader logs it later, so wait until the
+        // reader caught up. Reading the log first and quinn second gives logged <= received, and an
+        // equal pair means nothing quinn had counted was lost. A datagram the receive buffer dropped
+        // is never logged, so a real drop never balances and still shows below.
+        let mut counts = (0, 0);
+        eventually(Duration::from_secs(2), || {
+            let logged = l.log.lock().unwrap().len() as u64;
+            counts = (l.rx.stats().frame_rx.datagram, logged);
+            counts.0 == counts.1
+        })
+        .await;
+        let ((received, logged), sent) = (counts, l.tx.stats().frame_tx.datagram);
         out.push(Run {
             mode: *mode,
             delays: mic_delays(&l.log),

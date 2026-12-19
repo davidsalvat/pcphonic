@@ -144,6 +144,12 @@ window assertion under the same clumps and loss (headroom 0). Under the one-core
 real window limit that no floor prevents, under a load (eight 30 s runs sharing one core) beyond any CI runner. Two
 cores never failed, before or after.
 
+The new `tests/video_floor.rs` hit the same trap in the full parallel suite (3 of 4 runs): every Mic frame
+arrived, but a few video datagrams that quinn had already counted were not yet logged by the starved reader,
+and they showed as receive-buffer drops. The test now waits until the log and quinn's count agree (log read
+first, so an equal pair proves nothing counted was lost). A real drop never balances: with a 4 KiB receive
+buffer the test still fails with about 4,000 drops. Afterwards the full suite passed 4 of 4 runs.
+
 ## 4. Ruling
 
 Approved (2026-12-19) under the user's standing rule to approve designs and iterate: shrink the fragment payload to
