@@ -1,4 +1,12 @@
 {
+  "app": { "name": "PCphonic" },
+  "position": {
+    "ear": "En la oreja",
+    "hand": "En la mano",
+    "table": "En la mesa",
+    "pocket": "En el bolsillo",
+    "far": "Lejos de ti"
+  },
   "diagnostics": {
     "phone_no_wifi": {
       "message": "Tu móvil no está conectado a ningún wifi.",

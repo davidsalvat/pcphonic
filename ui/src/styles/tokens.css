@@ -1,0 +1,17 @@
+/* Visual identity v1 (dark). Values from spec §8; contrast.test.ts parses this file. */
+:root {
+  --bg: #1b2532;
+  --bg-raised: #223042;
+  --bg-sunken: #16202b;
+  --line: #33455b;
+  --text: #e6ecf2;
+  --text-2: #9fb0c3;
+  --accent: #f28a3c;
+  --on-accent: #2a1405;
+  --ok: #34c98b;
+  --warn: #f2c94c;
+  --bad: #eb5757;
+  --figure: #c9d6e3;
+
+  --font: "Onest", system-ui, "Segoe UI", sans-serif;
+}
