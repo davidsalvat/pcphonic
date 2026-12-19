@@ -18,6 +18,7 @@ pub mod action;
 mod keys;
 pub mod mask;
 mod mouse;
+mod pad;
 pub mod scancode;
 mod seq;
 pub mod state;
