@@ -113,6 +113,24 @@ describe("arm", () => {
     }
   });
 
+  it("swivel_glide_scales_with_frame_time", () => {
+    // The elbow glides toward a new swivel at a fixed angular speed (about 240°/s), whatever the
+    // frame rate: twice the step at 30 Hz as at 60 Hz, half at 120 Hz.
+    const goal = sceneGoal(rig, "hand");
+    const prev = solveArm(rig, goal, settledPlan("portrait", 0));
+    const target = settledPlan("portrait", prev.swivel + 1);
+    const step = (dt?: number) => {
+      const pose = solveArm(rig, goal, target, prev, dt);
+      return Math.abs(Math.atan2(Math.sin(pose.swivel - prev.swivel), Math.cos(pose.swivel - prev.swivel)));
+    };
+    expect(step()).toBeCloseTo(4 * DEG, 6);
+    expect(step(1 / 60)).toBeCloseTo(4 * DEG, 6);
+    expect(step(1 / 30)).toBeCloseTo(8 * DEG, 6);
+    expect(step(1 / 120)).toBeCloseTo(2 * DEG, 6);
+    // A long frame (a hitch) never turns the elbow by more than a quarter turn at once.
+    expect(step(1)).toBeLessThanOrEqual(30 * DEG + 1e-9);
+  });
+
   it("goal_within_limits_is_reached_exactly", () => {
     const r = rng(5);
     for (let i = 0; i < 300; i++) {

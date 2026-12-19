@@ -307,17 +307,29 @@ interface Chain {
   swivel: number;
 }
 
-/** Largest change of the elbow's swivel per frame when the previous frame is given. */
-const SWIVEL_STEP = 4 * DEG;
+/**
+ * Fastest glide of the elbow's swivel when the previous frame is given (rad/s): 4° per frame at
+ * 60 Hz. The step per call is this times the frame time, capped at `SWIVEL_STEP_MAX` so a long
+ * frame (a hitch) never swings the elbow round at once.
+ */
+export const SWIVEL_RATE = 240 * DEG;
+const SWIVEL_STEP_MAX = 30 * DEG;
+/** The frame time assumed when the caller gives none (s). */
+const DEFAULT_DT = 1 / 60;
+
+function swivelStep(dt: number): number {
+  const t = Number.isFinite(dt) && dt > 0 ? dt : DEFAULT_DT;
+  return Math.min(SWIVEL_STEP_MAX, SWIVEL_RATE * t);
+}
 
 /**
  * The swivel allowed by the shoulder cone, whose forbidden range is φ0 ± `half` (`half` 0: no
  * cone): `swivel` itself when allowed, otherwise the nearest edge. Given the previous frame's
- * swivel it glides there instead, at most `SWIVEL_STEP` per frame and only the allowed way round
+ * swivel it glides there instead, at most `step` per call and only the allowed way round
  * (from the previous swivel, moved to its nearest edge if the range has come over it): the
  * elbow never jumps across the cone, nor catches up in one frame after it went round.
  */
-function coneSwivel(phi0: number, half: number, swivel: number, prevSwivel?: number): number {
+function coneSwivel(phi0: number, half: number, swivel: number, prevSwivel: number | undefined, step: number): number {
   const edge = (s: number) => {
     const off = wrapAngle(s - phi0);
     return Math.abs(off) < half ? phi0 + (off < 0 ? -half : half) : s;
@@ -329,14 +341,14 @@ function coneSwivel(phi0: number, half: number, swivel: number, prevSwivel?: num
     const o = wrapAngle(s - phi0);
     return o < 0 ? o + 2 * Math.PI : o;
   };
-  if (half <= 0) return prevSwivel + clamp(wrapAngle(want - prevSwivel), -SWIVEL_STEP, SWIVEL_STEP);
+  if (half <= 0) return prevSwivel + clamp(wrapAngle(want - prevSwivel), -step, step);
   const a = clamp(pos(edge(prevSwivel)), half, 2 * Math.PI - half);
   const b = clamp(pos(want), half, 2 * Math.PI - half);
-  return phi0 + a + clamp(b - a, -SWIVEL_STEP, SWIVEL_STEP);
+  return phi0 + a + clamp(b - a, -step, step);
 }
 
 /** Shoulder and elbow for a wrist goal: two-bone IK with the swivel and the shoulder cone. */
-function solveChain(rig: ArmRig, Wgoal: Vec3, swivel: number, prevSwivel?: number): Chain {
+function solveChain(rig: ArmRig, Wgoal: Vec3, swivel: number, prevSwivel: number | undefined, step: number): Chain {
   const S = rig.shoulder;
   const l1 = rig.upper;
   const l2 = rig.fore;
@@ -363,11 +375,11 @@ function solveChain(rig: ArmRig, Wgoal: Vec3, swivel: number, prevSwivel?: numbe
       phi = phi0 + Math.PI;
       tooHigh = A - B > yMax;
     } else {
-      phi = coneSwivel(phi0, c < 1 ? Math.acos(c) : 0, swivel, prevSwivel);
+      phi = coneSwivel(phi0, c < 1 ? Math.acos(c) : 0, swivel, prevSwivel, step);
     }
   } else {
     tooHigh = A > yMax;
-    phi = coneSwivel(0, 0, swivel, prevSwivel);
+    phi = coneSwivel(0, 0, swivel, prevSwivel, step);
   }
   let e = add(scale(u, Math.cos(phi)), scale(v, Math.sin(phi)));
   let Ed = add(scale(dir, ca), scale(e, sa));
@@ -488,22 +500,31 @@ const within = (x: number[]) => x.every((v, i) => Math.abs(v) <= BOX[i]);
  * frame's pose as `prev` while the motion is continuous: the wrist then moves at most a few
  * degrees per call (it glides instead of flipping when the goal crosses the limits). Leave it
  * out after a jump (a new reach, a stale pose snapped) to get the exact answer at once.
- * Every returned angle is within `LIMITS`.
+ * Every returned angle is within `LIMITS`. `dt` (seconds since `prev`, default 1/60) sets how
+ * far the elbow's swivel may glide in this call (`SWIVEL_RATE`).
  */
-export function solveArm(rig: ArmRig, goal: Goal, plan: ReachPlan, prev?: ArmPose): ArmPose {
-  return solveWith(rig, goal, plan, prev, ITER_COLD);
+export function solveArm(rig: ArmRig, goal: Goal, plan: ReachPlan, prev?: ArmPose, dt = DEFAULT_DT): ArmPose {
+  return solveWith(rig, goal, plan, prev, ITER_COLD, dt);
 }
 
 /**
  * `solveArm` with a bound on the cold wrist fit's iterations: `chooseReach` scans with a few
  * (enough to rank swivels) and refines with the full count.
  */
-export function solveWith(rig: ArmRig, goal: Goal, plan: ReachPlan, prev: ArmPose | undefined, coldIters: number): ArmPose {
+export function solveWith(
+  rig: ArmRig,
+  goal: Goal,
+  plan: ReachPlan,
+  prev: ArmPose | undefined,
+  coldIters: number,
+  dt = DEFAULT_DT,
+): ArmPose {
+  const step = swivelStep(dt);
   const curl = planCurl(rig, plan);
   const Hneed = normalize(mul(goal.q, conj(curl.phone.q)));
   const wristFor = (H: Quat) => sub(goal.p, rotate(H, curl.phone.p));
   let H = prev ? prev.hand : Hneed;
-  let chain = solveChain(rig, wristFor(H), plan.swivel, prev?.swivel);
+  let chain = solveChain(rig, wristFor(H), plan.swivel, prev?.swivel, step);
   let x: number[] = [0, 0, 0];
   let raw: [number, number, number] = [0, 0, 0];
   const prevX = prev ? [prev.twist, prev.flex, prev.dev] : null;
@@ -514,7 +535,7 @@ export function solveWith(rig: ArmRig, goal: Goal, plan: ReachPlan, prev: ArmPos
     else if (prevX) x = fitWrist(chain.F0, Hneed, prevX, true);
     else x = fitWrist(chain.F0, Hneed, raw, false, coldIters);
     H = handOf(chain.F0, x);
-    if (pass === 0) chain = solveChain(rig, wristFor(H), plan.swivel, prev?.swivel);
+    if (pass === 0) chain = solveChain(rig, wristFor(H), plan.swivel, prev?.swivel, step);
   }
   const fore = mul(chain.F0, rotY(x[0]));
   const [elev, azim, humeral] = shoulderAngles(chain.U);
