@@ -614,6 +614,17 @@ single window: **(d)** the phone receives the game as in G2 and HyperOS's built-
 the phone's screen to the LG. That is two encodes, so roughly ~120–250 ms (estimate); useful as a comparison point
 in the spike, not as the plan.
 
+**LG's own phone link, for the "do nothing" part (user's pointer, 2026-12-19).** LG's phone apps (LG ThinQ, the
+older LG TV Plus, third-party remotes) control webOS TVs over LG's second-screen protocol (SSAP over a WebSocket on
+the TV, secure port 3001 on webOS 4.x+; undocumented by LG, with the open-source Connect SDK as the reference)
+[S30]. PCphonic's phone app can speak it too, for **control only, never for the video**:
+- find the TV on the network, and **launch the PCphonic TV app** from the phone ("Jugar en la tele" opens it by itself);
+- **turn the TV on** over the network (Wake-on-LAN), if the TV's network power-on setting is enabled (name and
+  default on webOS 4 to verify);
+- the first time, the TV asks with its own dialog to accept the phone: one line, "Acepta en la tele con el mando."
+  That is the TV's rule, not ours; after that, nothing.
+- Security: the TV's SSAP pairing key is stored only on the phone, never logged or sent to the PC (`/review-security`).
+
 **Ruling:** TV1 for this TV becomes a **spike of path (a)** that measures glass-to-glass delay on the real set, with
 path (b) offered as the fast option only to users whose phone has video out. If (a) measures above ~150 ms, it is "good for watching
 and slow games" and the copy says so plainly. The Android TV app (§14.1) follows for everyone else.
@@ -811,6 +822,7 @@ Android requires it, and an indicator on the source device for as long as it is 
 - [S27] LG 55SK8100 specifications (2018, webOS 4.0) — https://www.lg.com/de/tv/lg-55SK8100 , https://devicebeast.com/display/lg-55sk8100pla-546
 - [S28] webOS TV web engine notes (a TV keeps the engine it shipped with; 4.x parses ES2016), webOS Homebrew — https://www.webosbrew.org/develop/guides/web-app/web-engine
 - [S29] Xiaomi 14T Pro: USB 2.0, no HDMI output (user reports, GSMArena) — https://www.gsmarena.com/xiaomi_14t_pro-reviews-13328p6.php
+- [S30] LG webOS second-screen protocol (SSAP over WebSocket, port 3001 on webOS 4.x+, Connect SDK as reference; community sources) — https://forum.webostv.developer.lge.com/t/connecting-mobile-apps-to-lg-webos-tv/3082 , https://driverstore.rticontrol.com/driver/david-bowdler-lg-webos-tv
 - [S26] Video apps on Android Automotive (blocked while driving, OEMs ensure drivers cannot watch) and multi-display / co-watching controls — https://developers.google.com/cars/design/automotive-os/apps/video/overview , https://source.android.com/docs/automotive/unbundled_apps/control-center
 - [D7] `docs/measurements/2026-12-phase3.md`, device run 1 findings.
 
