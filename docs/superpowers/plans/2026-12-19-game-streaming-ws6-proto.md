@@ -233,3 +233,14 @@ DatagramError>`; constants `VIDEO_FRAGMENT_HEADER_LEN = 22`, `VIDEO_REPORT_LEN =
 
 - [ ] `/review-protocol`, `/review-security`, `/tests`; fix findings with tests.
 - [ ] PR to `main` (body: message list, decisions, follow-ups), CI green, merge (merge commit), never force-push.
+
+## Execution notes (2026-12-19)
+
+- **Datagrams have their own enum.** `crates/engine/src/receiver.rs` matches `Datagram` exhaustively, so new
+  `Datagram` variants would break a crate outside WS6. The new kinds decode through
+  `game_datagram::decode(buf) -> Result<GameDatagram<'_>, DatagramError>`; `datagram::decode` is unchanged and still
+  reports them as `Unknown`. A receiver tries `datagram::decode` first and `game_datagram::decode` on `Unknown`.
+  `DatagramError` gains `TooManyKeys` and `EmptyPayload` (no exhaustive match on it exists outside proto).
+- `ControlMsg` gains one variant, `Game(GameMsg)`: every match on `ControlMsg` outside proto has a wildcard arm
+  (checked with `cargo clippy --workspace --all-targets`).
+- Vectors: 10 control and 10 datagram vectors appended to `tests/vectors/phase2.txt` (34 in all).

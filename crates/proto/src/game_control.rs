@@ -20,32 +20,32 @@
 //! | 16 | `DeviceRole` | 1 role |
 //! | 17 | `AppList` | 1 rep: app_id u32 ‖ name (≤ 64; first [`MAX_APPS`] kept) |
 //! | 18 | `AppIcon` | 1 app_id u32; 2 rep: PNG chunk (total ≤ [`MAX_ICON_BYTES`]) |
-//! | 19 | `PlayRequest` | 1 app_id u32; 2 want_input u8; 3 screen key [32] (absent = this phone) |
+//! | 19 | `PlayRequest` | 1 app_id u32; 2 want_input u8; 3 screen key `[32]` (absent = this phone) |
 //! | 20 | `PlayResult` | 1 app_id u32; 2 granted u8; 3 reason u8 |
 //! | 21 | `PlayState` | 1 app_id u32; 2 state u8 |
 //! | 22 | `PlayStop` | 1 app_id u32 |
 //! | 23 | `InputGrant` | 1 granted u8; 2 reason u8 (optional) |
-//! | 24 | `ProofChallenge` | 1 challenge_id u64; 2 purpose u8; 3 nonce [32] |
+//! | 24 | `ProofChallenge` | 1 challenge_id u64; 2 purpose u8; 3 nonce `[32]` |
 //! | 25 | `ProofResponse` | 1 challenge_id u64; 2 signature (DER, 8..=72) |
 //! | 26 | `AdminChallengeRequest` | none |
-//! | 27 | `TvIntroduce` | 1 challenge_id; 2 signature; 3 key [32]; 4 token [16]; 5 role; 6 name (opt); 7 port u16; 8 rep: address (as `Addresses`) |
-//! | 28 | `AdminSetPolicy` | 1 challenge_id; 2 signature; 3 device [32]; 4 app_id u32; 5 view u8 (opt); 6 kinds u8 ‖ policy u8 (opt) |
-//! | 29 | `AdminForget` | 1 challenge_id; 2 signature; 3 device [32] |
+//! | 27 | `TvIntroduce` | 1 challenge_id; 2 signature; 3 key `[32]`; 4 token `[16]`; 5 role; 6 name (opt); 7 port u16; 8 rep: address (as `Addresses`) |
+//! | 28 | `AdminSetPolicy` | 1 challenge_id; 2 signature; 3 device `[32]`; 4 app_id u32; 5 view u8 (opt); 6 kinds u8 ‖ policy u8 (opt) |
+//! | 29 | `AdminForget` | 1 challenge_id; 2 signature; 3 device `[32]` |
 //! | 30 | `AdminResult` | 1 action u8; 2 code u8 |
-//! | 31 | `HomeAdd` | 1 key [32]; 2 role; 3 name (opt) |
-//! | 32 | `HomeForget` | 1 key [32] |
-//! | 33 | `HomeForgetAck` | 1 key [32] |
+//! | 31 | `HomeAdd` | 1 key `[32]`; 2 role; 3 name (opt) |
+//! | 32 | `HomeForget` | 1 key `[32]` |
+//! | 33 | `HomeForgetAck` | 1 key `[32]` |
 //! | 34 | `VideoOffer` | 1 rep (first [`MAX_DECODERS`] kept): codec u8 ‖ max_w u16 ‖ max_h u16 ‖ max_fps u8 ‖ flags u8; 2 screen w u16 ‖ h u16 (opt) |
 //! | 35 | `VideoConfig` | 1 stream_id; 2 codec; 3 width u16; 4 height u16; 5 fps; 6 rep: codec config chunk (total ≤ [`MAX_CODEC_CONFIG`]) |
 //! | 36 | `KeyframeRequest` | 1 stream_id |
-//! | 37 | `FlowOpen` | 1 flow_id u32; 2 kind u8; 3 source [32]; 4 sink [32] |
+//! | 37 | `FlowOpen` | 1 flow_id u32; 2 kind u8; 3 source `[32]`; 4 sink `[32]` |
 //! | 38 | `FlowClose` | 1 flow_id u32; 2 reason u8 |
 //! | 39 | `PathSwitch` | 1 flow_id u32; 2 op u8; 3 path (opt); 4 reason u8 (opt) |
 //! | 40 | `PathArrived` | 1 flow_id u32; 2 path |
-//! | 41 | `PathReport` | 1 peer [32]; 2 rep (first [`MAX_REPORT_PATHS`] kept): flags u8 ‖ replies u16 ‖ lost u16 ‖ loss‰ u16 ‖ p95 µs u32 ‖ jitter µs u32 ‖ kbps u32 ‖ path |
+//! | 41 | `PathReport` | 1 peer `[32]`; 2 rep (first [`MAX_REPORT_PATHS`] kept): flags u8 ‖ replies u16 ‖ lost u16 ‖ loss‰ u16 ‖ p95 µs u32 ‖ jitter µs u32 ‖ kbps u32 ‖ path |
 //!
 //! A path value is `kind u8` (0 USB cable, 1 same LAN, 2 PC hotspot, 3 Wi‑Fi Direct, 4 internet
-//! relay, 5 through a device + its key [32]). A report entry whose kind is unknown is skipped.
+//! relay, 5 through a device + its key `[32]`). A report entry whose kind is unknown is skipped.
 
 use std::fmt;
 use std::net::IpAddr;
