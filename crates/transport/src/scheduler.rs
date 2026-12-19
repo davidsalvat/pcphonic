@@ -169,6 +169,161 @@ impl VideoQueue {
     }
 }
 
+/// `bits_per_second` clamped to [`MIN_VIDEO_RATE_BPS`]`..=`[`MAX_VIDEO_RATE_BPS`].
+pub fn clamp_rate(bits_per_second: u64) -> u64 {
+    bits_per_second.clamp(MIN_VIDEO_RATE_BPS, MAX_VIDEO_RATE_BPS)
+}
+
+/// Microseconds per second: tokens are kept in bytes × this, so no fraction is lost on refill.
+const SCALE: u128 = 1_000_000;
+
+/// The video token bucket, in bytes. It fills at [`PACE_PERCENT`] of the target bitrate and holds
+/// at most `depth()` bytes: [`DEPTH_MIN_US`] of pace, deepened up to [`DEPTH_MAX_US`] when the
+/// timer wakes the pacer late, and never less than two full datagrams.
+pub(crate) struct TokenBucket {
+    /// Pace in bytes per second.
+    pace: u64,
+    /// Tokens in bytes × [`SCALE`].
+    tokens: u128,
+    /// Depth in bytes.
+    depth: u64,
+    last_us: u64,
+    late_max_us: u64,
+}
+
+impl TokenBucket {
+    /// A full bucket at `rate_bps` (clamped).
+    pub(crate) fn new(rate_bps: u64, now_us: u64) -> Self {
+        let mut b = Self {
+            pace: 0,
+            tokens: 0,
+            depth: 0,
+            last_us: now_us,
+            late_max_us: 0,
+        };
+        b.set_rate(rate_bps);
+        b.tokens = u128::from(b.depth) * SCALE;
+        b
+    }
+
+    /// Changes the target bitrate (clamped); tokens above the new depth are cut.
+    pub(crate) fn set_rate(&mut self, rate_bps: u64) {
+        let pace = u128::from(clamp_rate(rate_bps)) * u128::from(PACE_PERCENT) / 100 / 8;
+        self.pace = u64::try_from(pace).unwrap_or(u64::MAX);
+        self.update_depth();
+    }
+
+    fn update_depth(&mut self) {
+        let depth_us = self
+            .late_max_us
+            .saturating_mul(2)
+            .clamp(DEPTH_MIN_US, DEPTH_MAX_US);
+        let bytes = u128::from(self.pace) * u128::from(depth_us) / SCALE;
+        let floor = 2 * VIDEO_ALLOWANCE as u64;
+        self.depth = u64::try_from(bytes).unwrap_or(u64::MAX).max(floor);
+        self.tokens = self.tokens.min(u128::from(self.depth) * SCALE);
+    }
+
+    /// Adds the tokens earned since the last refill. A clock that stands still or goes back
+    /// earns nothing.
+    pub(crate) fn refill(&mut self, now_us: u64) {
+        if now_us <= self.last_us {
+            return;
+        }
+        let earned = u128::from(self.pace) * u128::from(now_us - self.last_us);
+        self.last_us = now_us;
+        self.tokens = self
+            .tokens
+            .saturating_add(earned)
+            .min(u128::from(self.depth) * SCALE);
+    }
+
+    /// Spends `len` bytes if the bucket holds them.
+    pub(crate) fn try_take(&mut self, len: usize) -> bool {
+        let need = len as u128 * SCALE;
+        if self.tokens < need {
+            return false;
+        }
+        self.tokens -= need;
+        true
+    }
+
+    /// When the bucket will hold `len` bytes (µs, on the clock of the last refill).
+    pub(crate) fn ready_at(&self, len: usize) -> u64 {
+        let need = len as u128 * SCALE;
+        let missing = need.saturating_sub(self.tokens);
+        let pace = u128::from(self.pace.max(1));
+        let wait = missing.div_ceil(pace);
+        self.last_us
+            .saturating_add(u64::try_from(wait).unwrap_or(u64::MAX))
+    }
+
+    /// Records how late a timer woke the pacer; the depth follows the recent worst case.
+    pub(crate) fn note_lateness(&mut self, late_us: u64) {
+        self.late_max_us = late_us.max(self.late_max_us - self.late_max_us / 8);
+        self.update_depth();
+    }
+
+    pub(crate) fn depth(&self) -> u64 {
+        self.depth
+    }
+
+    /// Whole bytes in the bucket.
+    pub(crate) fn tokens(&self) -> u64 {
+        u64::try_from(self.tokens / SCALE).unwrap_or(u64::MAX)
+    }
+}
+
+/// Bytes (payload + per-entry overhead) in quinn's datagram queue, from
+/// `Connection::datagram_send_buffer_space()`.
+pub(crate) fn quic_used(space: usize) -> usize {
+    QUIC_EMPTY_SPACE.saturating_sub(space)
+}
+
+/// What the pacer does next.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Step {
+    /// Hand this fragment to quinn now.
+    Send(Bytes),
+    /// quinn's queue is too full for the next fragment: wait for it to drain.
+    WaitDrain,
+    /// Not enough tokens: wait until this time (µs).
+    WaitTokens { until_us: u64 },
+    /// Nothing queued.
+    Idle,
+}
+
+/// The pacer's decision, without I/O or clocks.
+pub(crate) struct PacerCore {
+    pub(crate) bucket: TokenBucket,
+}
+
+impl PacerCore {
+    pub(crate) fn new(rate_bps: u64, now_us: u64) -> Self {
+        Self {
+            bucket: TokenBucket::new(rate_bps, now_us),
+        }
+    }
+
+    /// The next step at `now_us` with `quic_used` bytes in quinn's datagram queue. The drain
+    /// check comes before the tokens, so tokens are never spent on a fragment quinn cannot take.
+    pub(crate) fn step(&mut self, now_us: u64, quic_used: usize, q: &mut VideoQueue) -> Step {
+        self.bucket.refill(now_us);
+        let Some(len) = q.front_len() else {
+            return Step::Idle;
+        };
+        if quic_used.saturating_add(len) > VIDEO_ALLOWANCE {
+            return Step::WaitDrain;
+        }
+        if !self.bucket.try_take(len) {
+            return Step::WaitTokens {
+                until_us: self.bucket.ready_at(len),
+            };
+        }
+        q.pop().map_or(Step::Idle, Step::Send)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -305,5 +460,164 @@ mod tests {
             }
         );
         assert_eq!(q.len(), 2);
+    }
+
+    /// A bucket at `rate` emptied at t = 0.
+    fn empty_bucket(rate: u64) -> TokenBucket {
+        let mut b = TokenBucket::new(rate, 0);
+        let all = usize::try_from(b.tokens()).unwrap();
+        assert!(b.try_take(all));
+        assert_eq!(b.tokens(), 0);
+        b
+    }
+
+    #[test]
+    fn pace_rate_is_125_percent_of_target() {
+        let mut b = empty_bucket(10_000_000);
+        b.refill(1_000);
+        assert_eq!(b.tokens(), 1_562);
+        // Fractions of a byte are kept, not lost on every refill.
+        let mut b = empty_bucket(10_000_000);
+        for t in 1..=1_000 {
+            b.refill(t);
+        }
+        assert_eq!(b.tokens(), 1_562);
+    }
+
+    #[test]
+    fn bucket_starts_full_and_caps_at_depth() {
+        let mut b = TokenBucket::new(20_000_000, 0);
+        assert_eq!(b.depth(), 6_250);
+        assert_eq!(b.tokens(), 6_250);
+        b.refill(1_000_000);
+        assert_eq!(b.tokens(), 6_250);
+    }
+
+    #[test]
+    fn depth_never_below_two_datagrams() {
+        assert_eq!(TokenBucket::new(1_000_000, 0).depth(), 2_400);
+    }
+
+    #[test]
+    fn ready_at_is_exact() {
+        let b = empty_bucket(10_000_000);
+        assert_eq!(b.ready_at(1_200), 768);
+        let b = TokenBucket::new(10_000_000, 5);
+        assert_eq!(b.ready_at(1_200), 5);
+    }
+
+    #[test]
+    fn late_wakes_deepen_the_bucket_up_to_one_frame() {
+        let mut b = TokenBucket::new(20_000_000, 0);
+        b.note_lateness(15_600);
+        assert_eq!(b.depth(), 50_000);
+        for _ in 0..40 {
+            b.note_lateness(0);
+        }
+        assert_eq!(b.depth(), 6_250);
+    }
+
+    #[test]
+    fn set_rate_cuts_tokens_to_the_new_depth() {
+        let mut b = TokenBucket::new(40_000_000, 0);
+        assert_eq!(b.tokens(), 12_500);
+        b.set_rate(10_000_000);
+        assert_eq!(b.depth(), 3_125);
+        assert_eq!(b.tokens(), 3_125);
+    }
+
+    #[test]
+    fn rate_is_clamped() {
+        assert_eq!(clamp_rate(0), MIN_VIDEO_RATE_BPS);
+        assert_eq!(clamp_rate(u64::MAX), MAX_VIDEO_RATE_BPS);
+        let mut b = TokenBucket::new(u64::MAX, 0);
+        b.note_lateness(u64::MAX);
+        b.refill(u64::MAX);
+        assert_eq!(b.tokens(), b.depth());
+        let mut b = TokenBucket::new(0, 0);
+        assert!(b.try_take(2_400));
+        assert!(b.ready_at(1_200) > 0);
+    }
+
+    #[test]
+    fn refill_ignores_clock_standing_still() {
+        let mut b = empty_bucket(10_000_000);
+        b.refill(1_000);
+        b.refill(1_000);
+        assert_eq!(b.tokens(), 1_562);
+        b.refill(500);
+        assert_eq!(b.tokens(), 1_562);
+        b.refill(1_001);
+        assert_eq!(b.tokens(), 1_564);
+    }
+
+    #[test]
+    fn quic_used_of_empty_and_one_entry() {
+        assert_eq!(quic_used(QUIC_EMPTY_SPACE), 0);
+        assert_eq!(
+            quic_used(QUIC_EMPTY_SPACE - 1_000 - QUIC_ENTRY_OVERHEAD),
+            1_032
+        );
+        assert_eq!(quic_used(usize::MAX), 0);
+    }
+
+    fn core(rate: u64) -> PacerCore {
+        PacerCore::new(rate, 0)
+    }
+
+    #[test]
+    fn idle_when_queue_empty() {
+        let mut q = VideoQueue::new();
+        assert_eq!(core(10_000_000).step(0, 0, &mut q), Step::Idle);
+    }
+
+    #[test]
+    fn waits_for_drain_when_quinn_holds_a_mic_frame() {
+        let mut q = VideoQueue::new();
+        q.push(1, fragn(1_150));
+        let mut c = core(10_000_000);
+        let before = c.bucket.tokens();
+        assert_eq!(
+            c.step(0, 985 + QUIC_ENTRY_OVERHEAD, &mut q),
+            Step::WaitDrain
+        );
+        // Tokens are not spent on a datagram that cannot be handed to quinn.
+        assert_eq!(c.bucket.tokens(), before);
+        assert_eq!(q.len(), 1);
+    }
+
+    #[test]
+    fn sends_when_quinn_empty_and_tokens_available() {
+        let mut q = VideoQueue::new();
+        q.push(1, fragn(1_150));
+        let mut c = core(10_000_000);
+        let before = c.bucket.tokens();
+        assert_eq!(c.step(0, 0, &mut q), Step::Send(fragn(1_150)));
+        assert_eq!(c.bucket.tokens(), before - 1_150);
+        assert_eq!(q.len(), 0);
+    }
+
+    #[test]
+    fn waits_for_tokens_with_exact_deadline() {
+        let mut q = VideoQueue::new();
+        q.push(1, fragn(1_200));
+        let mut c = PacerCore {
+            bucket: empty_bucket(10_000_000),
+        };
+        assert_eq!(c.step(0, 0, &mut q), Step::WaitTokens { until_us: 768 });
+        assert_eq!(c.step(768, 0, &mut q), Step::Send(fragn(1_200)));
+    }
+
+    #[test]
+    fn never_admits_a_second_video_datagram() {
+        let mut q = VideoQueue::new();
+        q.push(1, fragn(600));
+        q.push(1, fragn(600));
+        let mut c = core(10_000_000);
+        assert_eq!(c.step(0, 0, &mut q), Step::Send(fragn(600)));
+        assert_eq!(
+            c.step(1, 600 + QUIC_ENTRY_OVERHEAD, &mut q),
+            Step::WaitDrain
+        );
     }
 }
