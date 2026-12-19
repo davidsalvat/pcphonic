@@ -141,9 +141,10 @@ impl Renderer {
     where
         T: SizedSample + FromSample<i16>,
     {
-        self.health.on_callback(out.len() / self.channels);
         let ts = info.timestamp();
         let callback_us = clock::instant_us(ts.callback);
+        self.health
+            .on_callback_at(out.len() / self.channels, callback_us);
         let latency_us = clock::instant_us(ts.playback).saturating_sub(callback_us);
         self.render(out, callback_us, latency_us);
     }

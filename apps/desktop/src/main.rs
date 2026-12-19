@@ -88,7 +88,7 @@ fn main() -> ExitCode {
         Command::Phones { action } => data_dir(&cli).and_then(|d| phones_command(&d, action)),
         Command::Reset => data_dir(&cli).and_then(|d| reset(&d)),
         Command::VoiceFile(args) => voice_file::run(args),
-        Command::Soak(args) => soak::soak(args, &stop),
+        Command::Soak(args) => data_dir(&cli).and_then(|d| soak::soak(args, &d, &stop)),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

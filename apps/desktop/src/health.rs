@@ -7,6 +7,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use cpal::ErrorKind;
+use pcphonic_engine::stats::Histogram;
+
+use crate::devices::REQUIRED_RATE;
 
 /// Every kind we can store; index + 1 is the stored code (0 = none).
 const KINDS: [ErrorKind; 14] = [
@@ -39,6 +42,32 @@ fn is_fatal(kind: ErrorKind) -> bool {
     !matches!(kind, ErrorKind::RealtimeDenied | ErrorKind::Xrun)
 }
 
+/// Long output-callback intervals whose time is kept; the count goes on past it.
+pub const LONG_LOG: usize = 256;
+
+/// Fixed slots for the times of long intervals (allocated once, written from the callback).
+#[derive(Debug)]
+struct LongLog(Box<[AtomicU64]>);
+
+impl Default for LongLog {
+    fn default() -> Self {
+        Self((0..LONG_LOG).map(|_| AtomicU64::new(0)).collect())
+    }
+}
+
+/// Output-callback intervals over a stretch (see [`StreamHealth::take_intervals`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Intervals {
+    pub count: u64,
+    pub p50_us: u64,
+    pub p99_us: u64,
+    pub max_us: u64,
+    /// Intervals longer than 1.5 x the previous callback's own length.
+    pub long: u64,
+    /// When the first [`LONG_LOG`] long intervals ended (callback time, PC clock).
+    pub long_at_us: Vec<u64>,
+}
+
 #[derive(Debug, Default)]
 pub struct StreamHealth {
     errors: AtomicU64,
@@ -47,6 +76,11 @@ pub struct StreamHealth {
     callbacks: AtomicU64,
     first_frames: AtomicU64,
     last_frames: AtomicU64,
+    /// Time of the latest timed callback + 1 (0 = none yet).
+    last_at_us: AtomicU64,
+    intervals: Histogram,
+    long_intervals: AtomicU64,
+    long_log: LongLog,
 }
 
 impl StreamHealth {
@@ -71,6 +105,47 @@ impl StreamHealth {
             self.first_frames.store(frames, Ordering::Relaxed);
         }
         self.last_frames.store(frames, Ordering::Relaxed);
+    }
+
+    /// From an output data callback that knows its own time (`now_us`, PC clock): as
+    /// [`on_callback`](Self::on_callback), plus the interval since the previous callback.
+    /// Real-time safe: atomics only.
+    pub fn on_callback_at(&self, frames: usize, now_us: u64) {
+        let prev_frames = self.last_frames.load(Ordering::Relaxed);
+        let prev_at = self
+            .last_at_us
+            .swap(now_us.saturating_add(1), Ordering::Relaxed);
+        self.on_callback(frames);
+        if prev_at == 0 {
+            return;
+        }
+        let interval = now_us.saturating_sub(prev_at - 1);
+        self.intervals.record(interval);
+        // The gap after a callback is nominally that callback's own length.
+        let nominal = prev_frames * 1_000_000 / u64::from(REQUIRED_RATE);
+        if interval * 2 > nominal * 3 {
+            let i = self.long_intervals.fetch_add(1, Ordering::Relaxed);
+            if let Some(slot) = usize::try_from(i).ok().and_then(|i| self.long_log.0.get(i)) {
+                slot.store(now_us, Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// Callback intervals since the last take (100 us resolution, exact maximum), and starts over.
+    pub fn take_intervals(&self) -> Intervals {
+        let p = self.intervals.take();
+        let long = self.long_intervals.swap(0, Ordering::Relaxed);
+        Intervals {
+            count: p.count,
+            p50_us: p.p50_us,
+            p99_us: p.p99_us,
+            max_us: p.max_us,
+            long,
+            long_at_us: self.long_log.0[..usize::try_from(long).unwrap_or(LONG_LOG).min(LONG_LOG)]
+                .iter()
+                .map(|a| a.load(Ordering::Relaxed))
+                .collect(),
+        }
     }
 
     /// The error that stopped the stream, if any.
@@ -147,6 +222,23 @@ mod tests {
                 assert_eq!(h.fatal(), Some(k));
             }
         }
+    }
+
+    #[test]
+    fn callback_intervals_are_measured() {
+        let h = StreamHealth::default();
+        // 480-frame callbacks every 10 ms, one 21 ms late, one 14 ms (not over 1.5x).
+        for t in [0, 10_000, 20_000, 41_000, 51_000, 65_000, 75_000] {
+            h.on_callback_at(480, 1_000_000 + t);
+        }
+        let i = h.take_intervals();
+        assert_eq!(i.count, 6, "intervals between 7 callbacks");
+        assert_eq!(i.max_us, 21_000);
+        assert_eq!(i.p50_us, 10_000);
+        assert_eq!(i.long, 1, "only 21 ms is over 1.5 x 10 ms");
+        assert_eq!(i.long_at_us, vec![1_041_000], "when the late callback ran");
+        assert_eq!(h.ring_frames(), Some(480));
+        assert_eq!(h.take_intervals().count, 0, "take starts over");
     }
 
     #[test]

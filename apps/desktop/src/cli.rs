@@ -258,7 +258,8 @@ pub struct MeasureArgs {
     /// Where the result JSON is written.
     #[arg(long, default_value = "target/measurements")]
     pub out_dir: PathBuf,
-    /// Frames requested for the output stream instead of the default (experiment E1, `cable`).
+    /// Frames requested for the output stream instead of the default (experiment E1). `cable` only:
+    /// `acoustic` refuses it, so the speakers' stream is never resized.
     #[arg(long, hide = true, value_parser = parse_output_frames)]
     pub output_frames: Option<u32>,
 }

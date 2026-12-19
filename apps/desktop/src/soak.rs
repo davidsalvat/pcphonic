@@ -3,8 +3,9 @@
 //! The real [`Renderer`](crate::run::Renderer) plays into "CABLE Input" exactly as `run` does
 //! (same jitter buffer, playout and output stream), fed in-process by a fake phone: a thread
 //! that pushes a 440 Hz sine through `NetSide` every 10 ms on the PC clock, with the clock offset
-//! set to 0. "CABLE Output" is recorded at the same time and scanned for discontinuities; each
-//! one is a dropout somewhere between the playout and VB-CABLE. Only the two VB-CABLE endpoints
+//! set to 0. "CABLE Output" is recorded at the same time and scanned for discontinuities: each
+//! break is placed and classified, next to the output-callback intervals and the capture
+//! timestamps, so its origin can be narrowed down. Only the two VB-CABLE endpoints
 //! are opened (never the speakers), and no VB-CABLE driver setting is touched.
 //!
 //! The voice chain is not in the path (`voice: None`): its noise removal treats a steady tone as
@@ -26,10 +27,12 @@ use pcphonic_proto::wire::{AudioHeader, MAX_DATAGRAM, SAMPLE_RATE, encode_audio}
 use rtrb::RingBuffer;
 
 use crate::cli::SoakArgs;
-use crate::clock::PcClock;
+use crate::clock::{self, PcClock};
 use crate::devices;
 use crate::health::StreamHealth;
+use crate::instance::InstanceLock;
 use crate::measure::{self, Block, Recorder};
+use crate::paths::DataDir;
 use crate::report;
 use crate::run::{self, CAPACITY_FRAMES, CORRECTION_INTERVAL, FRAME_LEN};
 
@@ -65,15 +68,82 @@ const SPIN: Duration = Duration::from_millis(1);
 /// [`STEP_FACTOR`] × the sine's largest step, or a stretch of [`FLAT_RUN`] near-silent samples,
 /// starts one; events within [`MERGE_SAMPLES`] of the previous one (or inside one silent stretch)
 /// belong to it.
+///
+/// Each break is kept with its position (samples since the scan started) and its kind, decided
+/// over the [`CLASSIFY_SAMPLES`] after it starts. Separately, a change of the tone's level by more
+/// than [`LEVEL_TOLERANCE`] over a 10 ms block without a break (a fade: Windows ducking, a volume
+/// change) is kept as a level shift; it is not a break.
 #[derive(Debug, Clone)]
 pub struct Discontinuities {
+    peak: f32,
     threshold: f32,
     flat_level: f32,
     last: Option<f32>,
     flat: usize,
     hold: usize,
     count: u64,
+    pos: u64,
+    open: Option<Open>,
+    breaks: Vec<Break>,
+    block_peak: f32,
+    block_left: usize,
+    block_had_event: bool,
+    /// Peak of the last 10 ms block without an event: the level a break is judged against.
+    level: f32,
+    shifted: bool,
+    level_shifts: Vec<u64>,
 }
+
+/// What a break looks like in the recording.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BreakKind {
+    /// The tone stopped (silence where it should be).
+    Gap,
+    /// A jump inside the tone at its normal level (samples missing or repeated).
+    Step,
+    /// A sudden change of the tone's level.
+    LevelJump,
+}
+
+impl BreakKind {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Gap => "gap",
+            Self::Step => "step",
+            Self::LevelJump => "level_jump",
+        }
+    }
+}
+
+/// One break: where it started (samples since the scan started) and its kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Break {
+    pub at: u64,
+    pub kind: BreakKind,
+}
+
+/// A break whose kind is still being decided.
+#[derive(Debug, Clone, Copy)]
+struct Open {
+    at: u64,
+    gap: bool,
+    /// The tone's level just before the break.
+    before: f32,
+    peak: f32,
+    left: usize,
+}
+
+/// Samples after a break's start over which its kind is decided (two periods of the tone).
+const CLASSIFY_SAMPLES: usize = 240;
+/// A level more than this fraction away from the reference peak is a different level.
+const LEVEL_TOLERANCE: f32 = 0.2;
+/// Whether `level` is more than [`LEVEL_TOLERANCE`] away from `reference`.
+fn differs(level: f32, reference: f32) -> bool {
+    reference > 0.0 && (level / reference - 1.0).abs() > LEVEL_TOLERANCE
+}
+
+/// At most this many breaks and level shifts are kept (the counts go on).
+const MAX_KEPT: usize = 10_000;
 
 impl Discontinuities {
     /// For a sine of `freq_hz` at `rate` Hz whose recorded peak is `peak`.
@@ -81,40 +151,127 @@ impl Discontinuities {
         let max_step =
             2.0 * f64::from(peak) * (std::f64::consts::PI * freq_hz / f64::from(rate.max(1))).sin();
         Self {
+            peak,
             threshold: STEP_FACTOR * max_step as f32,
             flat_level: FLAT_LEVEL * peak,
             last: None,
             flat: 0,
             hold: 0,
             count: 0,
+            pos: 0,
+            open: None,
+            breaks: Vec::new(),
+            block_peak: 0.0,
+            block_left: MERGE_SAMPLES,
+            block_had_event: false,
+            level: peak,
+            shifted: false,
+            level_shifts: Vec::new(),
         }
+    }
+
+    fn off_level(&self, peak: f32) -> bool {
+        differs(peak, self.peak)
     }
 
     pub fn push(&mut self, samples: &[f32]) {
         for &x in samples {
-            let mut event = self
+            let step = self
                 .last
                 .is_some_and(|prev| (x - prev).abs() > self.threshold);
+            let mut flat_event = false;
             if x.abs() <= self.flat_level {
                 self.flat += 1;
                 // The whole silent stretch keeps the event open, however long it is.
-                event |= self.flat >= FLAT_RUN;
+                flat_event = self.flat >= FLAT_RUN;
             } else {
                 self.flat = 0;
             }
             self.hold = self.hold.saturating_sub(1);
-            if event {
+            if step || flat_event {
+                self.block_had_event = true;
                 if self.hold == 0 {
                     self.count += 1;
+                    self.open = Some(Open {
+                        at: self.pos,
+                        gap: false,
+                        before: self.level,
+                        peak: 0.0,
+                        left: CLASSIFY_SAMPLES,
+                    });
+                }
+                if flat_event && let Some(o) = &mut self.open {
+                    o.gap = true;
                 }
                 self.hold = MERGE_SAMPLES;
             }
+            if let Some(o) = &mut self.open {
+                o.peak = o.peak.max(x.abs());
+                o.left -= 1;
+                if o.left == 0 {
+                    self.close();
+                }
+            }
+            self.block_peak = self.block_peak.max(x.abs());
+            self.block_left -= 1;
+            if self.block_left == 0 {
+                if !self.block_had_event && self.open.is_none() {
+                    self.level = self.block_peak;
+                    let off = self.off_level(self.block_peak);
+                    if off && !self.shifted {
+                        self.shifted = true;
+                        if self.level_shifts.len() < MAX_KEPT {
+                            self.level_shifts.push(self.pos + 1 - MERGE_SAMPLES as u64);
+                        }
+                    } else if !off {
+                        self.shifted = false;
+                    }
+                }
+                self.block_peak = 0.0;
+                self.block_left = MERGE_SAMPLES;
+                self.block_had_event = false;
+            }
             self.last = Some(x);
+            self.pos += 1;
         }
+    }
+
+    /// Decides the kind of the open break (if any) from what followed it.
+    fn close(&mut self) {
+        let Some(o) = self.open.take() else {
+            return;
+        };
+        let kind = if o.gap {
+            BreakKind::Gap
+        } else if differs(o.peak, o.before) {
+            BreakKind::LevelJump
+        } else {
+            BreakKind::Step
+        };
+        // Whatever level the break left is accounted for by the break itself.
+        self.shifted = self.off_level(o.peak);
+        if self.breaks.len() < MAX_KEPT {
+            self.breaks.push(Break { at: o.at, kind });
+        }
+    }
+
+    /// End of the recording: a break still being classified is decided from what there is.
+    pub fn finish(&mut self) {
+        self.close();
     }
 
     pub fn count(&self) -> u64 {
         self.count
+    }
+
+    /// The breaks whose kind is decided (a break in its last [`CLASSIFY_SAMPLES`] is not yet).
+    pub fn breaks(&self) -> &[Break] {
+        &self.breaks
+    }
+
+    /// Where the tone's level changed without a break (block start, samples since the scan began).
+    pub fn level_shifts(&self) -> &[u64] {
+        &self.level_shifts
     }
 }
 
@@ -129,6 +286,58 @@ pub fn count_discontinuities(samples: &[f32], freq_hz: f64, rate: u32) -> u64 {
     let mut d = Discontinuities::new(peak, freq_hz, rate);
     d.push(samples);
     d.count()
+}
+
+/// Two capture blocks whose timestamps differ from their sample distance by more than this are
+/// a jump in the capture stream (a hole or a clock step WASAPI did not flag).
+const CAPTURE_JUMP_US: u64 = 2_000;
+
+/// Capture-side timing over the blocks that start at or after a sample index.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct CaptureTiming {
+    /// Sample index of each block whose timestamp jumped.
+    pub jumps_at: Vec<u64>,
+    /// Largest difference between a block's timestamp step and its sample distance.
+    pub max_deviation_us: u64,
+}
+
+/// Checks each block's timestamp against the previous block's plus the samples between them.
+pub fn capture_timing(blocks: &[Block], from: u64) -> CaptureTiming {
+    let mut t = CaptureTiming::default();
+    for pair in blocks.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        if b.index < from || b.index <= a.index {
+            continue;
+        }
+        let expected = clock::frames_us(b.index - a.index, SAMPLE_RATE);
+        let dev = b.capture_us.abs_diff(a.capture_us + expected);
+        t.max_deviation_us = t.max_deviation_us.max(dev);
+        if dev > CAPTURE_JUMP_US {
+            t.jumps_at.push(b.index);
+        }
+    }
+    t
+}
+
+/// A break is looked up against long output callbacks up to this long before it: the tone goes
+/// through the output's own buffer and VB-CABLE before it is recorded (about 110 ms here).
+const LONG_CALLBACK_WINDOW_US: u64 = 500_000;
+
+/// Milliseconds from the latest long output callback at or before `t_us` (within
+/// [`LONG_CALLBACK_WINDOW_US`]) to `t_us`.
+pub fn after_long_ms(long_at_us: &[u64], t_us: u64) -> Option<f64> {
+    long_at_us
+        .iter()
+        .filter(|&&at| at <= t_us && t_us - at <= LONG_CALLBACK_WINDOW_US)
+        .max()
+        .map(|&at| (t_us - at) as f64 / 1000.0)
+}
+
+/// PC time of recorded sample `index`, from the block that starts at or before it.
+pub fn time_at(blocks: &[Block], index: u64) -> Option<u64> {
+    let k = blocks.partition_point(|b| b.index <= index);
+    let b = blocks.get(k.checked_sub(1)?)?;
+    Some(b.capture_us + clock::frames_us(index - b.index, SAMPLE_RATE))
 }
 
 /// Sample `k` of the test tone as `i16`.
@@ -246,10 +455,17 @@ enum Scan {
     Counting(Discontinuities),
 }
 
-pub fn soak(args: &SoakArgs, stop: &Arc<AtomicBool>) -> anyhow::Result<()> {
+pub fn soak(args: &SoakArgs, dir: &DataDir, stop: &Arc<AtomicBool>) -> anyhow::Result<()> {
     // VB-CABLE on both ends at 48 kHz, by name, or a setup error (exit code 2) before anything
     // is opened. Nothing else is ever opened.
     let devs = run::check_devices()?;
+    // Not alongside `run`/`pair` on the same data folder: both would play into CABLE Input.
+    let _instance = InstanceLock::acquire(dir)?;
+    println!(
+        "soak: plays a steady tone into \"{}\". Leave any voice call that uses \"{}\" as its \
+         microphone first: the others in the call would hear it.",
+        devs.out_name, devs.cap_name
+    );
     let unix = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |t| t.as_secs());
@@ -306,6 +522,10 @@ pub fn soak(args: &SoakArgs, stop: &Arc<AtomicBool>) -> anyhow::Result<()> {
     let target = u64::from(args.minutes) * 60 * u64::from(SAMPLE_RATE);
     let mut scan = Scan::Waiting;
     let mut scanned: u64 = 0;
+    // Every capture block (its timestamp map), and samples taken from the ring so far.
+    let mut blocks: Vec<Block> = Vec::with_capacity(target as usize / 480 + 4_096);
+    let mut popped: u64 = 0;
+    let mut count_from: u64 = 0;
     let mut start = Counters::default();
     let mut chunk: Vec<f32> = Vec::with_capacity(RING_SAMPLES);
     let mut last_input = Instant::now();
@@ -315,11 +535,15 @@ pub fn soak(args: &SoakArgs, stop: &Arc<AtomicBool>) -> anyhow::Result<()> {
             break Ok(());
         }
         thread::sleep(POLL);
-        while blocks_rx.pop().is_ok() {}
+        while let Ok(b) = blocks_rx.pop() {
+            blocks.push(b);
+        }
+        let chunk_base = popped;
         chunk.clear();
         while let Ok(s) = samples_rx.pop() {
             chunk.push(s);
         }
+        popped += chunk.len() as u64;
         if chunk.is_empty() {
             if last_input.elapsed() > NO_INPUT_TIMEOUT {
                 break Err(anyhow::anyhow!(
@@ -359,6 +583,8 @@ pub fn soak(args: &SoakArgs, stop: &Arc<AtomicBool>) -> anyhow::Result<()> {
                     if *left == 0 {
                         let peak = *peak;
                         println!("soak: tone found (recorded peak {peak:.3}); counting");
+                        count_from = chunk_base + (chunk.len() - rest.len()) as u64;
+                        let _ = output.health.take_intervals();
                         start = Counters::read(&stats, &output.health, &in_health);
                         // Output latency over the counted stretch only.
                         let _ = stats.output.take();
@@ -392,20 +618,49 @@ pub fn soak(args: &SoakArgs, stop: &Arc<AtomicBool>) -> anyhow::Result<()> {
     // dropout), then stop the recording, the phone and the output, in that order.
     let end = Counters::read(&stats, &output.health, &in_health);
     let latency = stats.output.snapshot();
+    let intervals = output.health.take_intervals();
     drop(in_stream);
+    while let Ok(b) = blocks_rx.pop() {
+        blocks.push(b);
+    }
     phone_stop.store(true, Ordering::Relaxed);
-    let phone = phone.join().unwrap_or_default();
+    let phone = phone.join();
     let ring_frames = output.health.ring_frames();
     let callback_frames = output.health.callback_frames();
     let buffer = format!("{:?}", output.stream_cfg.buffer_size);
     let realtime_denied = output.health.realtime_denied();
     drop(output);
     result?;
-    let Scan::Counting(d) = scan else {
+    // A panicking phone must not read as a punctual one.
+    let Ok(phone) = phone else {
+        bail!("the fake phone thread failed; the run is not valid");
+    };
+    let Scan::Counting(mut d) = scan else {
         bail!("the tone never reached \"{}\"", devs.cap_name);
     };
+    d.finish();
     let c = end.since(start);
     let seconds = scanned as f64 / f64::from(SAMPLE_RATE);
+    let secs = |at: u64| (at as f64 / f64::from(SAMPLE_RATE) * 1000.0).round() / 1000.0;
+    let capture = capture_timing(&blocks, count_from);
+    let breaks: Vec<serde_json::Value> = d
+        .breaks()
+        .iter()
+        .map(|b| {
+            let at_us = time_at(&blocks, count_from + b.at);
+            serde_json::json!({
+                "offset_s": secs(b.at),
+                "kind": b.kind.name(),
+                "after_long_callback_ms": at_us.and_then(|t| after_long_ms(&intervals.long_at_us, t)),
+            })
+        })
+        .collect();
+    let level_shifts: Vec<f64> = d.level_shifts().iter().map(|&at| secs(at)).collect();
+    let capture_jumps: Vec<f64> = capture
+        .jumps_at
+        .iter()
+        .map(|&i| secs(i.saturating_sub(count_from)))
+        .collect();
 
     println!(
         "soak: {:.1} min scanned | discontinuities {} | silence frames {} | stream errors {} | \
@@ -417,6 +672,17 @@ pub fn soak(args: &SoakArgs, stop: &Arc<AtomicBool>) -> anyhow::Result<()> {
         latency.p50_us,
         latency.p99_us,
         ring_frames
+    );
+    println!(
+        "soak: output callbacks every p50 {} us p99 {} us max {} us, {} over 1.5x their period | \
+         capture timestamp jumps {} (max {} us) | level shifts {}",
+        intervals.p50_us,
+        intervals.p99_us,
+        intervals.max_us,
+        intervals.long,
+        capture.jumps_at.len(),
+        capture.max_deviation_us,
+        level_shifts.len()
     );
     fs::create_dir_all(&args.out_dir)
         .with_context(|| format!("cannot create {}", args.out_dir.display()))?;
@@ -440,6 +706,20 @@ pub fn soak(args: &SoakArgs, stop: &Arc<AtomicBool>) -> anyhow::Result<()> {
         "realtime_denied": realtime_denied,
         "silence_frames": c.silence_frames,
         "discontinuities": d.count(),
+        "breaks": breaks,
+        "level_shifts_s": level_shifts,
+        "output_callbacks": {
+            "count": intervals.count,
+            "interval_p50_us": intervals.p50_us,
+            "interval_p99_us": intervals.p99_us,
+            "interval_max_us": intervals.max_us,
+            "over_1_5x_period": intervals.long,
+        },
+        "capture_timing": {
+            "jumps": capture.jumps_at.len(),
+            "jumps_s": capture_jumps,
+            "max_deviation_us": capture.max_deviation_us,
+        },
         "playout": {
             "lost": c.lost,
             "late": c.late,
@@ -509,6 +789,57 @@ mod tests {
         assert_eq!(count_discontinuities(&x, FREQ, RATE), 1);
     }
 
+    fn kinds(d: &Discontinuities) -> Vec<(u64, BreakKind)> {
+        d.breaks().iter().map(|b| (b.at, b.kind)).collect()
+    }
+
+    #[test]
+    fn breaks_are_placed_and_classified() {
+        // A gap at 10 000, a phase skip at 30 480 and a sudden halving at a peak of the tone.
+        let mut x = sine(10_000, 0);
+        x.extend(std::iter::repeat_n(0.0, 480));
+        x.extend(sine(20_000, 10_000));
+        x.extend(sine(20_000, 30_000 + 30));
+        let mut tail = sine(20_000, 50_030);
+        let peak_at = (0..200)
+            .max_by(|&a, &b| tail[a].total_cmp(&tail[b]))
+            .unwrap();
+        for s in &mut tail[peak_at..] {
+            *s *= 0.5;
+        }
+        x.extend(tail);
+        let mut d = Discontinuities::new(0.5, FREQ, RATE);
+        d.push(&x);
+        let start_of_tail = 10_000 + 480 + 20_000 + 20_000;
+        assert_eq!(
+            kinds(&d),
+            vec![
+                (10_000, BreakKind::Gap),
+                (30_480, BreakKind::Step),
+                ((start_of_tail + peak_at) as u64, BreakKind::LevelJump),
+            ]
+        );
+        assert_eq!(d.count(), 3);
+    }
+
+    #[test]
+    fn slow_level_change_is_reported_but_not_a_break() {
+        // Windows ducking or a volume change: the tone fades to 60 % over 20 ms, no step.
+        let mut x = sine(48_000, 0);
+        let fade: Vec<f32> = sine(48_000, 48_000)
+            .iter()
+            .enumerate()
+            .map(|(i, s)| s * (1.0 - 0.4 * (i as f32 / 960.0).min(1.0)))
+            .collect();
+        x.extend(fade);
+        let mut d = Discontinuities::new(0.5, FREQ, RATE);
+        d.push(&x);
+        assert_eq!(d.count(), 0);
+        assert_eq!(d.level_shifts().len(), 1, "{:?}", d.level_shifts());
+        let at = d.level_shifts()[0];
+        assert!((48_000..48_000 + 2_000).contains(&at), "{at}");
+    }
+
     #[test]
     fn streaming_in_chunks_counts_the_same() {
         let mut x = sine(20_000, 0);
@@ -520,6 +851,51 @@ mod tests {
         }
         assert_eq!(d.count(), count_discontinuities(&x, FREQ, RATE));
         assert_eq!(d.count(), 1);
+    }
+
+    #[test]
+    fn a_break_still_being_classified_is_kept_by_finish() {
+        let mut x = sine(10_000, 0);
+        x.extend(sine(100, 10_000 + 30));
+        let mut d = Discontinuities::new(0.5, FREQ, RATE);
+        d.push(&x);
+        assert_eq!((d.count(), d.breaks().len()), (1, 0));
+        d.finish();
+        assert_eq!(kinds(&d), vec![(10_000, BreakKind::Step)]);
+    }
+
+    fn blocks(spec: &[(u64, u64)]) -> Vec<Block> {
+        spec.iter()
+            .map(|&(index, capture_us)| Block { index, capture_us })
+            .collect()
+    }
+
+    #[test]
+    fn capture_jumps_are_found_from_the_given_index() {
+        // 480-sample blocks every 10 ms; the block at 1 920 is stamped 20 ms late, and so is
+        // everything after it (a hole in the capture stream). Another jump before `from` is ignored.
+        let b = blocks(&[
+            (0, 0),
+            (480, 30_000),
+            (960, 40_000),
+            (1_440, 50_000),
+            (1_920, 80_000),
+            (2_400, 90_000),
+        ]);
+        let t = capture_timing(&b, 960);
+        assert_eq!(t.jumps_at, vec![1_920]);
+        assert_eq!(t.max_deviation_us, 20_000);
+        assert_eq!(time_at(&b, 2_000), Some(80_000 + 1_666));
+        assert_eq!(time_at(&b, 0), Some(0));
+    }
+
+    #[test]
+    fn a_break_is_tied_to_the_latest_long_callback_before_it() {
+        let long = [1_000_000, 2_000_000, 2_400_000];
+        assert_eq!(after_long_ms(&long, 2_500_000), Some(100.0));
+        assert_eq!(after_long_ms(&long, 1_400_000), Some(400.0));
+        assert_eq!(after_long_ms(&long, 1_600_000), None, "over 500 ms after");
+        assert_eq!(after_long_ms(&long, 900_000), None, "before any");
     }
 
     #[test]
