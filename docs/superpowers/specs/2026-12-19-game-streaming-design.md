@@ -1,7 +1,7 @@
 # Play a PC game on the phone: design
 
-Date: 2026-12-19. **Status: draft for the user's review. Not approved** (the user asked to review this one; the
-self-approval go-ahead for phases does not cover it).
+Date: 2026-12-19. **Status: approved by the user on 2026-12-19** (after their answers to D1–D9, §12.1). No
+implementation plan yet.
 Scope: design only. Implementation is wave 3, after the own-driver research
 (`docs/superpowers/specs/2026-12-19-own-driver-research.md`, sibling session, not written yet when this was drafted)
 and speaker mode (sibling session). No product code, no proto change, nothing captured or injected on any PC.
