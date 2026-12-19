@@ -285,7 +285,7 @@ gate new kinds). Numbers below are proposals; `/review-protocol` assigns them.
 
 ### 7.1 Video (`ModuleId::Video = 3`, PC → phone datagrams; control on the reliable stream)
 - `VideoFragment`: `stream_id u8, frame_id u32, frag_index u16, frag_count u16, fec_count u16, capture_time_us u64,
-  flags u8 (keyframe, end_of_frame), payload` — fragments sized to fit one QUIC datagram (≤ ~1150 bytes payload).
+  flags u8 (keyframe, end_of_frame), payload` — fragments sized to fit one QUIC datagram on every path (1 140 bytes payload, 1 162 with the header: see `2026-12-19-transport-video-readiness-design.md` §1).
 - `VideoReport` (phone → PC datagram, every 50–100 ms): highest frame decoded, fragments lost/recovered, decode time,
   arrival jitter — drives bitrate and FEC adaptation.
 - Control messages: `VideoOffer` (codecs and decoder limits the phone supports: max resolution, fps, low-latency

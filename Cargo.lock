@@ -1666,6 +1666,7 @@ dependencies = [
  "pcphonic-dsp",
  "pcphonic-engine",
  "pcphonic-proto",
+ "pcphonic-video",
  "quinn",
  "quinn-proto",
  "rcgen",

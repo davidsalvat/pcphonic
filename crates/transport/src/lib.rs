@@ -56,8 +56,8 @@ pub use client::{
 };
 pub use clock::{Clock, monotonic_clock};
 pub use config::{
-    Congestion, SERVER_NAME, client_config, client_config_for, server_config, server_config_for,
-    session_transport_config, transport_config,
+    BASE_MAX_DATAGRAM, Congestion, SERVER_NAME, client_config, client_config_for, server_config,
+    server_config_for, session_transport_config, transport_config,
 };
 pub use congestion::{FLOOR_WINDOW, FloorFactory};
 pub use framing::ControlStream;

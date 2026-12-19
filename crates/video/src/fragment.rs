@@ -114,8 +114,8 @@ mod tests {
     use proptest::prelude::*;
 
     #[test]
-    fn max_access_unit_is_588_796() {
-        assert_eq!(MAX_ACCESS_UNIT, 588_796);
+    fn max_access_unit_is_583_676() {
+        assert_eq!(MAX_ACCESS_UNIT, 583_676);
         assert_eq!(MAX_FRAGMENT_PAYLOAD % 2, 0);
     }
 
@@ -147,36 +147,36 @@ mod tests {
 
     #[test]
     fn validate_rules() {
-        assert_eq!(check(0, 1, 0, 1150), Err(FragmentInvalid::NoData));
-        assert_eq!(check(512, 1, 0, 1150), Ok(()));
-        assert_eq!(check(513, 1, 0, 1150), Err(FragmentInvalid::TooManyData));
-        assert_eq!(check(512, 103, 0, 1150), Ok(()));
+        assert_eq!(check(0, 1, 0, 1140), Err(FragmentInvalid::NoData));
+        assert_eq!(check(512, 1, 0, 1140), Ok(()));
+        assert_eq!(check(513, 1, 0, 1140), Err(FragmentInvalid::TooManyData));
+        assert_eq!(check(512, 103, 0, 1140), Ok(()));
         assert_eq!(
-            check(512, 104, 0, 1150),
+            check(512, 104, 0, 1140),
             Err(FragmentInvalid::TooManyParity)
         );
         // The sender never sends more parity than data (FEC ≤ 20 %).
-        assert_eq!(check(2, 2, 0, 1150), Ok(()));
+        assert_eq!(check(2, 2, 0, 1140), Ok(()));
         assert_eq!(check(1, 2, 0, 1), Err(FragmentInvalid::TooManyParity));
-        assert_eq!(check(10, 2, 11, 1150), Ok(()));
+        assert_eq!(check(10, 2, 11, 1140), Ok(()));
         assert_eq!(
-            check(10, 2, 12, 1150),
+            check(10, 2, 12, 1140),
             Err(FragmentInvalid::IndexOutOfRange)
         );
-        assert_eq!(check(10, 2, 0, 1150), Ok(()));
-        assert_eq!(check(10, 2, 0, 1151), Err(FragmentInvalid::PayloadTooLong));
+        assert_eq!(check(10, 2, 0, 1140), Ok(()));
+        assert_eq!(check(10, 2, 0, 1141), Err(FragmentInvalid::PayloadTooLong));
         assert_eq!(check(10, 2, 9, 1), Ok(()));
         assert_eq!(
-            check(10, 2, 10, 1149),
+            check(10, 2, 10, 1139),
             Err(FragmentInvalid::WrongPayloadLen)
         );
-        assert_eq!(check(10, 2, 8, 1149), Err(FragmentInvalid::WrongPayloadLen));
+        assert_eq!(check(10, 2, 8, 1139), Err(FragmentInvalid::WrongPayloadLen));
         assert_eq!(check(10, 2, 9, 0), Err(FragmentInvalid::EmptyPayload));
     }
 
     #[test]
     fn parity_and_total() {
-        let p = [0u8; 1150];
+        let p = [0u8; 1140];
         let f = Fragment {
             header: hdr(10, 2, 10),
             payload: &p,

@@ -26,8 +26,9 @@
 //!
 //! **Video.** The fragment layout (frame length in band, `frag_count` = data fragments, parity
 //! after them, payload lengths) is WS3's and checked by `pcphonic_video::Fragment::validate`;
-//! this format only requires a non-empty payload. With the 22-byte header a full 1 150-byte
-//! fragment is a 1 172-byte datagram: the sender checks the connection's datagram limit first.
+//! this format only requires a non-empty payload. With the 22-byte header a full 1 140-byte
+//! fragment is a 1 162-byte datagram: quinn's limit at the 1 200-byte initial MTU, so it fits every
+//! path (`pcphonic_transport::BASE_MAX_DATAGRAM`).
 //!
 //! **Input.** The phone repeats every state stream (keys, mouse, gamepad) every 100 ms while
 //! anything is held or off-neutral; the absolute pointer starts at (32768, 32768); the wheel is in

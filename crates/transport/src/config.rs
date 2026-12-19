@@ -41,6 +41,11 @@ pub const DATAGRAM_RECEIVE_BUFFER: usize = 64 * 1024;
 pub const DATAGRAM_SEND_BUFFER: usize = 4_400;
 /// Initial path MTU (QUIC's minimum); MTU discovery stays on.
 pub const INITIAL_MTU: u16 = 1_200;
+/// `Connection::max_datagram_size()` at [`INITIAL_MTU`] with quinn's 8-byte connection IDs: the
+/// datagram limit of every path, since MTU discovery never goes below the initial MTU. A full video
+/// fragment (`VIDEO_FRAGMENT_HEADER_LEN` + `pcphonic_video::MAX_FRAGMENT_PAYLOAD`) is exactly this
+/// long (pinned by `tests/video_datagram.rs`).
+pub const BASE_MAX_DATAGRAM: usize = 1_162;
 
 /// Which congestion controller the *sending* side uses (spec §2.a, decision gate).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

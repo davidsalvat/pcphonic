@@ -39,9 +39,11 @@ pub use reassembler::{
 pub use seq::{frame_distance, frame_newer, seq16_newer};
 pub use stats::{REPORT_INTERVAL_US, ReportBuilder, VideoReport};
 
-/// Payload bytes of one full fragment: fits one QUIC datagram (spec §7.1). Even, as
-/// Reed–Solomon shards must be.
-pub const MAX_FRAGMENT_PAYLOAD: usize = 1150;
+/// Payload bytes of one full fragment. With the 22-byte `VideoFragment` header that is 1 162 bytes,
+/// quinn's datagram limit at the 1 200-byte initial MTU, so every fragment fits every path from the
+/// first packet (`pcphonic_transport::BASE_MAX_DATAGRAM`, pinned by its `tests/video_datagram.rs`).
+/// Even, as Reed–Solomon shards must be.
+pub const MAX_FRAGMENT_PAYLOAD: usize = 1140;
 /// Bytes of the in-band access-unit length (`u32` little endian) at the head of a frame's block.
 pub const AU_LEN_PREFIX: usize = 4;
 /// Most data fragments in one frame.

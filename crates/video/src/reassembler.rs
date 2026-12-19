@@ -664,7 +664,7 @@ mod tests {
     fn one_more_loss_than_parity_is_lost() {
         let mut f = Fragmenter::new(0);
         let mut r = Reassembler::new(0);
-        let fs = frags(&mut f, 1, 10 * 1150 - 4, false, 10);
+        let fs = frags(&mut f, 1, 10 * 1140 - 4, false, 10);
         assert_eq!((fs[0].0.frag_count, fs[0].0.fec_count), (10, 1));
         for (i, o) in fs.iter().enumerate() {
             if i != 3 && i != 6 {

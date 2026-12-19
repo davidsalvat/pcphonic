@@ -897,9 +897,13 @@ mod tests {
         }
     }
 
-    /// Video fragment size used on `conn`: 1 150 bytes, or less if the path cannot carry it yet.
+    /// A full video fragment datagram (header + `pcphonic_video::MAX_FRAGMENT_PAYLOAD`): fits every
+    /// path (`tests/video_datagram.rs`).
     fn frag_len(conn: &Connection) -> usize {
-        1_150.min(conn.max_datagram_size().unwrap())
+        let len = pcphonic_proto::game_datagram::VIDEO_FRAGMENT_HEADER_LEN
+            + pcphonic_video::MAX_FRAGMENT_PAYLOAD;
+        assert!(len <= conn.max_datagram_size().unwrap());
+        len
     }
 
     /// Fragment `i` of video frame `frame`, `len` bytes.
