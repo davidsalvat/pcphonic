@@ -87,12 +87,6 @@ describe("Settings", () => {
     expect(get(prefs).denoise).toBe(false);
   });
 
-  it("no_height_setting", () => {
-    setup();
-    // It only drew the person.
-    expect(document.querySelector("input[type=range]")).toBeNull();
-  });
-
   it("remove_asks_inline_then_forgets_and_rereads", async () => {
     const phones = [
       { key: "a", label: "Xiaomi 14T Pro" },

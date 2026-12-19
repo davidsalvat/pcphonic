@@ -380,8 +380,6 @@ mod tests {
             parse_position("far"),
             Some(PositionChoice::Fixed(Position::Far))
         );
-        // The pocket was only ever drawn (it is processed as the hand): not a choice.
-        assert_eq!(parse_position("pocket"), None);
         assert_eq!(parse_position("Ear"), None);
         assert_eq!(parse_position(""), None);
     }

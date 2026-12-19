@@ -1,5 +1,5 @@
 <script lang="ts">
-  /* The expert view ("Mostrar números"): delay, loss, jitter and drift over the drawing, top
+  /* The expert view ("Mostrar números"): delay, loss, jitter and drift, top
      left. The only place in the window where numbers and units appear. */
   import type { Numbers } from "../bridge/types";
   import { t } from "../lib/i18n";

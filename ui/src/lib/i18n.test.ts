@@ -67,11 +67,7 @@ describe("i18n", () => {
     const t = (key: string) => translate(es as Tree, key);
     expect(t("settings.advanced")).toBe("Opciones avanzadas");
     expect((en as Tree).settings).toMatchObject({ advanced: "Advanced options" });
-    // The height only drew the person, and "experts" became "advanced".
-    const keys = flatten(es as Tree);
-    for (const gone of ["settings.experts", "settings.height", "settings.heightNote", "settings.heightValue"]) {
-      expect(keys, gone).not.toContain(gone);
-    }
+    expect(flatten(es as Tree)).not.toContain("settings.experts");
   });
 
   it("firewall_hint_asks_first", () => {

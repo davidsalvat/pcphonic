@@ -1,5 +1,5 @@
 <script lang="ts">
-  /* The pairing code as the scene: one instruction and the QR of the uri, drawn offline as a
+  /* The pairing code: one instruction and the QR of the uri, drawn offline as a
      standard dark-on-light code (modules in --bg on a --text square that includes the 4-module
      quiet zone), so every scanner reads it. The uri is a secret for a few minutes: never logged. */
   import { encode } from "uqr";

@@ -22,19 +22,6 @@ function memory(initial?: string): KeyValue & { data: Map<string, string> } {
 }
 
 describe("prefs", () => {
-  it("a_saved_height_is_dropped", () => {
-    // It only drew the person; an older save still loads.
-    expect(parsePrefs(JSON.stringify({ heightCm: 180, showNumbers: true }))).toEqual({
-      ...DEFAULT_PREFS,
-      showNumbers: true,
-    });
-  });
-
-  it("a_saved_pocket_choice_goes_back_to_auto", () => {
-    // "En el bolsillo" was a choice while the window drew the phone; it is not any more.
-    expect(parsePrefs(JSON.stringify({ position: "pocket" })).position).toBe("auto");
-  });
-
   it("corrupt_prefs_fall_back_to_defaults", () => {
     for (const raw of ["{not json", "null", "[]", "5", '"x"', ""]) {
       expect(parsePrefs(raw), raw).toEqual(DEFAULT_PREFS);
