@@ -20,7 +20,7 @@ pub enum FragmentError {
     Fec(FecError),
 }
 
-/// Data fragments for an access unit of `au_len` bytes: `ceil((au_len + 4) / 1150)`.
+/// Data fragments for an access unit of `au_len` bytes: `ceil((au_len + 4) / 1140)`.
 pub fn data_fragment_count(au_len: usize) -> usize {
     (au_len + AU_LEN_PREFIX).div_ceil(S)
 }
@@ -33,7 +33,7 @@ pub struct Fragmenter {
 }
 
 impl Fragmenter {
-    /// Allocates the `(512 + 103) × 1150`-byte arena and warms up the encoder.
+    /// Allocates the `(512 + 103) × 1140`-byte arena and warms up the encoder.
     pub fn new(stream_id: u8) -> Self {
         Self {
             stream_id,
@@ -154,9 +154,9 @@ mod tests {
 
     #[test]
     fn fragment_counts_at_the_boundary() {
-        assert_eq!(data_fragment_count(1146), 1);
-        assert_eq!(data_fragment_count(1147), 2);
-        assert_eq!(data_fragment_count(588_796), 512);
+        assert_eq!(data_fragment_count(1136), 1);
+        assert_eq!(data_fragment_count(1137), 2);
+        assert_eq!(data_fragment_count(583_676), 512);
     }
 
     #[test]
@@ -169,9 +169,9 @@ mod tests {
             assert_eq!((batch.data_count(), batch.parity_count()), (3, 1));
             let frags: Vec<_> = batch.iter().collect();
             let lens: Vec<_> = frags.iter().map(|f| f.payload.len()).collect();
-            assert_eq!(lens, [1150, 1150, 704, 1150]);
+            assert_eq!(lens, [1140, 1140, 724, 1140]);
             assert_eq!(frags[0].payload[..4], 3000u32.to_le_bytes());
-            assert_eq!(frags[0].payload[4..], data[..1146]);
+            assert_eq!(frags[0].payload[4..], data[..1136]);
             for (i, fr) in frags.iter().enumerate() {
                 let h = fr.header;
                 assert_eq!(
@@ -204,14 +204,14 @@ mod tests {
         let big = vec![1u8; MAX_ACCESS_UNIT + 1];
         assert_eq!(
             f.fragment(&au(&big, true), 20).err(),
-            Some(FragmentError::FrameTooLarge { len: 588_797 })
+            Some(FragmentError::FrameTooLarge { len: 583_677 })
         );
         let small = vec![9u8; 2000];
         let batch = f.fragment(&au(&small, false), 10).expect("fragment");
         assert_eq!(batch.len(), 3);
         let frags: Vec<_> = batch.iter().collect();
         assert_eq!(frags[0].payload[..4], 2000u32.to_le_bytes());
-        assert_eq!(frags[1].payload.len(), 4 + 2000 - 1150);
+        assert_eq!(frags[1].payload.len(), 4 + 2000 - 1140);
         assert!(frags.iter().all(|f| f.validate().is_ok()));
     }
 

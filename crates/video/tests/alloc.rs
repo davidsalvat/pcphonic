@@ -45,8 +45,8 @@ fn counter_sees_allocations() {
 fn fragment_does_not_allocate() {
     use pcphonic_video::{AccessUnit, Fragmenter};
     let mut f = Fragmenter::new(0);
-    let data = vec![0x33u8; 588_796];
-    for len in [1usize, 20_000, 588_796] {
+    let data = vec![0x33u8; 583_676];
+    for len in [1usize, 20_000, 583_676] {
         for pct in [10u8, 20] {
             let au = AccessUnit {
                 data: &data[..len],

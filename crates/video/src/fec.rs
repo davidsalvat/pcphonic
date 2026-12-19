@@ -91,7 +91,7 @@ impl FecEncoder {
         enc
     }
 
-    /// Encodes `k` data shards (`data` is `k × 1150` bytes) into `parity_out.len() / 1150`
+    /// Encodes `k` data shards (`data` is `k × 1140` bytes) into `parity_out.len() / 1140`
     /// parity shards.
     pub fn encode(&mut self, data: &[u8], k: usize, parity_out: &mut [u8]) -> Result<(), FecError> {
         let m = parity_out.len() / S;
@@ -146,8 +146,8 @@ impl FecDecoder {
         dec
     }
 
-    /// Rebuilds the missing data shards of `block` (`(k + m) × 1150` bytes, shard `i` at
-    /// `i × 1150`) from the shards marked in `present`. Returns how many data shards were
+    /// Rebuilds the missing data shards of `block` (`(k + m) × 1140` bytes, shard `i` at
+    /// `i × 1140`) from the shards marked in `present`. Returns how many data shards were
     /// rebuilt; on error the block is unchanged.
     pub fn recover(
         &mut self,

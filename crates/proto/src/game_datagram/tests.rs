@@ -136,9 +136,9 @@ fn sizes_are_pinned() {
         capture_time_us: 0,
         flags: 0,
     };
-    let full = bytes(|o| encode_video_fragment(&h, &[0; 1150], o));
-    assert_eq!(full.len(), VIDEO_FRAGMENT_HEADER_LEN + 1150);
-    assert_eq!(full.len(), 1172);
+    let full = bytes(|o| encode_video_fragment(&h, &[0; 1140], o));
+    assert_eq!(full.len(), VIDEO_FRAGMENT_HEADER_LEN + 1140);
+    assert_eq!(full.len(), 1162);
     assert_eq!(&full[..2], &[3, 0]);
 }
 
@@ -299,7 +299,7 @@ proptest! {
     #[test]
     fn video_round_trips(
         h in any::<(u8, u32, u16, u16, u16, u64, u8)>(),
-        payload in proptest::collection::vec(any::<u8>(), 1..=1150),
+        payload in proptest::collection::vec(any::<u8>(), 1..=1140),
         r in any::<(u8, u16, u32, Option<u32>, u16, u16, [u32; 8])>(),
     ) {
         let header = VideoFragmentHeader {

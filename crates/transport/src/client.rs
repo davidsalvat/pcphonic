@@ -548,6 +548,13 @@ impl PhoneSession {
         self.pc_minor
     }
 
+    /// The congestion floor handle of this connection (bytes in flight, smallest window headroom,
+    /// video floor), or `None` with [`Congestion::Default`]. Allocates: diagnostics and tests,
+    /// never from an audio callback.
+    pub fn floor_handle(&self) -> Option<crate::congestion::FloorHandle> {
+        crate::congestion::floor_handle(&self.conn)
+    }
+
     /// The handle the phone's send thread sends Mic datagrams with. It carries the PC's minor,
     /// so moving the send thread to another session moves the gate with it.
     pub fn mic_sender(&self) -> MicSender {
