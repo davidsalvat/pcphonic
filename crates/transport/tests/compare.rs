@@ -377,10 +377,9 @@ async fn run_quic(sc: &Scenario, congestion: Congestion) -> Raw {
 }
 
 /// Nearest-rank percentile of sorted values.
+/// Panics on no data: an empty sample must never pass a criterion.
 fn pct(sorted: &[i64], p: f64) -> i64 {
-    if sorted.is_empty() {
-        return 0;
-    }
+    assert!(!sorted.is_empty(), "percentile of no data");
     let rank = ((p / 100.0) * sorted.len() as f64).ceil() as usize;
     sorted[rank.clamp(1, sorted.len()) - 1]
 }
@@ -404,8 +403,11 @@ struct Metrics {
     lost_beyond_relay: i64,
     /// Frames the transport took but never put on the wire (quinn's send queue or window).
     send_queue_dropped: i64,
-    /// p99 − p1 of the transit time (arrival − send): what a jitter buffer has to absorb.
+    /// p99 − p1 of the transit time (arrival − send) minus the relay's own lateness: what a
+    /// jitter buffer has to absorb.
     spread_us: i64,
+    /// The same without removing the relay's timer error.
+    spread_with_relay_timer_us: i64,
     /// Clumps: median and max over clumps of the added delay of the first frame sent after
     /// the hold ends.
     first_after_clump_us: Option<i64>,
@@ -443,10 +445,18 @@ fn analyse(sc: &Scenario, raw: &Raw) -> Metrics {
     );
 
     let accepted = raw.sent.iter().filter(|s| s.accepted).count() as i64;
+    // No vacuous pass: every frame of the run was handed to the transport.
+    assert_eq!(
+        accepted,
+        i64::from(FRAMES),
+        "{}: the transport refused frames",
+        sc.name
+    );
     let mut added_by_seq = HashMap::new();
     let mut added = Vec::with_capacity(raw.arrivals.len());
     let mut gross = Vec::with_capacity(raw.arrivals.len());
     let mut transit = Vec::with_capacity(raw.arrivals.len());
+    let mut transit_net = Vec::with_capacity(raw.arrivals.len());
     for (&(seq, at), &(scripted, late)) in raw.arrivals.iter().zip(&delivered) {
         let send = raw.sent[seq as usize].at_us as i64;
         let t = at as i64 - send;
@@ -454,6 +464,7 @@ fn analyse(sc: &Scenario, raw: &Raw) -> Metrics {
         // The relay's own timer error is neither transport's doing.
         let a = g - late.as_micros() as i64;
         transit.push(t);
+        transit_net.push(t - late.as_micros() as i64);
         gross.push(g);
         added.push(a);
         added_by_seq.insert(seq, a);
@@ -461,6 +472,7 @@ fn analyse(sc: &Scenario, raw: &Raw) -> Metrics {
     let added = sorted(added);
     let gross = sorted(gross);
     let transit = sorted(transit);
+    let transit_net = sorted(transit_net);
 
     let (first_after_clump_us, first_after_clump_max_us) = if sc.script.clumps.is_some() {
         let mut firsts = Vec::new();
@@ -476,6 +488,12 @@ fn analyse(sc: &Scenario, raw: &Raw) -> Metrics {
             }
         }
         let firsts = sorted(firsts);
+        assert!(
+            firsts.len() >= 25,
+            "{}: only {} clumps measured",
+            sc.name,
+            firsts.len()
+        );
         (Some(pct(&firsts, 50.0)), firsts.last().copied())
     } else {
         (None, None)
@@ -513,7 +531,8 @@ fn analyse(sc: &Scenario, raw: &Raw) -> Metrics {
         added_delay_with_relay_timer_p99_us: pct(&gross, 99.0),
         lost_beyond_relay: accepted - raw.arrivals.len() as i64 - dropped,
         send_queue_dropped: accepted - frames.len() as i64,
-        spread_us: pct(&transit, 99.0) - pct(&transit, 1.0),
+        spread_us: pct(&transit_net, 99.0) - pct(&transit_net, 1.0),
+        spread_with_relay_timer_us: pct(&transit, 99.0) - pct(&transit, 1.0),
         first_after_clump_us,
         first_after_clump_max_us,
         resume_after_blackhole_ms,
@@ -532,6 +551,7 @@ fn to_json(m: &Metrics) -> Value {
         "lost_beyond_relay": m.lost_beyond_relay,
         "send_queue_dropped": m.send_queue_dropped,
         "spread_us": m.spread_us,
+        "spread_with_relay_timer_us": m.spread_with_relay_timer_us,
         "first_after_clump_us": m.first_after_clump_us,
         "first_after_clump_max_us": m.first_after_clump_max_us,
         "resume_after_blackhole_ms": m.resume_after_blackhole_ms,
@@ -587,15 +607,15 @@ fn judge(results: &HashMap<(&'static str, Transport), Metrics>) -> Vec<Verdict> 
     let s = "clumps_100ms_every_1s";
     let (u, q) = (get(s, Transport::Udp), get(s, Transport::QuicFloor));
     let (fu, fq) = (
-        u.first_after_clump_us.unwrap(),
-        q.first_after_clump_us.unwrap(),
+        u.first_after_clump_max_us.unwrap(),
+        q.first_after_clump_max_us.unwrap(),
     );
     v.push(Verdict {
         criterion: "clumps: (2) delivers every frame of each clump; first frame after a clump \
-                    not later than (1)'s by more than 2 ms",
+                    not later than (1)'s by more than 2 ms (worst clump)",
         pass: q.lost_beyond_relay == 0 && q.send_queue_dropped == 0 && fq - fu <= 2_000,
         detail: format!(
-            "lost {}, queue drops {}, first after clump {fq} vs {fu} us ({:+})",
+            "lost {}, queue drops {}, worst first after clump {fq} vs {fu} us ({:+})",
             q.lost_beyond_relay,
             q.send_queue_dropped,
             fq - fu
