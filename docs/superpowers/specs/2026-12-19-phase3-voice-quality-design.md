@@ -447,13 +447,19 @@ Reviews to run: `/review-realtime` (voice stage, chain, rings, commands), `/revi
      speech-level meter as Far (input RMS over the last second's speech frames), only on speech frames (VAD ≥ 0.6,
      the meter's own gate: between words the 1 s window ends on the quiet tails of the last word), and only while
      near and held. It turns on after 0.3 s of speech frames at **−32 dBFS** or more (`CLOSE_VOICE_DBFS`, 13 dB above
-     the quiet bar; at the ear the voice arrives at about −25 dBFS, in a pocket at about −40) and off after 0.3 s
-     of speech frames below **−36 dBFS** (`CLOSE_VOICE_EXIT_DBFS`, 4 dB of hysteresis). Non-speech frames and Moving
+     the quiet bar) and off after **1 s** of speech frames below **−36 dBFS** (`CLOSE_VOICE_EXIT_DBFS`, 4 dB of
+     hysteresis; leaving is slower than entering so a speaker swinging across the band does not flip Ear and Hand,
+     review M1). **The bar is provisional: it assumes the voice arrives at about −25 dBFS at the ear and about −40
+     dBFS in a pocket, and neither figure was measured.** The meter reads the phone's input before any PC gain, so
+     the level depends on the mic source (AGC or not) and on the phone. The Task 14 re-run measures the speech level
+     at the ear and in a pocket with both sources and sets the bar from those figures (one bar per source if they
+     differ); the current values stay until then. Non-speech frames and Moving
      frames keep it; any other state (far, unknown, lying, no posture) or a session marker forgets it. Near + held
      without a close voice → Hand (on a table, quiet speech still leads to Far by the table rule). Cost: someone
      whispering at the ear, or silent at the ear, gets Hand, not Ear. Ear is also never entered at Far's leveler
      maximum any more (a close voice drives the gain far below it first), so the click test's "maximum to a lower
-     maximum" case is Far (+36 dB) → Hand (+30 dB).
+     maximum" case is Far (+36 dB) → Hand (+30 dB); it also picks the phone up from the table to the ear with a
+     close voice (Table → Ear, review M5).
    - **D2, sliding on the table.** Phone side: gravity within 10° of the screen's axis and less than 0.3 m/s² of
      spread along gravity is lying still whatever moves it across the table (slide, turn). Hand needs a tilt
      beyond 10° or a lift. Cost: a phone held perfectly flat in the hand and not moved up or down reads as a table.
