@@ -1,4 +1,4 @@
-//! The send thread (spec §4.6): capture ring → Mic datagrams → `Connection::send_datagram`.
+//! The send thread (spec §4.6): capture ring → Mic datagrams → [`MicSender`].
 //!
 //! A dedicated thread, parked and unparked by the capture callback exactly as in phase 1: the
 //! callback only pushes into the ring and calls `Thread::unpark`; it never sees this module,
@@ -8,8 +8,14 @@
 //! a callback). Frames that find no connection are drained and counted, so the ring never
 //! fills up while the PC is away.
 //!
-//! The current connection sits in a `Mutex<Option<Connection>>` touched only by this thread
-//! and the net thread (which swaps it on connect, reconnect and loss).
+//! Phone sensor events (spec §3b.1) are queued with [`SendShared::push_event`] from any thread
+//! (low rate). This thread sends each one before the next Mic frame and again before the two
+//! after it (same `event_seq`, to survive loss), from pool buffers, through the
+//! [`MicSender`], which drops them for a PC older than minor 1.
+//!
+//! The current [`MicSender`] sits in a `Mutex<Option<MicSender>>` touched only by this thread
+//! and the net thread (which swaps it on connect, reconnect and loss); it carries the PC's
+//! minor, so a move to another PC moves the gate with it.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -17,9 +23,9 @@ use std::thread;
 use std::time::Duration;
 
 use pcphonic_engine::SendSide;
-use pcphonic_proto::MIC_HEADER_LEN;
 use pcphonic_proto::wire::MAX_FRAME_SAMPLES;
-use quinn::Connection;
+use pcphonic_proto::{MIC_EVENT_LEN, MIC_HEADER_LEN, MicEvent};
+use pcphonic_transport::MicSender;
 
 use crate::clock;
 use crate::mic::SideSlot;
@@ -29,12 +35,48 @@ use crate::pool::{DatagramPool, POOL_CAPACITY};
 pub const SEND_PARK: Duration = Duration::from_millis(20);
 /// The largest Mic datagram (a full PCM frame).
 const MAX_MIC_DATAGRAM: usize = MIC_HEADER_LEN + 2 * MAX_FRAME_SAMPLES;
+/// Sensor events waiting for the send thread, and events it is still repeating.
+pub const EVENT_SLOTS: usize = 16;
+/// Times each sensor event is sent: before the next Mic frame and the two after it.
+pub const EVENT_SENDS: u8 = 3;
+/// Longest `stop` waits for the queued sensor events to go out (a wake and three sends each).
+pub const EVENT_FLUSH_WAIT: Duration = Duration::from_millis(100);
+
+/// An all-zero event, to fill the fixed arrays.
+const NO_EVENT: MicEvent = MicEvent {
+    event_seq: 0,
+    capture_time_us: 0,
+    kind: 0,
+    value: 0,
+};
+
+/// Sensor events queued for the send thread (fixed size, no allocation). `next_seq` numbers
+/// them for the life of the engine: it never restarts, so a PC whose stream carries on across
+/// a connection move never mistakes a new event for a repeat.
+struct EventQueue {
+    items: [MicEvent; EVENT_SLOTS],
+    len: usize,
+    next_seq: u16,
+}
+
+impl Default for EventQueue {
+    fn default() -> Self {
+        Self {
+            items: [NO_EVENT; EVENT_SLOTS],
+            len: 0,
+            next_seq: 0,
+        }
+    }
+}
 
 /// State shared by the send thread, the net thread and `stats`. Counters are relaxed atomics.
 #[derive(Default)]
 pub struct SendShared {
     pub stop: AtomicBool,
-    conn: Mutex<Option<Connection>>,
+    /// Set by [`SendShared::flush_events`]; the send thread clears it once the queue is out.
+    flush: AtomicBool,
+    sender: Mutex<Option<MicSender>>,
+    events: Mutex<EventQueue>,
     /// New capture rings, from the microphone's `open`.
     pub slot: Arc<SideSlot>,
     pub frames_sent: AtomicU64,
@@ -46,19 +88,157 @@ pub struct SendShared {
     pub overruns: AtomicU64,
     /// Frames that could not be encoded (summed over capture rings).
     pub encode_failures: AtomicU64,
+    /// MicEvent datagrams sent (each event counts up to [`EVENT_SENDS`] times).
+    pub event_datagrams: AtomicU64,
+    /// Sensor events dropped unsent: the queue was full, no connection, or the PC is older than
+    /// minor 1.
+    pub events_unsent: AtomicU64,
 }
 
 impl SendShared {
-    /// The connection Mic frames go to from now on (`None`: drain and discard).
-    pub fn set_connection(&self, conn: Option<Connection>) {
-        *self.conn.lock().unwrap_or_else(PoisonError::into_inner) = conn;
+    /// Where Mic datagrams go from now on (`None`: drain and discard). The sender carries the
+    /// PC's minor, which decides whether sensor events go out.
+    pub fn set_connection(&self, sender: Option<MicSender>) {
+        *self.sender.lock().unwrap_or_else(PoisonError::into_inner) = sender;
     }
 
-    fn connection(&self) -> Option<Connection> {
-        self.conn
+    fn sender(&self) -> Option<MicSender> {
+        self.sender
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+
+    /// Queues a sensor event (`kind` an `event_kind` value, phone clock in µs) for the send
+    /// thread, which sends it before the next Mic frame. `false` (counted in `events_unsent`)
+    /// if [`EVENT_SLOTS`] events are already waiting. Never allocates; a short lock.
+    pub fn push_event(&self, kind: u8, value: i16, capture_time_us: u64) -> bool {
+        let mut q = self.events.lock().unwrap_or_else(PoisonError::into_inner);
+        if q.len == EVENT_SLOTS {
+            drop(q);
+            self.events_unsent.fetch_add(1, Ordering::Relaxed);
+            return false;
+        }
+        let event_seq = q.next_seq;
+        q.next_seq = q.next_seq.wrapping_add(1);
+        let len = q.len;
+        q.items[len] = MicEvent {
+            event_seq,
+            capture_time_us,
+            kind,
+            value,
+        };
+        q.len += 1;
+        true
+    }
+
+    /// Before the engine stops (not real time): asks the send thread (`send_thread`) to send
+    /// every queued and pending event now, all [`EVENT_SENDS`] copies, without waiting for a Mic
+    /// frame, and waits at most `within` for it. So a span "end" queued right before `stop`
+    /// still reaches the PC (review M3). Best effort: `false` if the time ran out.
+    pub fn flush_events(&self, send_thread: &thread::Thread, within: Duration) -> bool {
+        self.flush.store(true, Ordering::Release);
+        send_thread.unpark();
+        let end = std::time::Instant::now() + within;
+        while self.flush.load(Ordering::Acquire) {
+            if std::time::Instant::now() >= end {
+                return false;
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+        true
+    }
+
+    /// The send thread's side of [`SendShared::flush_events`].
+    fn flush_now(&self, pending: &mut Pending, pool: &mut DatagramPool) {
+        self.take_events(pending);
+        match self.sender() {
+            Some(c) => {
+                while pending.len > 0 {
+                    pending.send_once(self, &c, pool);
+                }
+            }
+            None => {
+                let unsent = pending.clear();
+                self.events_unsent.fetch_add(unsent, Ordering::Relaxed);
+            }
+        }
+        self.flush.store(false, Ordering::Release);
+    }
+
+    /// Moves the queued events into `pending` (each to be sent [`EVENT_SENDS`] times).
+    fn take_events(&self, pending: &mut Pending) {
+        let mut q = self.events.lock().unwrap_or_else(PoisonError::into_inner);
+        for e in &q.items[..q.len] {
+            if !pending.add(*e) {
+                self.events_unsent.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        q.len = 0;
+    }
+}
+
+/// Events the send thread is sending, with the sends left for each (fixed size).
+struct Pending {
+    items: [(MicEvent, u8); EVENT_SLOTS],
+    len: usize,
+}
+
+impl Default for Pending {
+    fn default() -> Self {
+        Self {
+            items: [(NO_EVENT, 0); EVENT_SLOTS],
+            len: 0,
+        }
+    }
+}
+
+impl Pending {
+    fn add(&mut self, e: MicEvent) -> bool {
+        if self.len == EVENT_SLOTS {
+            return false;
+        }
+        self.items[self.len] = (e, EVENT_SENDS);
+        self.len += 1;
+        true
+    }
+
+    /// Forgets every event; returns how many had never been sent.
+    fn clear(&mut self) -> u64 {
+        let unsent = self.items[..self.len]
+            .iter()
+            .filter(|(_, left)| *left == EVENT_SENDS)
+            .count() as u64;
+        self.len = 0;
+        unsent
+    }
+
+    /// Sends every pending event once (in order) and drops those sent [`EVENT_SENDS`] times.
+    /// A PC that does not take events gets none: they are dropped and counted.
+    fn send_once(&mut self, shared: &SendShared, sender: &MicSender, pool: &mut DatagramPool) {
+        if self.len == 0 {
+            return;
+        }
+        if !sender.takes_events() {
+            let unsent = self.clear();
+            shared.events_unsent.fetch_add(unsent, Ordering::Relaxed);
+            return;
+        }
+        for (e, left) in &mut self.items[..self.len] {
+            match sender.send_event(e, pool.take(MIC_EVENT_LEN)) {
+                Ok(true) => shared.event_datagrams.fetch_add(1, Ordering::Relaxed),
+                Ok(false) | Err(_) => shared.send_errors.fetch_add(1, Ordering::Relaxed),
+            };
+            *left -= 1;
+        }
+        let mut kept = 0;
+        for i in 0..self.len {
+            if self.items[i].1 > 0 {
+                self.items[kept] = self.items[i];
+                kept += 1;
+            }
+        }
+        self.len = kept;
     }
 }
 
@@ -75,6 +255,7 @@ pub fn run(shared: &SendShared) {
     let mut scratch = [0u8; MAX_MIC_DATAGRAM];
     let mut side: Option<SendSide> = None;
     let mut reported = Reported::default();
+    let mut pending = Pending::default();
     while !shared.stop.load(Ordering::Relaxed) {
         if let Some(new) = shared.slot.take() {
             if let Some(old) = side.as_ref() {
@@ -84,8 +265,12 @@ pub fn run(shared: &SendShared) {
             reported = Reported::default();
         }
         if let Some(s) = side.as_mut() {
-            drain(shared, s, &mut pool, &mut scratch);
+            shared.take_events(&mut pending);
+            drain(shared, s, &mut pool, &mut scratch, &mut pending);
             report(shared, s, &mut reported);
+        }
+        if shared.flush.load(Ordering::Acquire) {
+            shared.flush_now(&mut pending, &mut pool);
         }
         // Woken by the microphone callback as soon as a whole frame is queued (an unpark that
         // happened while draining makes this return at once, so no wake-up is lost).
@@ -93,18 +278,29 @@ pub fn run(shared: &SendShared) {
     }
 }
 
-/// Sends (or discards) every frame queued in `side`.
-fn drain(shared: &SendShared, side: &mut SendSide, pool: &mut DatagramPool, scratch: &mut [u8]) {
-    let mut conn: Option<Option<Connection>> = None;
+/// Sends (or discards) every frame queued in `side`, each preceded by the pending sensor
+/// events.
+fn drain(
+    shared: &SendShared,
+    side: &mut SendSide,
+    pool: &mut DatagramPool,
+    scratch: &mut [u8],
+    pending: &mut Pending,
+) {
+    let mut sender: Option<Option<MicSender>> = None;
     while let Some(n) = side.next_mic_datagram(clock::now_us(), scratch) {
-        // Read the connection once per wake, and only when there is something to send.
-        let Some(c) = conn.get_or_insert_with(|| shared.connection()) else {
+        // Read the sender once per wake, and only when there is something to send.
+        let Some(c) = sender.get_or_insert_with(|| shared.sender()) else {
             shared.frames_discarded.fetch_add(1, Ordering::Relaxed);
+            let unsent = pending.clear();
+            shared.events_unsent.fetch_add(unsent, Ordering::Relaxed);
             continue;
         };
+        // Events first: the PC's voice stage gets them before the audio they refer to.
+        pending.send_once(shared, c, pool);
         let mut buf = pool.take(n);
         buf.copy_from_slice(&scratch[..n]);
-        match c.send_datagram(buf.freeze()) {
+        match c.send_frame(buf.freeze()) {
             Ok(()) => shared.frames_sent.fetch_add(1, Ordering::Relaxed),
             Err(_) => shared.send_errors.fetch_add(1, Ordering::Relaxed),
         };
@@ -171,6 +367,67 @@ mod tests {
         shared.stop.store(true, Ordering::Relaxed);
         h.thread().unpark();
         h.join().unwrap();
+    }
+
+    #[test]
+    fn event_queue_is_bounded_and_numbers_events_in_order() {
+        let shared = SendShared::default();
+        for i in 0..EVENT_SLOTS {
+            assert!(shared.push_event(0, i as i16, 0));
+        }
+        assert!(!shared.push_event(0, 0, 0), "full");
+        assert_eq!(shared.events_unsent.load(Ordering::Relaxed), 1);
+        let mut pending = Pending::default();
+        shared.take_events(&mut pending);
+        assert_eq!(pending.len, EVENT_SLOTS);
+        for (i, (e, left)) in pending.items.iter().enumerate() {
+            assert_eq!(
+                (e.event_seq, e.value, *left),
+                (i as u16, i as i16, EVENT_SENDS)
+            );
+        }
+        // The queue is free again and the numbering goes on.
+        assert!(shared.push_event(0, 0, 0));
+        let q = shared.events.lock().unwrap();
+        assert_eq!(q.items[0].event_seq, EVENT_SLOTS as u16);
+    }
+
+    #[test]
+    fn events_without_connection_are_counted_unsent() {
+        let shared = Arc::new(SendShared::default());
+        let h = spawn(Arc::clone(&shared)).unwrap();
+        let (mut cap, send) = sender(480, 4);
+        shared.slot.put(send);
+        assert!(shared.push_event(0, 1, 0));
+        assert!(shared.push_event(2, 1, 0));
+        cap.push_samples(&[0; 480], 0);
+        h.thread().unpark();
+        assert!(wait_until(Duration::from_secs(2), || {
+            shared.events_unsent.load(Ordering::Relaxed) == 2
+        }));
+        assert_eq!(shared.event_datagrams.load(Ordering::Relaxed), 0);
+        shared.stop.store(true, Ordering::Relaxed);
+        h.thread().unpark();
+        h.join().unwrap();
+    }
+
+    #[test]
+    fn flush_without_connection_counts_events_unsent_and_returns() {
+        let shared = Arc::new(SendShared::default());
+        let h = spawn(Arc::clone(&shared)).unwrap();
+        assert!(shared.push_event(2, 0, 0));
+        // No capture ring and no connection: the flush still answers, at once.
+        assert!(shared.flush_events(h.thread(), Duration::from_secs(2)));
+        assert_eq!(shared.events_unsent.load(Ordering::Relaxed), 1);
+        assert_eq!(shared.event_datagrams.load(Ordering::Relaxed), 0);
+        let gone = h.thread().clone();
+        shared.stop.store(true, Ordering::Relaxed);
+        h.thread().unpark();
+        h.join().unwrap();
+        // A stopped send thread never answers: the wait is bounded.
+        let t = Instant::now();
+        assert!(!shared.flush_events(&gone, Duration::from_millis(30)));
+        assert!(t.elapsed() < Duration::from_secs(1));
     }
 
     #[test]

@@ -9,7 +9,18 @@ use crate::wire;
 /// Connection majors this build speaks, in order of preference.
 pub const SUPPORTED_MAJORS: &[u8] = &[2];
 /// Minor version of the connection protocol (`Hello` tag 1).
-pub const PROTO_MINOR: u8 = 0;
+///
+/// - 0: phase 2.
+/// - 1: Mic datagram kind 1, [`crate::datagram::MicEvent`] (phone → PC).
+pub const PROTO_MINOR: u8 = 1;
+/// The phone sends [`crate::datagram::MicEvent`]s only to a PC whose `Hello.minor` is at least
+/// this: an older PC would count them as unknown datagrams.
+pub const MIC_EVENT_MIN_MINOR: u8 = 1;
+
+/// Whether a PC that said `Hello { minor: pc_minor }` decodes [`crate::datagram::MicEvent`]s.
+pub const fn pc_takes_mic_events(pc_minor: u8) -> bool {
+    pc_minor >= MIC_EVENT_MIN_MINOR
+}
 /// Preferred QUIC port on the PC. If it is taken the PC binds any port and advertises the real one.
 pub const QUIC_PORT: u16 = 47801;
 /// UDP port of the PC's discovery responder (same as phase 1).
@@ -79,6 +90,15 @@ mod tests {
     fn alpn_is_pcphonic_slash_major() {
         assert_eq!(alpn(2), b"pcphonic/2".to_vec());
         assert_eq!(alpn(SUPPORTED_MAJORS[0]), b"pcphonic/2".to_vec());
+    }
+
+    #[test]
+    fn mic_events_go_only_to_minor_1_and_later() {
+        assert_eq!(PROTO_MINOR, 1);
+        assert!(!pc_takes_mic_events(0));
+        assert!(pc_takes_mic_events(1));
+        assert!(pc_takes_mic_events(7));
+        assert!(pc_takes_mic_events(PROTO_MINOR));
     }
 
     #[test]

@@ -21,7 +21,27 @@
     "virtual_mic_missing": {
       "message": "Falta una pieza en el ordenador.",
       "fix": "Instalar"
+    },
+    "voice_quiet": {
+      "message": "Tu voz llega muy baja. Acerca el móvil a la boca o quítale la funda si tapa el micrófono."
+    },
+    "voice_clipping": {
+      "message": "Tu voz llega saturada. Aleja un poco el móvil o habla un poco más bajo."
     }
+  },
+  "voice": {
+    "clean": "Voz limpia",
+    "original": "Original",
+    "compare": "Comparar",
+    "profile": {
+      "ear": "Pegado a la oreja",
+      "hand": "En la mano",
+      "table": "Sobre la mesa",
+      "far": "Lejos",
+      "auto": "Automático"
+    },
+    "denoise": "Quitar ruido de fondo",
+    "less_delay": "Menos retraso (quita menos ruido)"
   },
   "permissions": {
     "microphone": { "reason": "Para enviar tu voz al ordenador." },

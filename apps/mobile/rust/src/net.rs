@@ -49,7 +49,7 @@ use crate::api::{Diagnostic, EngineError, EngineState, EngineStats, InterfaceKin
 use crate::capture::CaptureCounters;
 use crate::clock;
 use crate::mic::{MicControl, MicInfo, MicWiring};
-use crate::sendloop::{self, SendShared};
+use crate::sendloop::{self, EVENT_FLUSH_WAIT, SendShared};
 
 /// What the phone asks for when it opens the Mic: 48 kHz, 10 ms frames, PCM.
 pub const MIC_OPEN: ModuleOpen = ModuleOpen {
@@ -700,7 +700,7 @@ impl Supervisor {
     }
 
     fn on_cable(&self, s: &PhoneSession) -> bool {
-        in_tether(&self.ifaces, s.connection().remote_address().ip())
+        in_tether(&self.ifaces, s.remote_address().ip())
     }
 
     /// Publishes the path of the current session.
@@ -721,8 +721,9 @@ impl Supervisor {
         if s.open_mic(MIC_OPEN).await.is_err() {
             return false;
         }
-        self.send.set_connection(Some(s.connection()));
-        let ip = s.connection().remote_address().ip();
+        // The sender carries this PC's minor: a move (take_over) to another PC moves the gate.
+        self.send.set_connection(Some(s.mic_sender()));
+        let ip = s.remote_address().ip();
         self.note_answer_from(ip);
         self.publish_path(s);
         true
@@ -1086,6 +1087,7 @@ impl QuicEngine {
 
     pub fn stats(&self) -> EngineStats {
         let st = self.status.lock().clone();
+        let (event_datagrams, events_unsent) = self.event_counters();
         let state = if self.counters.failed.load(Ordering::Relaxed) {
             EngineState::Failed
         } else {
@@ -1103,11 +1105,36 @@ impl QuicEngine {
             diagnostic: st.diagnostic,
             rtt_us: st.rtt_us,
             cable: st.cable,
+            event_datagrams,
+            events_unsent,
         }
+    }
+
+    /// Queues a phone sensor event (`kind` a `pcphonic_proto::datagram::event_kind` value,
+    /// `capture_time_us` on the engine clock) for the send thread: it goes out before the next
+    /// Mic frame, three times, and only to a PC that takes events (minor 1 and later). `false`
+    /// if too many are waiting. Low rate, never blocks for long (the UniFFI `sensor_event`).
+    pub fn sensor_event(&self, kind: u8, value: i16, capture_time_us: u64) -> bool {
+        self.send.push_event(kind, value, capture_time_us)
+    }
+
+    /// The send thread's counters: MicEvent datagrams sent, and sensor events dropped unsent.
+    pub fn event_counters(&self) -> (u64, u64) {
+        (
+            self.send.event_datagrams.load(Ordering::Relaxed),
+            self.send.events_unsent.load(Ordering::Relaxed),
+        )
     }
 
     /// Says goodbye to the PC (best effort), closes the microphone and joins both threads.
     pub fn shutdown(self) {
+        // Sensor events queued just before the stop (a span's "end") go out first.
+        if !self
+            .send
+            .flush_events(self.send_thread.thread(), EVENT_FLUSH_WAIT)
+        {
+            warn!("sensor events not flushed before the stop");
+        }
         self.command(Cmd::Stop);
         if self.net.join().is_err() {
             warn!("the network thread panicked");
@@ -1123,6 +1150,8 @@ impl QuicEngine {
             overruns = self.send.overruns.load(Ordering::Relaxed),
             encode_failures = self.send.encode_failures.load(Ordering::Relaxed),
             send_errors = self.send.send_errors.load(Ordering::Relaxed),
+            event_datagrams = self.send.event_datagrams.load(Ordering::Relaxed),
+            events_unsent = self.send.events_unsent.load(Ordering::Relaxed),
             "engine stopped"
         );
     }

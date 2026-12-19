@@ -30,11 +30,15 @@ The full design is in `docs/DESIGN.md`: read it before changing architecture, pr
 Already exists:
 - `crates/proto` messages, modules, QR format and the phase-1 wire format, no I/O
 - `crates/sync` hybrid logical clock, clock synchronization and drift estimation
-- `crates/dsp` fixed-capacity jitter buffer (later: resampling, voice chain)
-- `crates/engine` platform-independent sender/receiver pipelines (SPSC ring), stats, acoustic test signal
+- `crates/dsp` fixed-capacity jitter buffer and playout; `voice`: the allocation-free voice chain (high-pass,
+  leveler, RNNoise via `nnnoiseless`, EQ, de-esser, compressor, limiter), profiles and golden tests
+- `crates/engine` platform-independent sender/receiver pipelines (SPSC ring), stats, acoustic test signal; the voice
+  stage (`VoiceStage`: ring A → chain → ring B, shared sequence rule, concealment of 1–5 lost frames)
 - `crates/transport` phase-1 UDP link and LAN discovery (QUIC replaces it in phase 2)
 - `crates/diagnostics` checks for the assistants
-- `apps/desktop` headless Windows receiver (phase 1): plays the phone's microphone into VB-CABLE and measures delay
+- `apps/desktop` headless Windows receiver: plays the phone's microphone into VB-CABLE and measures delay; runs the
+  voice stage on its own `pcphonic-voice` thread (`--voice`, `--less-delay`, the `c` compare key) and has the
+  offline `voice-file` command
 - `apps/mobile/rust` the phone engine (`cdylib`): AAudio capture, UDP sender, UniFFI API (`start`, `stop`, `stats`);
   built by `apps/mobile/build-rust.ps1` (cargo-ndk, arm64-v8a)
 - `apps/mobile/android` Gradle project: Kotlin + Jetpack Compose, one activity (`MainActivity`) and one foreground

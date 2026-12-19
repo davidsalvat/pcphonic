@@ -2,6 +2,7 @@ package app.pcphonic
 
 import uniffi.pcphonic_mobile.Diagnostic
 import uniffi.pcphonic_mobile.EngineState
+import uniffi.pcphonic_mobile.EngineStats
 import uniffi.pcphonic_mobile.PairResult
 
 /*
@@ -76,3 +77,10 @@ fun isTerminal(state: EngineState): Boolean = when (state) {
     EngineState.STREAMING, EngineState.PC_AWAY, EngineState.BUSY,
     -> false
 }
+
+/**
+ * The arguments of `dev_event_stats` in the Advanced view: sensor-event datagrams sent, then
+ * events dropped unsent (Advanced mode may show numbers).
+ */
+fun devEventStatsArgs(s: EngineStats): Array<String> =
+    arrayOf(s.eventDatagrams.toString(), s.eventsUnsent.toString())

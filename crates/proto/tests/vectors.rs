@@ -49,6 +49,7 @@ fn reencode(name: &str, bytes: &[u8]) -> Vec<u8> {
                 let pcm: Vec<i16> = pcm_samples(payload).collect();
                 datagram::encode_mic(&header, &pcm, &mut out)
             }
+            Datagram::MicEvent(e) => datagram::encode_mic_event(&e, &mut out),
         }
         .expect("datagram vector re-encodes");
         out[..n].to_vec()
@@ -76,5 +77,25 @@ fn vectors_decode_and_reencode() {
         count += 1;
     }
     // One vector per QR payload, control message, datagram kind and probe kind.
-    assert_eq!(count, 13);
+    assert_eq!(count, 14);
+}
+
+/// The minor-1 MicEvent vector, checked field by field (not only re-encoded).
+#[test]
+fn mic_event_vector() {
+    let line = PHASE2
+        .lines()
+        .find(|l| l.starts_with("dg_mic_event "))
+        .expect("dg_mic_event vector");
+    let (_, hex_str) = line.split_once(' ').expect("`name hex` line");
+    let bytes = hex(hex_str.trim());
+    assert_eq!(
+        datagram::decode(&bytes),
+        Ok(Datagram::MicEvent(datagram::MicEvent {
+            event_seq: 5,
+            capture_time_us: 1_000_000,
+            kind: datagram::event_kind::PROXIMITY,
+            value: 1,
+        }))
+    );
 }

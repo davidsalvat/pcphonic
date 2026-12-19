@@ -337,7 +337,7 @@ async fn run_quic(sc: &Scenario, congestion: Congestion) -> Raw {
     candidates.add(relay.addr(), Source::LastKnown);
     let mut session = ep.connect(&target, &candidates).await.unwrap();
     open_mic(&mut session).await;
-    let conn = session.connection();
+    let conn = session.mic_sender();
     let id = conn.stable_id();
 
     let mut out = [0u8; 1_200];
@@ -345,8 +345,7 @@ async fn run_quic(sc: &Scenario, congestion: Congestion) -> Raw {
         let conn = conn.clone();
         move |seq, at_us| {
             let n = quic_frame(seq, at_us, &mut out);
-            conn.send_datagram(Bytes::copy_from_slice(&out[..n]))
-                .is_ok()
+            conn.send_frame(Bytes::copy_from_slice(&out[..n])).is_ok()
         }
     });
     let sent = join_sender(sender).await;

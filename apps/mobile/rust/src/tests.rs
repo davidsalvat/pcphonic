@@ -9,8 +9,10 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use pcphonic_proto::datagram::{Datagram, decode, encode_clock_ping};
-use pcphonic_proto::{Majors, ModState, ModuleOpen, SUPPORTED_MAJORS};
+use pcphonic_proto::datagram::{Datagram, MicEvent, decode, encode_clock_ping, event_kind};
+use pcphonic_proto::{
+    ControlMsg, Hello, Majors, ModState, ModuleId, ModuleOpen, PROTO_MINOR, SUPPORTED_MAJORS,
+};
 use pcphonic_transport::{
     ClientOptions, Congestion, Identity, MIC_RESERVE_TIMEOUT, MicSink, PcTarget, PhoneEndpoint,
     PhoneEvent, PhoneSession, Server, ServerEvent, ServerOptions, TrustList, TrustState,
@@ -34,6 +36,10 @@ const PC_NAME: &str = "Test PC";
 struct Record {
     started: Vec<ModuleOpen>,
     ended: usize,
+    /// `(module, kind)` of every Mic frame and MicEvent received, in order.
+    kinds: Vec<[u8; 2]>,
+    /// The MicEvents received.
+    events: Vec<MicEvent>,
     /// Lengths of the Mic frames received.
     frames: Vec<usize>,
     pings: u32,
@@ -58,7 +64,13 @@ impl MicSink for TestSink {
     }
 
     fn on_datagram(&mut self, dg: &[u8], _arrival_us: u64) {
+        if let Ok(Datagram::MicEvent(e)) = decode(dg) {
+            let mut r = self.0.lock().unwrap();
+            r.kinds.push([dg[0], dg[1]]);
+            r.events.push(e);
+        }
         if let Ok(Datagram::MicFrame { .. }) = decode(dg) {
+            self.0.lock().unwrap().kinds.push([dg[0], dg[1]]);
             self.0.lock().unwrap().frames.push(dg.len());
         }
     }
@@ -631,4 +643,231 @@ fn pair_once_with_a_damaged_identity_says_so() {
     };
     let r = crate::api::pair_once(damaged, link, "Pixel".into(), vec![]);
     assert_eq!(r, PairResult::IdentityDamaged);
+}
+
+// ---------- sensor events (MicEvent, minor 1) ----------
+
+const EV: [u8; 2] = [ModuleId::Mic as u8, 1];
+const FR: [u8; 2] = [ModuleId::Mic as u8, 0];
+
+/// Through the real send thread to a minor-1 PC: each event goes out three times with one
+/// `event_seq`, each copy right before a Mic frame.
+#[test]
+fn sensor_event_goes_out_three_times_before_the_next_frames() {
+    assert_eq!(PROTO_MINOR, 1);
+    let phone = Identity::generate().unwrap();
+    let pc = Pc::start(trusted(&[&phone]));
+    let (engine, _mic) = streaming(&phone, &pc, Timing::PRODUCTION);
+    assert!(engine.sensor_event(event_kind::PROXIMITY, 1, clock::now_us()));
+    assert!(eventually(Duration::from_secs(2), || pc
+        .sink
+        .get(|r| r.events.len())
+        == 3));
+    assert!(engine.sensor_event(event_kind::POSTURE, 2, clock::now_us()));
+    assert!(eventually(Duration::from_secs(2), || pc
+        .sink
+        .get(|r| r.events.len())
+        == 6));
+    // Let a few more frames through.
+    let frames = pc.sink.frames();
+    assert!(eventually(Duration::from_secs(2), || pc.sink.frames() >= frames + 5));
+    pc.sink.get(|r| {
+        let (a, b) = (r.events[0], r.events[3]);
+        assert!(r.events[..3].iter().all(|e| *e == a));
+        assert!(r.events[3..].iter().all(|e| *e == b));
+        assert_eq!((a.kind, a.value), (event_kind::PROXIMITY, 1));
+        assert_eq!((b.kind, b.value), (event_kind::POSTURE, 2));
+        assert_eq!(b.event_seq, a.event_seq.wrapping_add(1));
+        // Every event copy is followed by a frame (E F E F E F), never two copies in a row.
+        for (i, k) in r.kinds.iter().enumerate() {
+            if *k == EV {
+                assert_eq!(r.kinds.get(i + 1), Some(&FR), "kinds {:?}", r.kinds);
+            }
+        }
+    });
+    assert_eq!(engine.event_counters(), (6, 0));
+    engine.shutdown();
+}
+
+/// Review M3 (Task 11): the span "end" Kotlin sends right before `stop` must reach the PC. The
+/// engine stops at once, before the next Mic frame would carry the event, so `shutdown` sends
+/// what is queued (all three copies) before it says goodbye.
+#[test]
+fn queued_sensor_events_go_out_before_the_engine_stops() {
+    let phone = Identity::generate().unwrap();
+    let pc = Pc::start(trusted(&[&phone]));
+    let (engine, _mic) = streaming(&phone, &pc, Timing::PRODUCTION);
+    assert!(engine.sensor_event(event_kind::HANDLING, 0, clock::now_us()));
+    engine.shutdown();
+    assert!(
+        eventually(Duration::from_secs(2), || pc.sink.get(|r| r.events.len())
+            == 3),
+        "events {:?}",
+        pc.sink.get(|r| r.events.clone())
+    );
+    pc.sink.get(|r| {
+        assert!(
+            r.events
+                .iter()
+                .all(|e| (e.kind, e.value) == (event_kind::HANDLING, 0))
+        );
+    });
+}
+
+/// The UniFFI `sensor_event` reaches the running QUIC engine, and its counters show in `stats`.
+#[test]
+fn uniffi_sensor_event_reaches_the_pc_and_stats_count_it() {
+    let phone = Identity::generate().unwrap();
+    let pc = Pc::start(trusted(&[&phone]));
+    let (engine, _mic) = streaming(&phone, &pc, Timing::PRODUCTION);
+    crate::api::install_for_test(engine);
+    crate::api::sensor_event(event_kind::PROXIMITY, 1, clock::now_us());
+    assert!(eventually(Duration::from_secs(2), || pc
+        .sink
+        .get(|r| r.events.len())
+        == 3));
+    let s = crate::api::stats();
+    assert_eq!((s.event_datagrams, s.events_unsent), (3, 0));
+    crate::api::stop();
+    // No engine: ignored, never a panic.
+    crate::api::sensor_event(event_kind::PROXIMITY, 0, clock::now_us());
+    assert_eq!(crate::api::stats().event_datagrams, 0);
+}
+
+/// A PC that speaks the phase-2 protocol at minor 0, on its own runtime: answers `Hello` with
+/// minor 0 and `ModuleOpen` with `Open`, pings every 200 ms, and records the `(module, kind)`
+/// of every datagram it receives.
+struct OldPc {
+    rt: Runtime,
+    id: Identity,
+    port: u16,
+    kinds: Arc<Mutex<Vec<[u8; 2]>>>,
+}
+
+impl OldPc {
+    fn start(phone: &Identity) -> Self {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let id = Identity::generate().unwrap();
+        let trust = Arc::new(TrustState::new(trusted(&[phone])));
+        let kinds = Arc::new(Mutex::new(Vec::new()));
+        let cfg = pcphonic_transport::server_config(&id, trust, Congestion::Floor).unwrap();
+        let ep = {
+            let _guard = rt.enter();
+            pcphonic_transport::make_endpoint(
+                std::net::UdpSocket::bind("127.0.0.1:0").unwrap(),
+                Some(cfg),
+            )
+            .unwrap()
+        };
+        let port = ep.local_addr().unwrap().port();
+        let k = Arc::clone(&kinds);
+        rt.spawn(async move {
+            while let Some(incoming) = ep.accept().await {
+                let Ok(conn) = incoming.await else { continue };
+                let k = Arc::clone(&k);
+                tokio::spawn(async move {
+                    let Ok((send, recv)) = conn.accept_bi().await else {
+                        return;
+                    };
+                    let mut ctl = pcphonic_transport::ControlStream::new(send, recv);
+                    let reader = conn.clone();
+                    tokio::spawn(async move {
+                        while let Ok(dg) = reader.read_datagram().await {
+                            if dg.len() >= 2 {
+                                k.lock().unwrap().push([dg[0], dg[1]]);
+                            }
+                        }
+                    });
+                    let pinger = conn.clone();
+                    tokio::spawn(async move {
+                        let mut buf = [0u8; 64];
+                        for id in 1.. {
+                            let n = encode_clock_ping(id, clock::now_us(), &mut buf).unwrap();
+                            if pinger
+                                .send_datagram(bytes::Bytes::copy_from_slice(&buf[..n]))
+                                .is_err()
+                            {
+                                return;
+                            }
+                            tokio::time::sleep(Duration::from_millis(200)).await;
+                        }
+                    });
+                    while let Ok(Some(msg)) = ctl.recv().await {
+                        let answer = match msg {
+                            ControlMsg::Hello(_) => ControlMsg::Hello(Hello {
+                                minor: 0,
+                                app_version: "0.2.0".into(),
+                                name: PC_NAME.into(),
+                                modules: 0b11,
+                            }),
+                            ControlMsg::ModuleOpen(_) => ControlMsg::ModuleState {
+                                module: ModuleId::Mic as u8,
+                                state: ModState::Open,
+                            },
+                            _ => continue,
+                        };
+                        if ctl.send(&answer).await.is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        Self {
+            rt,
+            id,
+            port,
+            kinds,
+        }
+    }
+
+    fn info(&self) -> PcInfo {
+        PcInfo {
+            fp: self.id.fingerprint(),
+            port: self.port,
+            addrs: vec![IpAddr::from([127, 0, 0, 1])],
+            majors: None,
+        }
+    }
+
+    fn count(&self, kind: [u8; 2]) -> usize {
+        self.kinds
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|k| **k == kind)
+            .count()
+    }
+}
+
+/// Through the real send thread to a minor-0 PC: sensor events are never sent (only Mic
+/// frames arrive) and are counted as unsent; the audio is unaffected.
+#[test]
+fn minor_0_pc_never_receives_sensor_events_from_the_send_thread() {
+    let phone = Identity::generate().unwrap();
+    let old = OldPc::start(&phone);
+    let (engine, mic) = start_engine(&phone, old.info(), Timing::PRODUCTION);
+    wait_state(&engine, EngineState::Streaming, Duration::from_secs(5));
+    assert!(eventually(Duration::from_secs(3), || old.count(FR) >= 10));
+    for kind in [event_kind::PROXIMITY, event_kind::HANDLING] {
+        assert!(engine.sensor_event(kind, 1, clock::now_us()));
+    }
+    let frames = old.count(FR);
+    assert!(eventually(Duration::from_secs(2), || old.count(FR) >= frames + 20));
+    assert_eq!(old.count(EV), 0);
+    assert!(
+        old.kinds
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|k| *k == FR || k[0] == 0)
+    );
+    assert_eq!(engine.event_counters(), (0, 2));
+    assert!(mic.is_open());
+    engine.shutdown();
+    drop(old.rt);
 }

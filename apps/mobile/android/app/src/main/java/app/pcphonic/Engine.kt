@@ -23,6 +23,7 @@ import uniffi.pcphonic_mobile.networkChanged as engineNetworkChanged
 import uniffi.pcphonic_mobile.pairOnce as enginePairOnce
 import uniffi.pcphonic_mobile.parsePairingLink as engineParsePairingLink
 import uniffi.pcphonic_mobile.screenOn as engineScreenOn
+import uniffi.pcphonic_mobile.sensorEvent as engineSensorEvent
 import uniffi.pcphonic_mobile.start as engineStart
 import uniffi.pcphonic_mobile.stats as engineStats
 import uniffi.pcphonic_mobile.stop as engineStop
@@ -162,7 +163,7 @@ object Engine {
     fun stats(): EngineStats = try {
         engineStats()
     } catch (t: Throwable) {
-        EngineStats(EngineState.STOPPED, 0uL, 0uL, false, 0u, 0uL, emptyList(), 0u, null, 0uL, false)
+        EngineStats(EngineState.STOPPED, 0uL, 0uL, false, 0u, 0uL, emptyList(), 0u, null, 0uL, false, 0uL, 0uL)
     }
 
     fun networkChanged(interfaces: List<NetInterface>) = quietly("network change") { engineNetworkChanged(interfaces) }
@@ -170,6 +171,13 @@ object Engine {
     fun addCandidates(addrs: List<String>) = quietly("candidates") { engineAddCandidates(addrs) }
 
     fun screenOn() = quietly("screen on") { engineScreenOn() }
+
+    /**
+     * A phone sensor event ([SensorKind], its value, engine time in µs) for the computer. Cheap and
+     * non-blocking (queued in the engine); ignored when the engine is not streaming.
+     */
+    fun sensorEvent(kind: Int, value: Int, timeUs: Long) =
+        quietly("sensor event") { engineSensorEvent(kind.toUByte(), value.toShort(), timeUs.toULong()) }
 
     /** A new identity for this phone, or null if the engine cannot make one. */
     fun generateIdentity(): Identity? = try {
@@ -226,3 +234,11 @@ internal fun startErrorFor(t: Throwable): Engine.StartError? = when (t) {
     // Engine errors, or the native library itself failing (e.g. it cannot load).
     else -> Engine.StartError.Other
 }
+
+/**
+ * The listening test's "phone does not clean the voice" source (spec §8 3b.4): `UNPROCESSED` when
+ * the phone says it supports it ([unprocessedProperty], `AudioManager.PROPERTY_SUPPORT_AUDIO_SOURCE_UNPROCESSED`
+ * is "true"), else `VOICE_RECOGNITION`, the closest the phone offers.
+ */
+internal fun rawSourceFor(unprocessedProperty: String?): InputPreset =
+    if (unprocessedProperty == "true") InputPreset.UNPROCESSED else InputPreset.VOICE_RECOGNITION

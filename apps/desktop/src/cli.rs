@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 
 use clap::{ArgGroup, Args, Parser, Subcommand, ValueEnum};
+use pcphonic_dsp::voice::{ProfileId, VoiceConfig};
 use pcphonic_proto::wire::DEFAULT_PORT;
 
 #[derive(Debug, Parser)]
@@ -42,6 +43,164 @@ pub enum Command {
         #[command(subcommand)]
         kind: MeasureKind,
     },
+    /// Run a WAV file through the voice processing into another WAV (16-bit mono 48 kHz). Never
+    /// plays anything.
+    VoiceFile(VoiceFileArgs),
+    /// Experiment E1: a test tone from an in-process fake phone through the real output into
+    /// "CABLE Input", recorded on "CABLE Output" and checked for dropouts. Only VB-CABLE is
+    /// opened (never the speakers). Stop `run`/`pair` first.
+    #[command(hide = true)]
+    Soak(SoakArgs),
+    /// Listening test: record takes from "CABLE Output" and prepare them for blind listening.
+    /// Never plays anything: it writes WAV files under the repository's
+    /// target/measurements/listening, which you open on your own device.
+    #[command(hide = true)]
+    Listen {
+        /// Folder for the takes instead of <repository>/target/measurements/listening. Keep it
+        /// out of any git repository: the takes are your voice.
+        #[arg(long, global = true)]
+        dir: Option<PathBuf>,
+        #[command(subcommand)]
+        action: ListenCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ListenCommand {
+    /// Record "CABLE Output" into <folder>/<label>.wav (16-bit mono 48 kHz). Start `run` in
+    /// another terminal first. Ctrl+C keeps what was recorded as <label>-partial.wav.
+    Record(ListenRecordArgs),
+    /// Match every take to the same loudness (-18 LUFS unless peaks forbid it; peaks at most
+    /// -1 dBFS) and length, and write shuffled copies blind/A.wav, blind/B.wav... and
+    /// key/key.json saying which is which.
+    Prepare(ListenPrepareArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct ListenRecordArgs {
+    /// How long to record.
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..=600))]
+    pub seconds: u32,
+    /// Name of the take (2 to 40 letters, digits, `-` or `_`), e.g. `quiet-unp-on`.
+    #[arg(long)]
+    pub label: String,
+}
+
+#[derive(Debug, Args)]
+pub struct ListenPrepareArgs {
+    /// Also use takes cut short with Ctrl+C (<label>-partial.wav).
+    #[arg(long)]
+    pub include_partial: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct SoakArgs {
+    /// How long to play and record.
+    #[arg(long, default_value_t = 30, value_parser = clap::value_parser!(u32).range(1..=600))]
+    pub minutes: u32,
+    /// Frames requested for the output stream instead of the default (experiment E1).
+    #[arg(long, hide = true, value_parser = parse_output_frames)]
+    pub output_frames: Option<u32>,
+    /// Where the result JSON is written.
+    #[arg(long, default_value = "target/measurements")]
+    pub out_dir: PathBuf,
+}
+
+/// `--output-frames`: 16 to 4 800 frames (0.3 to 100 ms at 48 kHz).
+fn parse_output_frames(s: &str) -> Result<u32, String> {
+    match s.trim().parse::<u32>() {
+        Ok(n) if (16..=4_800).contains(&n) => Ok(n),
+        Ok(n) => Err(format!("{n} frames: use 16 to 4800")),
+        Err(_) => Err(format!("`{s}` is not a number of frames")),
+    }
+}
+
+/// The voice processing of `run`/`pair`: automatic, a way of holding the phone, or none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum VoiceArg {
+    /// Chosen from the phone's sensors as you hold it (the default); starts as `hand`.
+    Auto,
+    /// Phone held to the ear.
+    Ear,
+    /// Phone in the hand.
+    Hand,
+    /// Phone lying on a table.
+    Table,
+    /// Speaker far from the phone.
+    Far,
+    /// No voice processing: the phone's audio as it arrives (delay comparisons).
+    Off,
+}
+
+impl VoiceArg {
+    /// The profile to start with (`Auto` starts as Hand), or `None` for `Off`.
+    pub fn profile(self) -> Option<ProfileId> {
+        match self {
+            Self::Ear => Some(ProfileId::Ear),
+            Self::Auto | Self::Hand => Some(ProfileId::Hand),
+            Self::Table => Some(ProfileId::Table),
+            Self::Far => Some(ProfileId::Far),
+            Self::Off => None,
+        }
+    }
+
+    /// The profile follows the phone's sensors.
+    pub fn is_auto(self) -> bool {
+        self == Self::Auto
+    }
+}
+
+/// The voice chain for `run`/`pair`; `None` with `--voice off`.
+pub fn voice_config(args: &RunArgs) -> Option<VoiceConfig> {
+    args.voice.profile().map(|profile| VoiceConfig {
+        profile,
+        less_delay: args.less_delay,
+        denoise: true,
+    })
+}
+
+#[derive(Debug, Args)]
+pub struct VoiceFileArgs {
+    /// WAV file to read: 48 kHz, mono or stereo, 16/24/32-bit or 32-bit float.
+    pub input: PathBuf,
+    /// WAV file to write (16-bit mono 48 kHz). Its first 11 ms (1 ms with --less-delay) are the
+    /// processing delay.
+    pub output: PathBuf,
+    /// Profile: ear, hand, table or far (`off` makes no sense here).
+    #[arg(long, default_value = "hand", value_parser = parse_file_voice)]
+    pub voice: VoiceArg,
+    /// Less delay: the noise removal only listens, it does not change the audio.
+    #[arg(long)]
+    pub less_delay: bool,
+    /// Keep the background noise (same delay as with it removed).
+    #[arg(long)]
+    pub no_denoise: bool,
+}
+
+impl VoiceFileArgs {
+    /// The chain configuration (the parser refuses `off`, so there always is one).
+    pub fn config(&self) -> VoiceConfig {
+        VoiceConfig {
+            profile: self.voice.profile().unwrap_or(ProfileId::Hand),
+            less_delay: self.less_delay,
+            denoise: !self.no_denoise,
+        }
+    }
+}
+
+/// `--voice` of `voice-file`: a profile, never `off`.
+fn parse_file_voice(s: &str) -> Result<VoiceArg, String> {
+    match VoiceArg::from_str(s, true) {
+        Ok(VoiceArg::Off) => Err("`off` processes nothing; use ear, hand, table or far".to_owned()),
+        Ok(VoiceArg::Auto) => Err(
+            "`auto` needs the phone's sensors, which a file does not have; use ear, hand, table or far"
+                .to_owned(),
+        ),
+        Ok(v) => Ok(v),
+        Err(_) => Err(format!(
+            "`{s}` is not a profile: use ear, hand, table or far"
+        )),
+    }
 }
 
 #[derive(Debug, Subcommand)]
@@ -121,6 +280,17 @@ pub struct RunArgs {
     /// for development clients (the `pair_with` example). Never logged.
     #[arg(long, hide = true)]
     pub print_uri: bool,
+    /// Voice processing: auto (from the phone's sensors), ear, hand, table or far (how the
+    /// phone is held), or off.
+    #[arg(long, value_enum, default_value_t = VoiceArg::Auto)]
+    pub voice: VoiceArg,
+    /// Less delay (about 10 ms less): the noise removal only listens, it does not change the
+    /// audio.
+    #[arg(long)]
+    pub less_delay: bool,
+    /// Frames requested for the VB-CABLE output stream instead of the default (experiment E1).
+    #[arg(long, hide = true, value_parser = parse_output_frames)]
+    pub output_frames: Option<u32>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -140,6 +310,10 @@ pub struct MeasureArgs {
     /// Where the result JSON is written.
     #[arg(long, default_value = "target/measurements")]
     pub out_dir: PathBuf,
+    /// Frames requested for the output stream instead of the default (experiment E1). `cable` only:
+    /// `acoustic` refuses it, so the speakers' stream is never resized.
+    #[arg(long, hide = true, value_parser = parse_output_frames)]
+    pub output_frames: Option<u32>,
 }
 
 /// Accepts only 10 ms frames (480 samples at 48 kHz) in phase 1.
@@ -324,6 +498,216 @@ mod tests {
             .render_long_help()
             .to_string();
         assert!(!help.contains("--elevated"), "{help}");
+    }
+
+    #[test]
+    fn voice_defaults_to_auto() {
+        let a = parse_run_default();
+        assert_eq!(a.voice, VoiceArg::Auto);
+        assert!(a.voice.is_auto());
+        assert!(!a.less_delay);
+        // Automatic starts from Hand and changes with the phone's sensors.
+        assert_eq!(
+            voice_config(&a),
+            Some(VoiceConfig {
+                profile: ProfileId::Hand,
+                less_delay: false,
+                denoise: true,
+            })
+        );
+        for (name, id) in [
+            ("auto", ProfileId::Hand),
+            ("ear", ProfileId::Ear),
+            ("hand", ProfileId::Hand),
+            ("table", ProfileId::Table),
+            ("far", ProfileId::Far),
+        ] {
+            let Command::Pair(a) = parse(&["pair", "--voice", name]).unwrap().command else {
+                panic!("pair expected")
+            };
+            assert_eq!(voice_config(&a).map(|c| c.profile), Some(id), "{name}");
+            assert_eq!(a.voice.is_auto(), name == "auto", "{name}");
+        }
+        assert!(parse(&["run", "--voice", "loud"]).is_err());
+    }
+
+    #[test]
+    fn voice_off_gives_none() {
+        let Command::Run(a) = parse(&["run", "--voice", "off"]).unwrap().command else {
+            panic!("run expected")
+        };
+        assert_eq!(a.voice, VoiceArg::Off);
+        assert_eq!(voice_config(&a), None);
+        let Command::Run(a) = parse(&["run", "--voice", "off", "--less-delay"])
+            .unwrap()
+            .command
+        else {
+            panic!("run expected")
+        };
+        assert_eq!(voice_config(&a), None, "off wins over --less-delay");
+    }
+
+    #[test]
+    fn less_delay_parses() {
+        let Command::Run(a) = parse(&["run", "--less-delay", "--voice", "table"])
+            .unwrap()
+            .command
+        else {
+            panic!("run expected")
+        };
+        assert_eq!(
+            voice_config(&a),
+            Some(VoiceConfig {
+                profile: ProfileId::Table,
+                less_delay: true,
+                denoise: true,
+            })
+        );
+    }
+
+    #[test]
+    fn voice_file_refuses_off() {
+        let cli = parse(&["voice-file", "in.wav", "out.wav"]).unwrap();
+        let Command::VoiceFile(f) = cli.command else {
+            panic!("voice-file expected")
+        };
+        assert_eq!(f.input, PathBuf::from("in.wav"));
+        assert_eq!(f.output, PathBuf::from("out.wav"));
+        assert_eq!(f.voice, VoiceArg::Hand);
+        assert!(!f.less_delay && !f.no_denoise);
+        assert_eq!(
+            f.config(),
+            VoiceConfig {
+                profile: ProfileId::Hand,
+                less_delay: false,
+                denoise: true,
+            }
+        );
+        let cli = parse(&[
+            "voice-file",
+            "in.wav",
+            "out.wav",
+            "--voice",
+            "far",
+            "--less-delay",
+            "--no-denoise",
+        ])
+        .unwrap();
+        let Command::VoiceFile(f) = cli.command else {
+            panic!("voice-file expected")
+        };
+        assert_eq!(
+            f.config(),
+            VoiceConfig {
+                profile: ProfileId::Far,
+                less_delay: true,
+                denoise: false,
+            }
+        );
+        let err =
+            parse(&["voice-file", "in.wav", "out.wav", "--voice", "off"]).expect_err("off refused");
+        assert!(err.to_string().contains("off"), "{err}");
+        let err = parse(&["voice-file", "in.wav", "out.wav", "--voice", "auto"])
+            .expect_err("auto refused: a file has no sensors");
+        assert!(err.to_string().contains("auto"), "{err}");
+        assert!(parse(&["voice-file", "in.wav"]).is_err(), "output needed");
+    }
+
+    #[test]
+    fn output_frames_flag_is_hidden_and_parses() {
+        use clap::CommandFactory as _;
+        assert_eq!(parse_run_default().output_frames, None);
+        let Command::Run(a) = parse(&["run", "--output-frames", "240"]).unwrap().command else {
+            panic!("run expected")
+        };
+        assert_eq!(a.output_frames, Some(240));
+        let Command::Measure {
+            kind: MeasureKind::Cable(m),
+        } = parse(&["measure", "cable", "--output-frames", "240"])
+            .unwrap()
+            .command
+        else {
+            panic!("measure cable expected")
+        };
+        assert_eq!(m.output_frames, Some(240));
+        let Command::Soak(s) = parse(&["soak", "--minutes", "30", "--output-frames", "240"])
+            .unwrap()
+            .command
+        else {
+            panic!("soak expected")
+        };
+        assert_eq!((s.minutes, s.output_frames), (30, Some(240)));
+        let Command::Soak(s) = parse(&["soak"]).unwrap().command else {
+            panic!("soak expected")
+        };
+        assert_eq!((s.minutes, s.output_frames), (30, None));
+        assert!(parse(&["run", "--output-frames", "0"]).is_err());
+        assert!(parse(&["soak", "--minutes", "0"]).is_err());
+
+        let mut cmd = Cli::command();
+        let top = cmd.render_long_help().to_string();
+        assert!(!top.contains("soak"), "{top}");
+        for path in [&["run"][..], &["measure", "cable"], &["soak"]] {
+            let mut sub = &mut cmd;
+            for name in path {
+                sub = sub.find_subcommand_mut(name).unwrap();
+            }
+            let help = sub.render_long_help().to_string();
+            assert!(!help.contains("--output-frames"), "{path:?}: {help}");
+        }
+    }
+
+    #[test]
+    fn listen_commands_parse_and_are_hidden() {
+        use clap::CommandFactory as _;
+        let Command::Listen {
+            dir: None,
+            action: ListenCommand::Record(r),
+        } = parse(&[
+            "listen",
+            "record",
+            "--seconds",
+            "35",
+            "--label",
+            "quiet-unp-on",
+        ])
+        .unwrap()
+        .command
+        else {
+            panic!("listen record expected")
+        };
+        assert_eq!((r.seconds, r.label.as_str()), (35, "quiet-unp-on"));
+        let Command::Listen {
+            dir: None,
+            action: ListenCommand::Prepare(p),
+        } = parse(&["listen", "prepare"]).unwrap().command
+        else {
+            panic!("listen prepare expected")
+        };
+        assert!(!p.include_partial);
+        let Command::Listen {
+            dir: Some(d),
+            action: ListenCommand::Prepare(p),
+        } = parse(&[
+            "listen",
+            "prepare",
+            "--include-partial",
+            "--dir",
+            "elsewhere",
+        ])
+        .unwrap()
+        .command
+        else {
+            panic!("listen prepare expected")
+        };
+        assert!(p.include_partial);
+        assert_eq!(d, PathBuf::from("elsewhere"));
+        assert!(parse(&["listen", "record", "--label", "x1"]).is_err());
+        assert!(parse(&["listen", "record", "--seconds", "30"]).is_err());
+        assert!(parse(&["listen", "record", "--seconds", "0", "--label", "x1"]).is_err());
+        assert!(parse(&["listen", "record", "--seconds", "601", "--label", "x1"]).is_err());
+        let top = Cli::command().render_long_help().to_string();
+        assert!(!top.contains("listen"), "{top}");
     }
 
     #[test]

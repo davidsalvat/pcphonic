@@ -162,6 +162,20 @@ pub fn low_latency_config(cfg: &cpal::SupportedStreamConfig) -> cpal::StreamConf
     }
 }
 
+/// [`low_latency_config`], or, with `frames`, a fixed request of that many frames (experiment E1,
+/// hidden `--output-frames`). In WASAPI shared mode cpal 0.18 passes the request on as the ring
+/// duration; the callback period stays the device period.
+pub fn config_with_frames(
+    cfg: &cpal::SupportedStreamConfig,
+    frames: Option<u32>,
+) -> cpal::StreamConfig {
+    let mut stream = low_latency_config(cfg);
+    if let Some(n) = frames {
+        stream.buffer_size = cpal::BufferSize::Fixed(n);
+    }
+    stream
+}
+
 /// Frames per callback to plan scratch buffers for: the fixed buffer (or 10 ms) times 4, at
 /// least 4096. WASAPI may hand over its whole ring on the first callback; larger callbacks are
 /// processed in chunks, so this only needs to be generous, not exact.
@@ -243,6 +257,40 @@ mod tests {
         }
         assert!(check_default_output_not_cable("Speakers (Realtek(R) Audio)").is_ok());
         assert!(check_default_output_not_cable("default output").is_ok());
+    }
+
+    #[test]
+    fn config_with_frames_overrides_only_the_buffer() {
+        use cpal::{BufferSize, SampleFormat, SupportedBufferSize, SupportedStreamConfig};
+        let unknown =
+            SupportedStreamConfig::new(2, 48_000, SupportedBufferSize::Unknown, SampleFormat::F32);
+        let c = config_with_frames(&unknown, None);
+        assert_eq!(
+            (c.channels, c.sample_rate, c.buffer_size),
+            (2, 48_000, BufferSize::Default)
+        );
+        let c = config_with_frames(&unknown, Some(240));
+        assert_eq!(
+            (c.channels, c.sample_rate, c.buffer_size),
+            (2, 48_000, BufferSize::Fixed(240))
+        );
+        let ranged = SupportedStreamConfig::new(
+            1,
+            48_000,
+            SupportedBufferSize::Range {
+                min: 128,
+                max: 4_096,
+            },
+            SampleFormat::I16,
+        );
+        assert_eq!(
+            config_with_frames(&ranged, None).buffer_size,
+            BufferSize::Fixed(128)
+        );
+        assert_eq!(
+            config_with_frames(&ranged, Some(240)).buffer_size,
+            BufferSize::Fixed(240)
+        );
     }
 
     #[test]

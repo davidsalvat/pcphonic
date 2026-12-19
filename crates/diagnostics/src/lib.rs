@@ -23,6 +23,12 @@ pub struct Context {
     /// How long USB tethering has been on without any answer from the PC on that link
     /// (`None` when tethering is off).
     pub tether_silent_secs: Option<u32>,
+    /// Seconds of speech in a row that reached the PC very quietly (`None` when no voice stream).
+    /// Seconds without speech neither add nor reset.
+    pub voice_quiet_secs: Option<u32>,
+    /// Seconds of speech in a row with the phone's microphone clipping (`None` when no voice
+    /// stream). Seconds without speech neither add nor reset.
+    pub voice_clipping_secs: Option<u32>,
 }
 
 /// Action the app can offer with a button.

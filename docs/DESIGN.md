@@ -132,29 +132,41 @@ On the PC there is only the Windows prompt during installation. Capturing the PC
 
 | Source | Solution | Where |
 |---|---|---|
-| Ambient noise (fan, street, keyboard) | AI noise suppression: **DeepFilterNet**, written in Rust, 48 kHz | PC |
-| Room reverberation ("sounds like a bathroom") | Dereverberation (DeepFilterNet helps; a dedicated model via ONNX with `ort`/`tract`) | PC |
+| Ambient noise (fan, street, keyboard) | AI noise suppression: **RNNoise** (`nnnoiseless`, Rust port, 48 kHz, 10 ms delay) by default, behind a `Denoiser` trait, with a 25 dB attenuation limit so a natural room floor stays. **DeepFilterNet 3** is a later "strong" candidate ("Quitar más ruido"): better on changing noise, but 30 ms of delay (DF3) or a git dependency (the 10 ms DF3-ll), see phase-3 spec §2.a | PC |
+| Room reverberation ("sounds like a bathroom") | Dereverberation as its own stage is phase 6 (a dedicated model via ONNX with `ort`/`tract`); DeepFilterNet would help if it becomes the strong mode | PC |
 | **What plays through the phone itself** (speaker mode) | Echo cancellation using the exact signal we play back (`webrtc-audio-processing`, AEC3) | **Phone**: that is where we know precisely when each sample plays |
 | System sounds (notifications) | During the session we request audio focus in communication mode (other apps duck or go silent) and offer to enable "Do not disturb" with a button | Phone |
-| **The phone's own vibrations** | The accelerometer detects the vibration (motor ~150–200 Hz, knocks on the table) and it is used as a reference signal to attenuate exactly that moment | Phone (detection) + PC (attenuation) |
-| Knocks, rubbing when picking it up | Transient suppression (the noise AI covers most of it) + the accelerometer flags "handling" | PC |
-| Poor or distant microphone | Per-profile equalization + compressor + loudness normalization | PC |
+| **The phone's own vibrations** | Phase 3: the phone flags its own vibrations and handling as time spans (no permission, low rate); the PC adds 10 dB of noise removal during the span plus 100 ms. Using the vibration as a reference signal to cancel its waveform is revisited in phase 4, with echo cancellation | Phone (detection) + PC (attenuation) |
+| Knocks, rubbing when picking it up | High-pass filter (rumble, knocks) + the noise AI + the accelerometer flags "handling" (same span ducking) | PC |
+| Poor or distant microphone | Per-profile leveler (loudness to −18 LUFS, gain applied before the noise AI) + equalization + de-esser + compressor + limiter | PC |
 
 The 14T Pro's multiple mics: with the `VOICE_COMMUNICATION` source, Android applies the manufacturer's beamforming. With `UNPROCESSED` we get the raw signal. **Both must be tested in the prototype**, keeping whichever works best for each profile.
 
 ### "Studio voice" chain (on the PC)
 
+Built in phase 3 (`crates/dsp::voice`, run by the engine's voice stage on its own `pcphonic-voice` thread between
+the network and the jitter buffer). Exact parameters: `docs/superpowers/specs/2026-12-19-phase3-voice-quality-design.md` §5.
+
 ```
-received voice
-  → high-pass filter (80 Hz)
-  → DeepFilterNet (noise + some reverberation)
-  → profile EQ (remove "mud" 200–400 Hz, presence 3–5 kHz, compensate close-up bass)
+received voice (one 480-sample frame, 10 ms)
+  → input meter (level, clipping at the phone)
+  → high-pass filter (80 Hz, 4th order: rumble, knocks, mains hum)
+  → leveler gain (loudness to −18 LUFS; applied here, early, so the noise AI and its voice detector see a normal level)
+  → RNNoise (noise removal, 25 dB limit; it always runs, because its voice detector drives the leveler)
+  → leveler measurement (K-weighted, speech only: voice detector + energy gate)
+  → profile EQ (close-up bass, "mud" 250–300 Hz, presence 3.5–4 kHz, air 10 kHz)
   → de‑esser (sibilance)
-  → gentle compressor
-  → limiter
-  → loudness normalization (always equally loud)
-  → virtual microphone → Discord
+  → compressor (gentle: −14 dBFS, 2.5:1, +4.5 dB make-up)
+  → "Original / clean" compare crossfade ("Original" = the delay-matched signal after the leveler gain)
+  → limiter (−1 dBFS ceiling, 1 ms lookahead): the last stage, every mode goes through it, "Original" included
+  → jitter buffer → virtual microphone → Discord
 ```
+
+**Gain early, limiter last.** The first design put loudness normalization after the limiter, which can push peaks
+past the ceiling. Gain first (where it also helps the voice detector), then shaping, then a hard ceiling, is the safe
+order. Added delay: 10 ms (RNNoise) + 1 ms (limiter lookahead) = 11 ms in the default "clean" mode; the "less delay"
+mode keeps RNNoise only as a voice detector and adds 1 ms. The fixed delay is always reported (`voice_delay_us`) and
+added to the measured total.
 
 **Optional calibration:** "Read this sentence out loud". With a 10 s sample the EQ is tuned to your voice.
 
@@ -180,7 +192,15 @@ Why:
 - **Improvements without updating the phone:** new models are updated on the PC only.
 - **Quality:** high-quality audio is sent so the PC works with good material; Opus at that bitrate is transparent.
 
-Along with the audio, the phone sends timestamped **metadata**: detected profile, vibration events and level. The PC uses them to process each chunk knowing what was happening at that instant.
+Along with the audio, the phone sends timestamped **metadata** so the PC processes each chunk knowing what was
+happening at that instant. Phase 3 defines it as **sensor events** in the Mic module itself (its only consumer, so no
+new `ModuleId`): a new Mic datagram, **kind 1 `MicEvent`** — `event_seq u16, capture_time_us u64, kind u8, value i16`.
+Kinds (values never reused): 0 proximity (far/near), 1 posture (handheld, lying still, moving), 2 handling
+(start/end), 3 the phone's own vibration (start/end); unknown kinds are ignored. Each event is repeated in the next
+two `MicEvent` datagrams (same `event_seq`) to survive loss and is sent before the next Mic frame, so it reaches the
+voice stage before the audio it refers to. The phone sends them only to a PC whose `Hello` says it decodes them. The
+phone only reduces its sensors to these classes at a low rate; picking the profile from them is done on the PC
+(phase-3 spec §8, 3b).
 
 ---
 
@@ -240,6 +260,8 @@ They launch **on their own** when something fails (and also from "Something not 
 | USB tethering using mobile data | "Your computer might use your phone's mobile data." | Automatic fix (metric) + warning |
 | Bluetooth headphones connected | "With Bluetooth headphones there will be some delay." | Suggest a cable or the earpiece |
 | Unstable wifi (high jitter) | "Your wifi is choppy. If your router has a 5 GHz network, connect to it." | — |
+| Speech arrives very quiet (below −45 dBFS for 10 s of speech) | "Your voice is arriving very quietly. Move the phone closer to your mouth or take off its case if it covers the microphone." | — |
+| The phone's microphone clips (more than 0.1 % of speech samples for 5 s of speech) | "Your voice is arriving distorted. Move the phone a little further away or speak a little more softly." | — |
 
 **"Copy report":** generates a diagnostic report **without personal data** (no public IPs or names) to ask for help.
 
@@ -255,7 +277,7 @@ They launch **on their own** when something fails (and also from "Something not 
 │  ├─ proto/        messages, modules, QR format, phase-1 wire format (no I/O)
 │  ├─ sync/         shared state, hybrid logical clock, clock synchronization, drift estimation
 │  ├─ transport/    phase 1: UDP link + LAN discovery; phase 2: QUIC (quinn + rustls), pairing, mDNS
-│  ├─ dsp/          fixed-capacity jitter buffer; later resampling, EQ/compressor, DeepFilterNet and AEC bridges
+│  ├─ dsp/          fixed-capacity jitter buffer and the voice chain (RNNoise; DF3 later candidate); later resampling and AEC bridges
 │  ├─ engine/       platform-independent sender/receiver pipelines (lock-free SPSC ring), stats,
 │  │                acoustic test signal; shared by both apps
 │  └─ diagnostics/  assistant checks (platform-independent)
@@ -314,6 +336,12 @@ User-facing Android strings live in `app/src/main/res/values-es/strings.xml` (Sp
 1. **Latency prototype:** PC ↔ phone over wifi, without encryption or QR, measure real delay and clock drift.
 2. **Easy and secure connection:** QR/App Link, QUIC with pinned keys, mDNS, reconnection, cable mode.
 3. **Voice quality:** DSP chain on the PC, profiles, sensors, vibrations.
+   *Status (2026-12-19):* **3a done** (PC only): the §5 chain, profiles, the voice stage and thread, `--voice` /
+   `--less-delay` / the compare key, `voice-file`, the voice diagnostics, golden tests and the in-process
+   end-to-end check; measured in `docs/measurements/2026-12-phase3.md` (+11.0 ms on the in-process path, as
+   designed; output-buffer experiment E1 not adopted). **3b implemented:** `MicEvent` sensor events, the automatic
+   profile, the phone's sensors and the debug mic-source switch. **Pending:** the on-device run and the listening
+   test (plan Task 14).
 4. **Speaker mode:** loopback, echo cancellation, earpiece.
 5. **Polish for the public:** assistants, guided permissions, copy, settings, UI synchronization, signed installer, Google Play.
 6. **Optional:** our own signed driver (mic + speaker with our name), GPU "Studio" mode, Bluetooth as plan C.

@@ -13,6 +13,7 @@ mod devices;
 mod health;
 mod identity_store;
 mod instance;
+mod listen;
 mod measure;
 mod net;
 mod netif;
@@ -22,6 +23,9 @@ mod qr;
 mod report;
 mod run;
 mod secure_store;
+mod soak;
+mod voice;
+mod voice_file;
 
 use std::io::{BufRead as _, Write as _};
 use std::process::ExitCode;
@@ -43,7 +47,8 @@ use crate::phones::Forget;
 const EXIT_SETUP: u8 = 2;
 
 /// Printed before the phase-1 path runs (spec §8.1: hidden, measurement only, removed in 8b).
-const LEGACY_WARNING: &str = "WARNING: unencrypted phase-1 transport, for measurement only";
+const LEGACY_WARNING: &str =
+    "WARNING: unencrypted phase-1 transport, for measurement only (no voice processing)";
 
 fn main() -> ExitCode {
     tracing_subscriber::fmt()
@@ -83,6 +88,9 @@ fn main() -> ExitCode {
         } => cable::protect(*elevated),
         Command::Phones { action } => data_dir(&cli).and_then(|d| phones_command(&d, action)),
         Command::Reset => data_dir(&cli).and_then(|d| reset(&d)),
+        Command::VoiceFile(args) => voice_file::run(args),
+        Command::Soak(args) => data_dir(&cli).and_then(|d| soak::soak(args, &d, &stop)),
+        Command::Listen { dir, action } => listen::run(dir.as_deref(), action, &stop),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

@@ -61,9 +61,9 @@ struct PlayEvent {
 
 /// Start of an input block: sample index in the recording and its capture instant.
 #[derive(Debug, Clone, Copy, Default)]
-struct Block {
-    index: u64,
-    capture_us: u64,
+pub struct Block {
+    pub index: u64,
+    pub capture_us: u64,
 }
 
 /// Output callback state.
@@ -115,7 +115,7 @@ impl ChirpPlayer {
 }
 
 /// Input callback state: first channel only.
-struct Recorder {
+pub struct Recorder {
     channels: usize,
     index: u64,
     samples: Producer<f32>,
@@ -124,6 +124,23 @@ struct Recorder {
 }
 
 impl Recorder {
+    /// Records the first of `channels` into `samples` and each callback's start into `blocks`;
+    /// a full ring counts in `overflow`.
+    pub fn new(
+        channels: usize,
+        samples: Producer<f32>,
+        blocks: Producer<Block>,
+        overflow: Arc<AtomicU64>,
+    ) -> Self {
+        Self {
+            channels: channels.max(1),
+            index: 0,
+            samples,
+            blocks,
+            overflow,
+        }
+    }
+
     /// Real-time safe: no allocation, lock, log or I/O.
     fn on_callback<T>(&mut self, data: &[T], info: &InputCallbackInfo)
     where
@@ -201,12 +218,24 @@ fn sorted_ms(values: impl Iterator<Item = i64>) -> Vec<f64> {
     v.sort_by(f64::total_cmp);
     v
 }
+/// The hidden `--output-frames` (experiment E1) applies to `cable` only: the speakers' stream is
+/// never resized, so `acoustic` refuses it before any device is opened.
+fn output_frames(kind: &MeasureKind) -> anyhow::Result<Option<u32>> {
+    match kind {
+        MeasureKind::Acoustic(a) if a.output_frames.is_some() => {
+            anyhow::bail!("--output-frames is for `measure cable` only")
+        }
+        MeasureKind::Acoustic(_) => Ok(None),
+        MeasureKind::Cable(a) => Ok(a.output_frames),
+    }
+}
 
 pub fn measure(kind: &MeasureKind, stop: &Arc<AtomicBool>) -> anyhow::Result<()> {
     let (args, label) = match kind {
         MeasureKind::Acoustic(a) => (a, "acoustic"),
         MeasureKind::Cable(a) => (a, "cable"),
     };
+    let frames = output_frames(kind)?;
     let host = cpal::default_host();
 
     // Devices and the 48 kHz check first (exit code 2 on a setup problem).
@@ -261,7 +290,7 @@ pub fn measure(kind: &MeasureKind, stop: &Arc<AtomicBool>) -> anyhow::Result<()>
         recorder,
         &in_health,
     )?;
-    let out_cfg = devices::low_latency_config(&out_mix);
+    let out_cfg = devices::config_with_frames(&out_mix, frames);
     let player = ChirpPlayer {
         chirp: reference.clone().into_boxed_slice(),
         channels: usize::from(out_cfg.channels.max(1)),
@@ -394,6 +423,8 @@ pub fn measure(kind: &MeasureKind, stop: &Arc<AtomicBool>) -> anyhow::Result<()>
             "input_device": in_name,
             "output_ring_frames": out_health.ring_frames(),
             "output_callback_frames": out_health.callback_frames(),
+            "output_buffer": format!("{:?}", out_cfg.buffer_size),
+            "output_frames_requested": frames,
         }),
         attempts,
         &raw,
@@ -472,7 +503,7 @@ fn build_output(
     stream.context("cannot open the output stream")
 }
 
-fn build_input(
+pub fn build_input(
     device: &cpal::Device,
     cfg: &cpal::StreamConfig,
     format: SampleFormat,
@@ -541,6 +572,26 @@ mod tests {
         assert_eq!(
             r.end_us(),
             Some(1_010_000 + clock::frames_us(479, SAMPLE_RATE))
+        );
+    }
+
+    #[test]
+    fn acoustic_refuses_output_frames() {
+        let args = |output_frames| MeasureArgs {
+            runs: 1,
+            out_dir: "x".into(),
+            output_frames,
+        };
+        let err = output_frames(&MeasureKind::Acoustic(args(Some(240))))
+            .expect_err("the speaker stream is never resized");
+        assert!(err.to_string().contains("cable"), "{err}");
+        assert_eq!(
+            output_frames(&MeasureKind::Acoustic(args(None))).ok(),
+            Some(None)
+        );
+        assert_eq!(
+            output_frames(&MeasureKind::Cable(args(Some(240)))).ok(),
+            Some(Some(240))
         );
     }
 

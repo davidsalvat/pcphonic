@@ -1,0 +1,55 @@
+{
+  "attempts": 10,
+  "chirp": {
+    "f0_hz": 1000.0,
+    "f1_hz": 8000.0,
+    "ms": 50,
+    "threshold": 0.30000001192092896
+  },
+  "detected": 10,
+  "kind": "measure-cable",
+  "minus_output_latency_ms": {
+    "median": 57.483,
+    "p95": 58.972,
+    "sorted": [
+      56.471,
+      56.961,
+      57.466,
+      57.467,
+      57.483,
+      57.945,
+      57.955,
+      57.972,
+      58.461,
+      58.972
+    ]
+  },
+  "raw_ms": {
+    "max": 103.222,
+    "median": 102.013,
+    "min": 101.627,
+    "p95": 103.222,
+    "sorted": [
+      101.627,
+      101.717,
+      101.774,
+      101.841,
+      102.013,
+      102.055,
+      102.107,
+      102.225,
+      102.486,
+      103.222
+    ]
+  },
+  "runs_requested": 10,
+  "started_utc": "20261219T044714Z",
+  "streams": {
+    "input_device": "CABLE Output (VB-Audio Virtual Cable)",
+    "output_buffer": "Fixed(240)",
+    "output_callback_frames": 480,
+    "output_device": "CABLE Input (VB-Audio Virtual Cable)",
+    "output_frames_requested": 240,
+    "output_ring_frames": 1056
+  }
+}

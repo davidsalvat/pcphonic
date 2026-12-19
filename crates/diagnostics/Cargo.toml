@@ -9,5 +9,9 @@ publish = false
 
 [dependencies]
 
+[dev-dependencies]
+# `tests/es_json.rs`: the check messages exist in `ui/src/i18n/es.json`.
+serde_json.workspace = true
+
 [lints]
 workspace = true

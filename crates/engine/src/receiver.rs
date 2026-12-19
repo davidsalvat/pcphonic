@@ -9,21 +9,22 @@ use std::sync::atomic::Ordering;
 use pcphonic_dsp::{JitterBuffer, Playout, Push};
 use pcphonic_proto::datagram as quic;
 use pcphonic_proto::wire::{MAX_FRAME_SAMPLES, Packet, SAMPLE_RATE, decode, encode, pcm_samples};
-use pcphonic_proto::{CODEC_PCM_I16LE, Datagram, ModuleOpen};
+use pcphonic_proto::{CODEC_PCM_I16LE, Datagram, MicEvent, ModuleOpen};
 use pcphonic_sync::{ClockSync, DriftEstimator, Sample};
 use rtrb::{Consumer, Producer, RingBuffer};
 
+use pcphonic_dsp::voice::{VoiceChain, VoiceCommand, VoiceConfig};
+
 use crate::frame::Frame;
+use crate::seq::{SeqClass, classify};
 use crate::stats::Stats;
+use crate::voice::{COMMAND_SLOTS, VoiceItem, VoiceStage, VoiceWaker};
 
 const CLOCK_WINDOW: usize = 64;
 const DRIFT_WINDOW: usize = 256;
-/// A sequence number this many frames (1 s) behind the highest one means the phone restarted
-/// its counter.
-const RESTART_BEHIND_FRAMES: u32 = 100;
-/// A forward jump longer than this (3 s, when a silent phone already ends the session) is a
-/// restart too, not frames lost in transit.
-const RESTART_AHEAD_FRAMES: u32 = 300;
+/// MicEvent `event_seq`s remembered to drop the phone's repeats (spec §3b: each event is sent
+/// three times).
+const EVENTS_KEPT: usize = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReceiverConfig {
@@ -57,45 +58,144 @@ pub enum NetEvent {
     Pong,
     /// The phone ended a session; the caller checks it is the current one.
     Stop { session_id: u64 },
+    /// A phone sensor event (`MicEvent`) was queued for the voice stage.
+    MicEvent,
     /// Unusable or irrelevant here (counted in `Stats::ignored` when it was malformed).
     Ignored,
 }
 
-/// Creates the receiver halves and the shared stats.
+/// Creates the receiver halves and the shared stats, without the voice stage: the network side
+/// feeds the audio side directly (the "chain off" path).
 pub fn receiver(cfg: ReceiverConfig) -> (NetSide, AudioSide, Arc<Stats>) {
-    let frame_len = cfg.frame_len.clamp(1, MAX_FRAME_SAMPLES);
-    let capacity = cfg.capacity_frames.max(2);
-    let (producer, consumer) = RingBuffer::new(capacity.max(4));
     let stats = Arc::new(Stats::new());
-    let jitter = JitterBuffer::new(capacity, frame_len, cfg.target_frames);
-    let net = NetSide {
-        producer,
-        stats: Arc::clone(&stats),
-        clock: ClockSync::new(CLOCK_WINDOW),
-        drift: DriftEstimator::new(DRIFT_WINDOW),
-        frame_len,
-        next_ping_id: 0,
-        generation: 0,
-        marker_pending: false,
-        span: None,
-        stream_open: false,
-    };
-    let audio = AudioSide {
-        consumer,
-        playout: Playout::new(jitter, cfg.correction_interval),
-        stats: Arc::clone(&stats),
-        frame_len,
-        max_drain: capacity.max(4),
-        has_played: false,
-        silent_carry: 0,
-        last_resyncs: 0,
-    };
+    let (producer, consumer) = RingBuffer::new(ring_frames(&cfg));
+    let net = NetSide::new(&cfg, Ring::Direct(producer), Arc::clone(&stats));
+    let audio = AudioSide::new(&cfg, consumer, Arc::clone(&stats));
     (net, audio, stats)
+}
+
+/// Everything [`receiver_with_voice`] creates.
+pub struct ReceiverParts {
+    pub net: NetSide,
+    /// Runs on its own thread, in this order: `waker.set(thread::current())`, then
+    /// [`VoiceStage::warm_up`], then loop [`VoiceStage::run_once`] → `park_timeout`. Registering
+    /// before the first `run_once` means no wake-up is ever lost (an `unpark` that lands while
+    /// the thread is busy makes the next park return at once).
+    pub voice: VoiceStage,
+    pub audio: AudioSide,
+    pub stats: Arc<Stats>,
+    /// Commands for the chain, applied at the stage's next frame boundary.
+    pub commands: Producer<VoiceCommand>,
+    /// The voice thread registers itself here; the network side wakes it after each push.
+    pub waker: Arc<VoiceWaker>,
+}
+
+/// Creates the receiver with the voice stage between the network and the playout (spec §3):
+/// `NetSide` → ring A → [`VoiceStage`] → ring B → `AudioSide`. Both rings hold
+/// `capacity_frames`; the command queue holds 16. `Stats::voice::delay_us` is set to the
+/// chain's fixed delay.
+pub fn receiver_with_voice(cfg: ReceiverConfig, voice: VoiceConfig) -> ReceiverParts {
+    let stats = Arc::new(Stats::new());
+    let ring = ring_frames(&cfg);
+    let (a_producer, a_consumer) = RingBuffer::new(ring);
+    let (b_producer, b_consumer) = RingBuffer::new(ring);
+    let (commands, command_consumer) = RingBuffer::new(COMMAND_SLOTS);
+    let waker = Arc::new(VoiceWaker::new());
+    let stage = VoiceStage::new(
+        a_consumer,
+        b_producer,
+        command_consumer,
+        VoiceChain::new(voice),
+        Arc::clone(&stats),
+    );
+    let net = NetSide::new(
+        &cfg,
+        Ring::Voice {
+            producer: a_producer,
+            waker: Arc::clone(&waker),
+        },
+        Arc::clone(&stats),
+    );
+    // After the stage: it publishes the delay the audio side adds to method A's total.
+    let audio = AudioSide::new(&cfg, b_consumer, Arc::clone(&stats));
+    ReceiverParts {
+        net,
+        voice: stage,
+        audio,
+        stats,
+        commands,
+        waker,
+    }
+}
+
+fn frame_len(cfg: &ReceiverConfig) -> usize {
+    cfg.frame_len.clamp(1, MAX_FRAME_SAMPLES)
+}
+
+fn capacity(cfg: &ReceiverConfig) -> usize {
+    cfg.capacity_frames.max(2)
+}
+
+/// Slots of each ring between threads. With the stage, each sensor event (after de-duplication)
+/// also takes one frame-sized slot of ring A: fine at sensor rates (a few per second); a much
+/// higher event rate would need more slots.
+fn ring_frames(cfg: &ReceiverConfig) -> usize {
+    capacity(cfg).max(4)
+}
+
+/// Where the network side's ring leads.
+enum Ring {
+    /// Without the voice stage: straight to the audio side.
+    Direct(Producer<Frame>),
+    /// Ring A into the voice stage, which is woken after each push.
+    Voice {
+        producer: Producer<VoiceItem>,
+        waker: Arc<VoiceWaker>,
+    },
+}
+
+impl Ring {
+    /// Pushes a frame; `false` if the ring is full (the frame is dropped).
+    fn push_frame(&mut self, frame: Frame) -> bool {
+        match self {
+            Self::Direct(p) => p.push(frame).is_ok(),
+            Self::Voice { producer, .. } => producer.push(VoiceItem::Frame(frame)).is_ok(),
+        }
+    }
+
+    /// Pushes a MicEvent to ring A; `false` if it is full or there is no stage.
+    fn push_event(&mut self, e: MicEvent) -> bool {
+        match self {
+            Self::Direct(_) => false,
+            Self::Voice { producer, .. } => producer.push(VoiceItem::Event(e)).is_ok(),
+        }
+    }
+}
+
+/// `event_seq`s of the MicEvents queued most recently, so the phone's repeats of one event
+/// reach the stage once. Fixed size, no allocation.
+#[derive(Debug, Clone, Copy, Default)]
+struct SeenEvents {
+    seqs: [u16; EVENTS_KEPT],
+    len: usize,
+    next: usize,
+}
+
+impl SeenEvents {
+    fn contains(&self, seq: u16) -> bool {
+        self.seqs[..self.len].contains(&seq)
+    }
+
+    fn insert(&mut self, seq: u16) {
+        self.seqs[self.next] = seq;
+        self.next = (self.next + 1) % EVENTS_KEPT;
+        self.len = (self.len + 1).min(EVENTS_KEPT);
+    }
 }
 
 /// Network-thread half.
 pub struct NetSide {
-    producer: Producer<Frame>,
+    ring: Ring,
     stats: Arc<Stats>,
     clock: ClockSync,
     drift: DriftEstimator,
@@ -108,9 +208,43 @@ pub struct NetSide {
     span: Option<(u32, u32)>,
     /// A phase-2 Mic stream was accepted by [`NetSide::start_stream`]; its frames may play.
     stream_open: bool,
+    /// MicEvents of the current stream already queued (repeats are dropped).
+    seen_events: SeenEvents,
 }
 
 impl NetSide {
+    fn new(cfg: &ReceiverConfig, ring: Ring, stats: Arc<Stats>) -> Self {
+        Self {
+            ring,
+            stats,
+            clock: ClockSync::new(CLOCK_WINDOW),
+            drift: DriftEstimator::new(DRIFT_WINDOW),
+            frame_len: frame_len(cfg),
+            next_ping_id: 0,
+            generation: 0,
+            marker_pending: false,
+            span: None,
+            stream_open: false,
+            seen_events: SeenEvents::default(),
+        }
+    }
+
+    /// A full ring dropped a frame or an event: `Stats::ring_full` without the stage,
+    /// `voice.ring_full` (ring A) with it.
+    fn count_ring_full(&self) {
+        let counter = match self.ring {
+            Ring::Voice { .. } => &self.stats.voice.ring_full,
+            Ring::Direct(_) => &self.stats.ring_full,
+        };
+        counter.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn wake(&self) {
+        if let Ring::Voice { waker, .. } = &self.ring {
+            waker.wake();
+        }
+    }
+
     /// Classifies and absorbs one datagram received at `arrival_us` (PC clock).
     pub fn on_datagram(&mut self, buf: &[u8], arrival_us: u64) -> NetEvent {
         let Ok(packet) = decode(buf) else {
@@ -144,7 +278,9 @@ impl NetSide {
     /// a Mic frame of the stream accepted by [`NetSide::start_stream`] is queued exactly like a
     /// phase-1 audio frame (PCM only, `frame_len` samples); a ClockPong feeds the clock sync.
     /// Anything malformed, unknown, of another codec or frame length, or arriving while no
-    /// stream is accepted, is counted in `Stats::ignored`. Never allocates.
+    /// stream is accepted, is counted in `Stats::ignored`. A well-formed MicEvent goes to the
+    /// voice stage (see [`NetSide::queue_event`]) and is never counted as ignored. Never
+    /// allocates.
     pub fn on_quic_datagram(&mut self, buf: &[u8], arrival_us: u64) -> NetEvent {
         match quic::decode(buf) {
             Ok(Datagram::MicFrame { header, payload }) => {
@@ -166,11 +302,38 @@ impl NetSide {
             Ok(Datagram::ClockPong { t0, t1, t2, .. }) => self.absorb_pong(t0, t1, t2, arrival_us),
             // The PC's own kind, never expected from a phone: not malformed, just irrelevant.
             Ok(Datagram::ClockPing { .. }) => NetEvent::Ignored,
+            Ok(Datagram::MicEvent(e)) => self.queue_event(e),
             Err(_) => {
                 self.stats.ignored.fetch_add(1, Ordering::Relaxed);
                 NetEvent::Ignored
             }
         }
+    }
+
+    /// Queues a phone sensor event for the voice stage, in order with the audio (the phone
+    /// sends it before the frame it refers to). Without the stage, or outside an accepted
+    /// stream, it has no consumer: dropped and not counted. A repeat of one of the last
+    /// [`EVENTS_KEPT`] events queued is dropped and not counted. An event a full ring A drops
+    /// is counted in `voice.ring_full` and not remembered, so its repeat can still get through.
+    fn queue_event(&mut self, e: MicEvent) -> NetEvent {
+        if !self.stream_open
+            || matches!(self.ring, Ring::Direct(_))
+            || self.seen_events.contains(e.event_seq)
+        {
+            return NetEvent::Ignored;
+        }
+        if self.marker_pending {
+            self.flush_marker();
+        }
+        // Like audio, an event never overtakes a session marker.
+        let queued = !self.marker_pending && self.ring.push_event(e);
+        if !queued {
+            self.count_ring_full();
+            return NetEvent::Ignored;
+        }
+        self.seen_events.insert(e.event_seq);
+        self.wake();
+        NetEvent::MicEvent
     }
 
     /// A phone opened the Mic with these parameters (`ModuleOpen`). Accepted only for 48 kHz
@@ -223,7 +386,7 @@ impl NetSide {
             self.flush_marker();
         }
         if self.marker_pending {
-            self.stats.ring_full.fetch_add(1, Ordering::Relaxed);
+            self.count_ring_full();
             return NetEvent::Ignored;
         }
         let mut frame = Frame::empty();
@@ -235,10 +398,11 @@ impl NetSide {
         for (dst, s) in frame.samples.iter_mut().zip(pcm_samples(pcm_le)) {
             *dst = s;
         }
-        if self.producer.push(frame).is_err() {
-            self.stats.ring_full.fetch_add(1, Ordering::Relaxed);
+        if !self.ring.push_frame(frame) {
+            self.count_ring_full();
             return NetEvent::Ignored;
         }
+        self.wake();
         NetEvent::Audio
     }
 
@@ -289,6 +453,7 @@ impl NetSide {
 
     fn reset(&mut self) {
         self.span = None;
+        self.seen_events = SeenEvents::default();
         self.stats.stream_frames.store(0, Ordering::Relaxed);
         self.generation = self.generation.wrapping_add(1);
         self.marker_pending = true;
@@ -303,17 +468,14 @@ impl NetSide {
     fn track_span(&mut self, seq: u32) {
         let (first, highest) = match self.span {
             None => (seq, seq),
-            Some((first, highest)) => {
-                let ahead = seq.wrapping_sub(highest);
-                if (1..=RESTART_AHEAD_FRAMES).contains(&ahead) {
-                    (first, seq)
-                } else if highest.wrapping_sub(seq) < RESTART_BEHIND_FRAMES {
-                    // A duplicate, or a reordered or late frame: nothing new was produced.
-                    return;
-                } else {
-                    (seq, seq)
-                }
-            }
+            Some((first, highest)) => match classify(seq, highest.wrapping_add(1)) {
+                // A duplicate, or a reordered or late frame: nothing new was produced.
+                SeqClass::Late => return,
+                // The phone restarted its counter: a new stream.
+                SeqClass::Restart => (seq, seq),
+                // Frames lost in transit still count as produced.
+                SeqClass::InOrder | SeqClass::Gap(_) | SeqClass::LongGap => (first, seq),
+            },
         };
         self.span = Some((first, highest));
         let frames = u64::from(highest.wrapping_sub(first)) + 1;
@@ -323,8 +485,9 @@ impl NetSide {
     fn flush_marker(&mut self) {
         let mut marker = Frame::empty();
         marker.seq = self.generation;
-        if self.producer.push(marker).is_ok() {
+        if self.ring.push_frame(marker) {
             self.marker_pending = false;
+            self.wake();
         }
     }
 }
@@ -341,9 +504,28 @@ pub struct AudioSide {
     /// Samples of the silence frame already counted that later silent samples can still fill.
     silent_carry: usize,
     last_resyncs: u32,
+    /// The voice stage's fixed delay (0 without it), added to method A's total.
+    voice_delay_us: i64,
 }
 
 impl AudioSide {
+    fn new(cfg: &ReceiverConfig, consumer: Consumer<Frame>, stats: Arc<Stats>) -> Self {
+        let frame_len = frame_len(cfg);
+        let jitter = JitterBuffer::new(capacity(cfg), frame_len, cfg.target_frames);
+        let voice_delay_us = stats.voice.delay_us.load(Ordering::Relaxed) as i64;
+        Self {
+            consumer,
+            playout: Playout::new(jitter, cfg.correction_interval),
+            stats,
+            frame_len,
+            max_drain: ring_frames(cfg),
+            has_played: false,
+            silent_carry: 0,
+            last_resyncs: 0,
+            voice_delay_us,
+        }
+    }
+
     /// Fills `out` with the next audio. `device_time_us` is when this buffer starts playing on the
     /// PC clock and `output_latency_us` what the device adds after that.
     ///
@@ -420,7 +602,19 @@ impl AudioSide {
         // Arrival on the PC clock in samples: lateness is measured from when the datagram
         // reached the PC, not from when this callback happened to drain it.
         let arrival = frame.arrival_time_us.saturating_mul(u64::from(SAMPLE_RATE)) / 1_000_000;
-        match self.playout.push(frame.seq, frame.pcm(), arrival) {
+        // A concealment frame is not an arrival (it was made when a later frame revealed the
+        // gap): it fills its slot without teaching the playout's spread a fake lateness.
+        let pushed = if frame.concealed {
+            self.playout.push_concealed(frame.seq, frame.pcm())
+        } else {
+            self.playout.push(frame.seq, frame.pcm(), arrival)
+        };
+        match pushed {
+            Push::Stored if frame.concealed => {
+                // The voice stage's stand-in for a lost frame: it plays, but counts as lost
+                // (today's meaning of `lost`), and its made-up timestamps are not measured.
+                s.lost.fetch_add(1, Ordering::Relaxed);
+            }
             Push::Stored => {
                 let capture = frame.capture_time_us as i64;
                 let send = frame.send_time_us as i64;
@@ -435,11 +629,16 @@ impl AudioSide {
                     s.jitter_wait.record(jitter_wait.max(0) as u64);
                     s.output.record(output_us);
                     let network = arrival - (send - off);
-                    let total = play_start + output_us as i64 - (capture - off);
+                    // The voice chain's fixed delay is in the content, not the timestamps.
+                    let total =
+                        play_start + output_us as i64 + self.voice_delay_us - (capture - off);
                     s.network.record(network.max(0) as u64);
                     s.total.record(total.max(0) as u64);
                 }
             }
+            // A stand-in made after its slot already played as missing: that slot is counted in
+            // `lost` already, so it is not counted a second time as late.
+            Push::Late if frame.concealed => {}
             Push::Late => {
                 s.late.fetch_add(1, Ordering::Relaxed);
             }
@@ -541,6 +740,47 @@ mod tests {
     }
 
     #[test]
+    fn late_concealed_frame_is_not_counted_late() {
+        // The voice stage made a stand-in for frame 3 only after the playout had already played
+        // slot 3 as missing (counted in `lost`). The stand-in is dropped and not counted again as
+        // late; a real frame that late still is.
+        let stats = Arc::new(Stats::new());
+        let (mut tx, rx) = RingBuffer::new(16);
+        let mut audio_side = AudioSide::new(&cfg(), rx, Arc::clone(&stats));
+        let frame = |seq: u32, concealed: bool| {
+            let mut f = Frame::empty();
+            f.seq = seq;
+            f.len = FL as u16;
+            f.concealed = concealed;
+            f.samples[..FL].fill(100);
+            f.capture_time_us = u64::from(seq) * 10_000;
+            f.send_time_us = f.capture_time_us;
+            f.arrival_time_us = 1_000_000 + f.capture_time_us;
+            f
+        };
+        let mut out = vec![0i16; FL];
+        let mut t = 1_000_000;
+        for seq in 0..20u32 {
+            if seq != 3 {
+                tx.push(frame(seq, false)).unwrap();
+            }
+            audio_side.fill(&mut out, t, 20_000);
+            t += 10_000;
+        }
+        let lost = || stats.lost.load(Ordering::Relaxed);
+        let late = || stats.late.load(Ordering::Relaxed);
+        assert_eq!((lost(), late()), (1, 0), "slot 3 played as missing");
+
+        tx.push(frame(3, true)).unwrap();
+        audio_side.fill(&mut out, t, 20_000);
+        assert_eq!((lost(), late()), (1, 0), "the late stand-in counts nowhere");
+
+        tx.push(frame(3, false)).unwrap();
+        audio_side.fill(&mut out, t + 10_000, 20_000);
+        assert_eq!((lost(), late()), (1, 1), "a late real frame is late");
+    }
+
+    #[test]
     fn stream_frames_follow_the_highest_sequence_number() {
         let (mut net, _audio, stats) = receiver(cfg());
         let frames = || stats.stream_frames.load(Ordering::Relaxed);
@@ -572,6 +812,22 @@ mod tests {
         assert_eq!(frames(), 1);
         net.end_session();
         assert_eq!(frames(), 0);
+    }
+
+    /// The shared `seq::classify` rule moved the "behind" boundary by one frame: 99 behind the
+    /// highest is now a restart (it used to take 100), 98 is still a late frame.
+    #[test]
+    fn ninety_nine_behind_the_highest_restarts_the_span() {
+        let (mut net, _audio, stats) = receiver(cfg());
+        let frames = || stats.stream_frames.load(Ordering::Relaxed);
+        for seq in 1_000..1_010 {
+            net.on_datagram(&audio(seq, 1), 0);
+        }
+        assert_eq!(frames(), 10);
+        net.on_datagram(&audio(1_009 - 98, 1), 0);
+        assert_eq!(frames(), 10, "98 behind: late");
+        net.on_datagram(&audio(1_009 - 99, 1), 0);
+        assert_eq!(frames(), 1, "99 behind: a restart");
     }
 
     #[test]

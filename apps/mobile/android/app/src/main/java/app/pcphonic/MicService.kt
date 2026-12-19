@@ -35,10 +35,11 @@ import uniffi.pcphonic_mobile.EngineState
  *
  * While it runs, four times per second: saves the computer's refreshed addresses, keeps the Wifi
  * lock only while there is someone to talk to (released while the computer is away), browses
- * mDNS only while searching, and notices the cable (one warning about mobile data). When the
- * engine stops searching on its own (the computer forgot this phone, versions do not match, 30
- * minutes without finding it, or the microphone broke) the service ends and the screen says why;
- * after the 30 minutes a normal notification says so too.
+ * mDNS only while searching, notices the cable (one warning about mobile data), and keeps the
+ * phone sensors on only while the voice is streaming. When the engine stops searching on its own
+ * (the computer forgot this phone, versions do not match, 30 minutes without finding it, or the
+ * microphone broke) the service ends and the screen says why; after the 30 minutes a normal
+ * notification says so too.
  *
  * Started only from [MainActivity] once the microphone permission is granted.
  */
@@ -49,6 +50,13 @@ class MicService : Service() {
     private var watcher: ScheduledExecutorService? = null
     @Volatile
     private var netWatcher: NetWatcher? = null
+
+    /**
+     * Proximity and movement for the computer's automatic voice profile: on only while the voice is
+     * streaming (battery), off before the engine stops so a handling span always gets its end.
+     */
+    @Volatile
+    private var sensors: PhoneSensors? = null
 
     /** mDNS browsing for this session's computer (watcher thread only). */
     private var browser: PcBrowser? = null
@@ -78,6 +86,7 @@ class MicService : Service() {
     override fun onCreate() {
         super.onCreate()
         running = true
+        sensors = PhoneSensors(this) { kind, value, timeUs -> Engine.sensorEvent(kind, value, timeUs) }
         // Delivered only while the engine runs; otherwise the next poll tries again.
         netWatcher = NetWatcher(this) { interfaces ->
             (Engine.phase == Engine.Phase.Running).also { if (it) Engine.networkChanged(interfaces) }
@@ -99,6 +108,7 @@ class MicService : Service() {
         latestStartId = startId
         if (intent?.action == ACTION_STOP) {
             outcome = null
+            sensors?.stop()
             Engine.stop { main.post { releaseAndStopSelf(startId) } }
             return START_NOT_STICKY
         }
@@ -158,6 +168,9 @@ class MicService : Service() {
 
     override fun onDestroy() {
         // Killed or stopped by the system: do not leave the microphone open.
+        // Sensors first (the end of a handling span goes out), and for good: a tick in flight cannot
+        // turn them on again.
+        sensors?.close()
         if (Engine.phase == Engine.Phase.Running || Engine.phase == Engine.Phase.Starting) {
             Engine.stop()
         }
@@ -190,6 +203,7 @@ class MicService : Service() {
     private fun tick() {
         if (stoppingOnItsOwn || Engine.phase != Engine.Phase.Running) {
             browser?.stop()
+            sensors?.stop()
             return
         }
         val s = Engine.stats()
@@ -209,6 +223,8 @@ class MicService : Service() {
             EngineState.SEARCHING, EngineState.PC_AWAY -> browser?.start()
             else -> browser?.stop()
         }
+        // Sensors only while the voice flows: nothing to tell the computer otherwise.
+        if (s.state == EngineState.STREAMING) sensors?.start() else sensors?.stop()
         when (s.state) {
             // Nobody to talk to: let the Wifi radio sleep until the computer is back.
             EngineState.PC_AWAY -> main.post(::releaseWifiLock)
@@ -231,6 +247,7 @@ class MicService : Service() {
     private fun stopOnItsOwn(state: EngineState) {
         stoppingOnItsOwn = true
         browser?.stop()
+        sensors?.stop()
         // The request current when this was seen: a Start tapped after it wins.
         val startId = latestStartId
         val failed = state == EngineState.FAILED

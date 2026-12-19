@@ -3,8 +3,9 @@
 //!
 //! A [`PhoneSession`] runs two tasks on the caller's tokio runtime: the control task (reads PC
 //! messages into [`PhoneEvent`]s, writes the phone's) and the datagram task (answers each
-//! ClockPing with a ClockPong at once, and notes when the PC was last heard). Mic frames are
-//! sent synchronously from the caller's own send thread with [`PhoneSession::send_mic`].
+//! ClockPing with a ClockPong at once, and notes when the PC was last heard). Mic datagrams are
+//! sent synchronously from the caller's own send thread through a [`MicSender`], which holds
+//! the minor-1 gate for [`MicEvent`]s.
 //!
 //! Nothing here logs addresses, names, tokens, fingerprints or quinn error text.
 
@@ -14,12 +15,14 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
-use bytes::Bytes;
+use bytes::{Bytes, BytesMut};
 use pcphonic_proto::control::{MAX_APP_VERSION, MAX_NAME};
-use pcphonic_proto::datagram::{Datagram, decode, encode_clock_pong};
+use pcphonic_proto::datagram::{
+    Datagram, KIND_MIC_FRAME, MIC_EVENT_LEN, MicEvent, decode, encode_clock_pong, encode_mic_event,
+};
 use pcphonic_proto::{
     ByeReason, ControlMsg, Hello, Majors, ModState, ModuleId, ModuleOpen, PROTO_MINOR, PairCode,
-    PairingInfo, is_lan_addr,
+    PairingInfo, is_lan_addr, pc_takes_mic_events,
 };
 use quinn::{Connection, ConnectionError, Endpoint, TransportErrorCode, VarInt};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -244,10 +247,11 @@ impl PhoneEndpoint {
             Err(e)
         };
         match started {
-            Ok(Ok(ctl)) => Ok(PhoneSession::start(
+            Ok(Ok((ctl, pc_minor))) => Ok(PhoneSession::start(
                 conn.conn.clone(),
                 ctl,
                 Arc::clone(&self.opts.clock),
+                pc_minor,
             )),
             Ok(Err(Some(ByeReason::Forgotten))) => fail(ConnectError::SaidForgotten),
             Ok(Err(Some(ByeReason::UpdateNeeded))) => fail(ConnectError::UpdateNeeded),
@@ -391,18 +395,19 @@ async fn pair_exchange(
     }
 }
 
-/// Opens the control stream, sends `Hello` and waits for the PC's. `Err(Some(reason))` if the PC
-/// said `Bye` instead; `Err(None)` if the connection or stream broke.
+/// Opens the control stream, sends `Hello` and waits for the PC's; returns the stream and the
+/// PC's protocol minor. `Err(Some(reason))` if the PC said `Bye` instead; `Err(None)` if the
+/// connection or stream broke.
 async fn open_control(
     conn: &Connection,
     hello: ControlMsg,
-) -> Result<ControlStream, Option<ByeReason>> {
+) -> Result<(ControlStream, u8), Option<ByeReason>> {
     let (send, recv) = conn.open_bi().await.map_err(|_| None)?;
     let mut ctl = ControlStream::new(send, recv);
     ctl.send(&hello).await.map_err(|_| None)?;
     loop {
         match ctl.recv().await {
-            Ok(Some(ControlMsg::Hello(_))) => return Ok(ctl),
+            Ok(Some(ControlMsg::Hello(h))) => return Ok((ctl, h.minor)),
             Ok(Some(ControlMsg::Bye(reason))) => return Err(Some(reason)),
             Ok(Some(_)) => continue,
             Ok(None) | Err(_) => return Err(None),
@@ -415,16 +420,110 @@ enum Cmd {
     Bye(ByeReason, oneshot::Sender<()>),
 }
 
+/// A [`MicSender`] refused or failed to send a datagram.
+#[derive(Debug, thiserror::Error)]
+pub enum MicSendError {
+    /// [`MicSender::send_frame`] takes only Mic frames (module 1, kind 0).
+    #[error("not a Mic frame")]
+    NotAFrame,
+    #[error("the datagram could not be sent")]
+    Send(#[from] SendError),
+}
+
+/// Sends the phone's Mic datagrams on one session's connection: the only public way to send
+/// them. Frames always; [`MicEvent`]s only to a PC whose `Hello.minor` is at least
+/// [`pcphonic_proto::MIC_EVENT_MIN_MINOR`], so an older PC never receives (and counts) them.
+/// A cheap handle (`Clone`), synchronous, never waits; nothing allocates when the caller
+/// supplies pooled buffers.
+#[derive(Clone)]
+pub struct MicSender {
+    conn: Connection,
+    pc_minor: u8,
+}
+
+impl MicSender {
+    /// The PC's protocol minor (its `Hello`).
+    pub fn pc_minor(&self) -> u8 {
+        self.pc_minor
+    }
+
+    /// Whether this PC takes [`MicEvent`]s.
+    pub fn takes_events(&self) -> bool {
+        pc_takes_mic_events(self.pc_minor)
+    }
+
+    /// Queues one Mic frame datagram (as made by `encode_mic`). When quinn's small send buffer
+    /// is full the *oldest* queued datagram is dropped, so a stall costs old audio, not delay.
+    /// Anything that is not a Mic frame is refused ([`MicSendError::NotAFrame`]).
+    pub fn send_frame(&self, dg: Bytes) -> Result<(), MicSendError> {
+        if !is_mic_frame(&dg) {
+            return Err(MicSendError::NotAFrame);
+        }
+        Ok(self.conn.send_datagram(dg)?)
+    }
+
+    /// [`MicSender::send_frame`], waiting for room in quinn's send buffer instead of dropping
+    /// the oldest datagram (tests and bulk transfers; never on the real-time send thread).
+    pub async fn send_frame_wait(&self, dg: Bytes) -> Result<(), MicSendError> {
+        if !is_mic_frame(&dg) {
+            return Err(MicSendError::NotAFrame);
+        }
+        Ok(self.conn.send_datagram_wait(dg).await?)
+    }
+
+    /// Queues one [`MicEvent`] datagram, encoded into `buf` (a pooled buffer of at least
+    /// [`MIC_EVENT_LEN`] bytes: then nothing allocates). `Ok(false)` and nothing sent when the
+    /// PC does not take events. The phone sends each event before the next Mic frame, three
+    /// times (same `event_seq`) to survive loss.
+    pub fn send_event(&self, e: &MicEvent, mut buf: BytesMut) -> Result<bool, MicSendError> {
+        if !self.takes_events() {
+            return Ok(false);
+        }
+        if buf.len() < MIC_EVENT_LEN {
+            // Only a caller that ignored the doc gets here: correct, but it may allocate.
+            buf.resize(MIC_EVENT_LEN, 0);
+        }
+        let Ok(n) = encode_mic_event(e, &mut buf) else {
+            return Ok(false);
+        };
+        buf.truncate(n);
+        self.conn.send_datagram(buf.freeze())?;
+        Ok(true)
+    }
+
+    /// The connection's identity (changes when the session moves to a new connection).
+    pub fn stable_id(&self) -> usize {
+        self.conn.stable_id()
+    }
+
+    /// Why the connection closed (`None` while it is open).
+    pub fn close_reason(&self) -> Option<ConnectionError> {
+        self.conn.close_reason()
+    }
+
+    /// The connection's statistics.
+    pub fn stats(&self) -> quinn::ConnectionStats {
+        self.conn.stats()
+    }
+}
+
+/// Whether `dg` starts like a Mic frame (module 1, kind 0).
+fn is_mic_frame(dg: &[u8]) -> bool {
+    dg.get(..2) == Some(&[ModuleId::Mic as u8, KIND_MIC_FRAME][..])
+}
+
 /// A live session with a PC.
 pub struct PhoneSession {
     conn: Connection,
     cmds: UnboundedSender<Cmd>,
     events: UnboundedReceiver<PhoneEvent>,
     last_heard: Arc<AtomicU64>,
+    /// The PC's protocol minor, from its `Hello`.
+    pc_minor: u8,
 }
 
 impl PhoneSession {
-    fn start(conn: Connection, ctl: ControlStream, clock: Clock) -> Self {
+    fn start(conn: Connection, ctl: ControlStream, clock: Clock, pc_minor: u8) -> Self {
         let (cmds, cmd_rx) = unbounded_channel();
         let (ev_tx, events) = unbounded_channel();
         let last_heard = Arc::new(AtomicU64::new(clock()));
@@ -435,18 +534,32 @@ impl PhoneSession {
             cmds,
             events,
             last_heard,
+            pc_minor,
         }
     }
 
-    /// Queues one Mic datagram (synchronous; never waits). When quinn's small send buffer is
-    /// full the *oldest* queued datagram is dropped, so a stall costs old audio, not delay.
-    pub fn send_mic(&self, dg: Bytes) -> Result<(), SendError> {
-        self.conn.send_datagram(dg)
+    /// Queues one Mic frame (see [`MicSender::send_frame`]).
+    pub fn send_mic(&self, dg: Bytes) -> Result<(), MicSendError> {
+        self.mic_sender().send_frame(dg)
     }
 
-    /// The connection, for the phone's send thread (a cheap handle).
-    pub fn connection(&self) -> Connection {
-        self.conn.clone()
+    /// The PC's protocol minor (its `Hello`), which says which optional datagrams it decodes.
+    pub fn pc_minor(&self) -> u8 {
+        self.pc_minor
+    }
+
+    /// The handle the phone's send thread sends Mic datagrams with. It carries the PC's minor,
+    /// so moving the send thread to another session moves the gate with it.
+    pub fn mic_sender(&self) -> MicSender {
+        MicSender {
+            conn: self.conn.clone(),
+            pc_minor: self.pc_minor,
+        }
+    }
+
+    /// The PC's address on this connection.
+    pub fn remote_address(&self) -> SocketAddr {
+        self.conn.remote_address()
     }
 
     /// The largest datagram the connection can carry now (`None`: datagrams unsupported).

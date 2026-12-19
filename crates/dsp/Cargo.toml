@@ -8,9 +8,19 @@ license.workspace = true
 publish = false
 
 [dependencies]
+# RNNoise port for the voice chain denoiser (BSD-3-Clause). No default features: they pull the
+# command-line tool (clap, hound, dasp).
+nnnoiseless = { version = "0.5.2", default-features = false }
 
 [dev-dependencies]
 proptest.workspace = true
+# Loudness oracle for the voice chain meter tests (MIT).
+ebur128 = "0.1.11"
+# WAV fixtures for the voice tests (Apache-2.0).
+hound = "3.5.1"
+# Counts heap allocations in the real-time tests. It replaces the global allocator, but only in
+# the test binaries that use it (MIT OR Apache-2.0).
+allocation-counter = "0.8.1"
 
 [lints]
 workspace = true
