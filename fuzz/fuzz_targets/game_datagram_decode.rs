@@ -1,6 +1,6 @@
 //! Any game streaming datagram from a peer (minor ≥ 4): decoding never panics, and every decoded
-//! datagram re-encodes to the bytes it was read from (trailing bytes and padding are ignored by
-//! the decoder, so only the encoded length is compared).
+//! datagram re-encodes to the bytes it was read from (bytes after a fixed body are ignored by the
+//! decoder, so only the encoded length is compared; burst padding is written as zeros).
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
@@ -29,16 +29,18 @@ fuzz_target!(|data: &[u8]| {
         GameDatagram::MouseState(m) => gd::encode_mouse_state(&m, &mut out),
     }
     .expect("a decoded game datagram re-encodes");
-    // A VideoReport keeps only bit 0 of its flags, and writes 0 for an absent highest frame.
-    if let GameDatagram::VideoReport(_) = dg {
-        let mut want = data[..n].to_vec();
-        want[3] &= 1;
-        if want[3] == 0 {
-            want[10..14].fill(0);
+    let mut want = data[..n].to_vec();
+    match dg {
+        // A VideoReport keeps only bit 0 of its flags, and writes 0 for an absent highest frame.
+        GameDatagram::VideoReport(_) => {
+            want[3] &= 1;
+            if want[3] == 0 {
+                want[10..14].fill(0);
+            }
         }
-        assert_eq!(&out[..n], &want[..]);
-    } else {
-        assert_eq!(&out[..n], &data[..n]);
+        GameDatagram::PathBurst(_) => want[10..].fill(0),
+        _ => {}
     }
+    assert_eq!(&out[..n], &want[..]);
     assert_eq!(gd::decode(&out[..n]), Ok(dg));
 });

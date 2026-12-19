@@ -61,12 +61,14 @@ ctl_keyframe_request 030024010100
 ctl_flow_open 4d00250104010000000201000320aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa0420bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 # PathSwitch { flow 1, carry, through device cc.., better }
 ctl_path_switch 2f0027010401000000020100032105cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc040101
+# PathMeasure { peer 22.., wifi direct, burst }
+ctl_path_measure 28002a01202222222222222222222222222222222222222222222222222222222222222222020103030101
 # PathProbe { nonce 0x1122334455667788 }
 dg_path_probe 00028877665544332211
 # PathEcho { nonce 0x1122334455667788 }
 dg_path_echo 00038877665544332211
-# PathBurst { id 1, index 2, count 100 }
-dg_path_burst 00040100000002006400
+# PathBurst { id 1, index 2, count 100 }, padded to 16 bytes
+dg_path_burst 00040100000002006400000000000000
 # PathBurstAck { id 1, received 99, bytes 120000, span 40000 us }
 dg_path_burst_ack 0005010000006300c0d40100409c0000
 # VideoFragment { stream 0, frame 7, index 0 of 1 data + 0 parity, capture 1000000, keyframe + end, payload 01 02 03 }

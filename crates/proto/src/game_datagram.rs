@@ -9,7 +9,7 @@
 //! |---|---|---|
 //! | 0 Control | 2 PathProbe | `nonce u64`, padding |
 //! | 0 Control | 3 PathEcho | `nonce u64` |
-//! | 0 Control | 4 PathBurst | `burst_id u32, index u16, count u16`, padding |
+//! | 0 Control | 4 PathBurst | `burst_id u32, index u16, count u16`, padding to ≥ 16 bytes |
 //! | 0 Control | 5 PathBurstAck | `burst_id u32, received u16, bytes u32, span_us u32` |
 //! | 3 Video | 0 VideoFragment | `stream_id u8, frame_id u32, frag_index u16, frag_count u16, fec_count u16, capture_time_us u64, flags u8`, payload (≥ 1 byte) |
 //! | 3 Video | 1 VideoReport | see [`VideoReport`] (48 bytes) |
@@ -33,6 +33,8 @@
 //! anything is held or off-neutral; the absolute pointer starts at (32768, 32768); the wheel is in
 //! Windows units (120 per notch). Scan codes stay raw `u16`: the PC drops invalid ones.
 
+use std::fmt;
+
 use crate::ModuleId;
 use crate::cursor::{Reader, Writer};
 use crate::datagram::DatagramError;
@@ -54,8 +56,8 @@ pub const KEY_STATE_MIN_LEN: usize = 15;
 pub const MAX_KEYS: usize = 16;
 /// A `PathProbe` without padding, and every `PathEcho`.
 pub const PATH_PROBE_LEN: usize = 10;
-/// A `PathBurst` without padding.
-pub const PATH_BURST_LEN: usize = 10;
+/// The shortest `PathBurst`: padded to the size of its ack, so the ack is never larger.
+pub const PATH_BURST_LEN: usize = PATH_BURST_ACK_LEN;
 /// A `PathBurstAck`.
 pub const PATH_BURST_ACK_LEN: usize = 16;
 
@@ -178,7 +180,8 @@ pub struct GamepadRumble {
 }
 
 /// Every key held on the phone (WS2 `KeyState`): Windows set-1 scan codes, at most [`MAX_KEYS`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// `Debug` prints the key count only: the codes may spell what the user types.
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct KeyState {
     pub seq: u32,
     pub time_us: u64,
@@ -209,6 +212,16 @@ impl KeyState {
     }
 }
 
+impl fmt::Debug for KeyState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("KeyState")
+            .field("seq", &self.seq)
+            .field("time_us", &self.time_us)
+            .field("held", &self.len)
+            .finish()
+    }
+}
+
 /// The phone's mouse (WS2 `MouseState`): running totals, so a lost datagram loses no motion.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MouseState {
@@ -224,8 +237,9 @@ pub struct MouseState {
     pub abs_y: u16,
 }
 
-/// A decoded game streaming datagram. Borrows from the receive buffer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// A decoded game streaming datagram. Borrows from the receive buffer. `Debug` prints a video
+/// payload's length, never its bytes (they are the screen's content).
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum GameDatagram<'a> {
     PathProbe {
         nonce: u64,
@@ -245,6 +259,27 @@ pub enum GameDatagram<'a> {
     GamepadRumble(GamepadRumble),
     KeyState(KeyState),
     MouseState(MouseState),
+}
+
+impl fmt::Debug for GameDatagram<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::PathProbe { nonce } => f.debug_struct("PathProbe").field("nonce", nonce).finish(),
+            Self::PathEcho { nonce } => f.debug_struct("PathEcho").field("nonce", nonce).finish(),
+            Self::PathBurst(b) => b.fmt(f),
+            Self::PathBurstAck(a) => a.fmt(f),
+            Self::VideoFragment { header, payload } => f
+                .debug_struct("VideoFragment")
+                .field("header", header)
+                .field("payload_len", &payload.len())
+                .finish(),
+            Self::VideoReport(r) => r.fmt(f),
+            Self::GamepadState(g) => g.fmt(f),
+            Self::GamepadRumble(g) => g.fmt(f),
+            Self::KeyState(k) => k.fmt(f),
+            Self::MouseState(m) => m.fmt(f),
+        }
+    }
 }
 
 /// Decodes one game streaming datagram. Any other `module, kind` (the phase-2 kinds included,
@@ -268,11 +303,14 @@ fn decode_body<'a>(
         (CONTROL, KIND_PATH_PROBE) => r.u64().map(|nonce| GameDatagram::PathProbe { nonce }),
         (CONTROL, KIND_PATH_ECHO) => r.u64().map(|nonce| GameDatagram::PathEcho { nonce }),
         (CONTROL, KIND_PATH_BURST) => (|| {
-            Some(GameDatagram::PathBurst(PathBurst {
+            let b = PathBurst {
                 burst_id: r.u32()?,
                 index: r.u16()?,
                 count: r.u16()?,
-            }))
+            };
+            // A burst datagram shorter than its ack would let a peer get back more than it sends.
+            r.take(PATH_BURST_LEN - 10)?;
+            Some(GameDatagram::PathBurst(b))
         })(),
         (CONTROL, KIND_PATH_BURST_ACK) => (|| {
             Some(GameDatagram::PathBurstAck(PathBurstAck {
@@ -428,7 +466,7 @@ pub fn encode_path_echo(nonce: u64, out: &mut [u8]) -> Result<usize, DatagramErr
     })
 }
 
-/// Encodes one `PathBurst` datagram, zero-padded to `pad_to` bytes.
+/// Encodes one `PathBurst` datagram, zero-padded to `pad_to` bytes (at least [`PATH_BURST_LEN`]).
 pub fn encode_path_burst(
     b: &PathBurst,
     pad_to: usize,
@@ -439,7 +477,7 @@ pub fn encode_path_burst(
         w.put(&b.burst_id.to_le_bytes())?;
         w.put(&b.index.to_le_bytes())?;
         w.put(&b.count.to_le_bytes())?;
-        pad(w, pad_to)
+        pad(w, pad_to.max(PATH_BURST_LEN))
     })
 }
 

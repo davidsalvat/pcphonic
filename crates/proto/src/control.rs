@@ -324,6 +324,10 @@ pub(crate) fn tlv_addr(out: &mut Vec<u8>, tag: u8, addr: &IpAddr) {
 
 /// Appends one TLV field. Every caller passes at most 255 bytes (longer data is chunked).
 pub(crate) fn tlv(out: &mut Vec<u8>, tag: u8, value: &[u8]) {
+    debug_assert!(
+        value.len() <= 255,
+        "a TLV value is at most 255 bytes: chunk it"
+    );
     out.push(tag);
     out.push(value.len() as u8);
     out.extend_from_slice(value);

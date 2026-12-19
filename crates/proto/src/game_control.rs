@@ -1,24 +1,26 @@
 //! Game streaming messages on the control stream (spec §7, §6.6, §14.5, §14.6, §18.2, §18.3).
 //!
-//! Each is a [`ControlMsg::Game`](crate::ControlMsg::Game) frame of type 16–41, with the same TLV
+//! Each is a [`ControlMsg::Game`](crate::ControlMsg::Game) frame of type 16–42, with the same TLV
 //! rules as every control message (unknown tags skipped, repeated tags: last wins, except the
 //! repeated lists below, which accumulate in order). They are sent only to a peer whose
 //! `Hello.minor` is at least [`GAME_MIN_MINOR`](crate::version::GAME_MIN_MINOR); an older peer
 //! decodes every one as [`Decoded::Unknown`](crate::Decoded::Unknown). Enum values a build does
 //! not know decode as `Other(u8)`.
 //!
-//! **Enforcement is never here.** These are formats: the PC checks every message from a device
+//! **Enforcement is never here.** These are formats, sent only after `peer_takes_game` says the
+//! peer is minor 4 or later. The PC checks every message from a device
 //! against its own grant table (WS1), binds proofs to the authenticated sender, and accepts a
 //! [`GameMsg::PathReport`] only from an endpoint of the pair it describes.
 //!
 //! **Proofs.** [`GameMsg::ProofChallenge`] carries no key: the phone signs the 121-byte message
 //! built from its *own* pinned PC key and its own key (WS1 `proof_message`), never from bytes the
-//! PC sends. Signatures are ECDSA P-256 / SHA-256 in ASN.1 DER, 8 to 72 bytes.
+//! PC sends, and refuses a purpose it does not know (`ProofPurpose::Other`). Signatures are
+//! ECDSA P-256 / SHA-256 in ASN.1 DER, 8 to 72 bytes. A [`Token`] is compared in constant time.
 //!
 //! | type | message | tags ("rep" = repeated, accumulates) |
 //! |---|---|---|
 //! | 16 | `DeviceRole` | 1 role |
-//! | 17 | `AppList` | 1 rep: app_id u32 ‖ name (≤ 64; first [`MAX_APPS`] kept) |
+//! | 17 | `AppList` | 1 rep: app_id u32 ‖ name_len u8 ‖ name (≤ 64; first [`MAX_APPS`] kept) |
 //! | 18 | `AppIcon` | 1 app_id u32; 2 rep: PNG chunk (total ≤ [`MAX_ICON_BYTES`]) |
 //! | 19 | `PlayRequest` | 1 app_id u32; 2 want_input u8; 3 screen key `[32]` (absent = this phone) |
 //! | 20 | `PlayResult` | 1 app_id u32; 2 granted u8; 3 reason u8 |
@@ -32,7 +34,7 @@
 //! | 28 | `AdminSetPolicy` | 1 challenge_id; 2 signature; 3 device `[32]`; 4 app_id u32; 5 view u8 (opt); 6 kinds u8 ‖ policy u8 (opt) |
 //! | 29 | `AdminForget` | 1 challenge_id; 2 signature; 3 device `[32]` |
 //! | 30 | `AdminResult` | 1 action u8; 2 code u8 |
-//! | 31 | `HomeAdd` | 1 key `[32]`; 2 role; 3 name (opt) |
+//! | 31 | `HomeAdd` | 1 key `[32]`; 2 role; 3 name (opt); 4 port u16 (opt); 5 rep: address (as `Addresses`, kept only with a port) |
 //! | 32 | `HomeForget` | 1 key `[32]` |
 //! | 33 | `HomeForgetAck` | 1 key `[32]` |
 //! | 34 | `VideoOffer` | 1 rep (first [`MAX_DECODERS`] kept): codec u8 ‖ max_w u16 ‖ max_h u16 ‖ max_fps u8 ‖ flags u8; 2 screen w u16 ‖ h u16 (opt) |
@@ -42,10 +44,14 @@
 //! | 38 | `FlowClose` | 1 flow_id u32; 2 reason u8 |
 //! | 39 | `PathSwitch` | 1 flow_id u32; 2 op u8; 3 path (opt); 4 reason u8 (opt) |
 //! | 40 | `PathArrived` | 1 flow_id u32; 2 path |
-//! | 41 | `PathReport` | 1 peer `[32]`; 2 rep (first [`MAX_REPORT_PATHS`] kept): flags u8 ‖ replies u16 ‖ lost u16 ‖ loss‰ u16 ‖ p95 µs u32 ‖ jitter µs u32 ‖ kbps u32 ‖ path |
+//! | 41 | `PathReport` | 1 peer `[32]`; 2 rep (first [`MAX_REPORT_PATHS`] kept): path_len u8 ‖ path ‖ flags u8 ‖ replies u16 ‖ lost u16 ‖ loss‰ u16 ‖ p95 µs u32 ‖ jitter µs u32 ‖ kbps u32 |
+//! | 42 | `PathMeasure` | 1 peer `[32]`; 2 path; 3 kind u8 (0 probes, 1 burst) |
 //!
 //! A path value is `kind u8` (0 USB cable, 1 same LAN, 2 PC hotspot, 3 Wi‑Fi Direct, 4 internet
 //! relay, 5 through a device + its key `[32]`). A report entry whose kind is unknown is skipped.
+//!
+//! **Growth.** Every list entry and path value may gain bytes at its end in a later version: a
+//! reader ignores what follows the parts it knows.
 
 use std::fmt;
 use std::net::IpAddr;
@@ -73,7 +79,7 @@ pub const MAX_REPORT_PATHS: usize = 8;
 /// Largest TLV value.
 const CHUNK: usize = 255;
 const FIRST_TYPE: u8 = 16;
-const LAST_TYPE: u8 = 41;
+const LAST_TYPE: u8 = 42;
 
 const T_DEVICE_ROLE: u8 = 16;
 const T_APP_LIST: u8 = 17;
@@ -101,6 +107,7 @@ const T_FLOW_CLOSE: u8 = 38;
 const T_PATH_SWITCH: u8 = 39;
 const T_PATH_ARRIVED: u8 = 40;
 const T_PATH_REPORT: u8 = 41;
+const T_PATH_MEASURE: u8 = 42;
 
 const PATH_VIA_DEVICE: u8 = 5;
 const STATS_LEN: usize = 19;
@@ -177,6 +184,22 @@ pub struct Addrs(pub Vec<IpAddr>);
 impl fmt::Debug for Addrs {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "Addrs({} entries)", self.0.len())
+    }
+}
+
+/// Where a device of the home listens on the local network. `Debug` prints the address count only.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Reach {
+    pub port: u16,
+    /// First [`MAX_ADDRESSES`] kept.
+    pub addrs: Addrs,
+}
+
+impl fmt::Debug for Reach {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Reach")
+            .field("addrs", &self.addrs)
+            .finish_non_exhaustive()
     }
 }
 
@@ -303,6 +326,16 @@ pub enum FlowKind {
     Other(u8),
 }
 
+/// What a [`GameMsg::PathMeasure`] asks for (WS4 `RouterOutput`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MeasureKind {
+    /// Round trip, jitter and loss probes.
+    Probe,
+    /// A short throughput burst.
+    Burst,
+    Other(u8),
+}
+
 /// Why a flow closed (WS4 `CloseReason`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FlowCloseReason {
@@ -371,6 +404,7 @@ wire_enum!(FlowKind { Video = 0, Audio = 1, Mic = 2, Controller = 3 });
 wire_enum!(FlowCloseReason { Requested = 0, DeviceGone = 1, GamepadGone = 2 });
 wire_enum!(PathOp { Carry = 0, Release = 1, Done = 2, Stalled = 3 });
 wire_enum!(SwitchReason { Initial = 0, Better = 1, Failover = 2 });
+wire_enum!(MeasureKind { Probe = 0, Burst = 1 });
 
 /// A candidate path between two devices (WS4 `PathKind`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -407,18 +441,20 @@ impl WirePath {
         Some((v, 1))
     }
 
-    /// `Err(())` for a known kind with the wrong length; an empty value is malformed too.
+    /// Bytes after a known kind's data are ignored, so a later version may add to any kind.
+    /// `Err(())` for an empty value or a relay key shorter than 32 bytes.
     fn decode(v: &[u8]) -> Result<Self, ()> {
         match v {
-            [0] => Ok(Self::UsbCable),
-            [1] => Ok(Self::SameLan),
-            [2] => Ok(Self::PcHotspot),
-            [3] => Ok(Self::WifiDirect),
-            [4] => Ok(Self::InternetRelay),
-            [PATH_VIA_DEVICE, key @ ..] => key
-                .try_into()
+            [0, ..] => Ok(Self::UsbCable),
+            [1, ..] => Ok(Self::SameLan),
+            [2, ..] => Ok(Self::PcHotspot),
+            [3, ..] => Ok(Self::WifiDirect),
+            [4, ..] => Ok(Self::InternetRelay),
+            [PATH_VIA_DEVICE, rest @ ..] => rest
+                .get(..32)
+                .and_then(|k| k.try_into().ok())
                 .map(|k| Self::ViaDevice(DeviceKey(k)))
-                .map_err(|_| ()),
+                .ok_or(()),
             [k, ..] if *k > PATH_VIA_DEVICE => Ok(Self::Other(*k)),
             _ => Err(()),
         }
@@ -575,6 +611,8 @@ pub enum GameMsg {
         key: DeviceKey,
         role: Role,
         name: Option<DisplayName>,
+        /// Its local addresses, when the PC knows them (absent: found by discovery).
+        reach: Option<Reach>,
     },
     /// PC → device: drop this key.
     HomeForget {
@@ -619,10 +657,19 @@ pub enum GameMsg {
         flow_id: u32,
         path: WirePath,
     },
-    /// Device → PC: its own measurements of the paths to `peer`.
+    /// Device → PC: its own measurements of the paths to `peer`. Integration accepts it only
+    /// from an endpoint of the pair, only for a `ViaDevice` relay that is a device of the home
+    /// and not one of the pair, and clamps the counts it carries.
     PathReport {
         peer: DeviceKey,
         paths: Vec<PathEntry>,
+    },
+    /// PC → device: measure `path` to `peer` (WS4 `RouterOutput::Probe` / `Burst`) and answer
+    /// with a [`GameMsg::PathReport`]. The device measures only peers of its own home.
+    PathMeasure {
+        peer: DeviceKey,
+        path: WirePath,
+        kind: MeasureKind,
     },
 }
 
@@ -656,6 +703,7 @@ impl GameMsg {
             Self::PathSwitch { .. } => T_PATH_SWITCH,
             Self::PathArrived { .. } => T_PATH_ARRIVED,
             Self::PathReport { .. } => T_PATH_REPORT,
+            Self::PathMeasure { .. } => T_PATH_MEASURE,
         }
     }
 }
@@ -710,10 +758,11 @@ pub(crate) fn encode(msg: &GameMsg, out: &mut Vec<u8>) -> Result<(), ControlErro
             }
             for app in apps {
                 let name = checked_str(&app.name.0, MAX_NAME)?;
-                let mut v = [0u8; 4 + MAX_NAME];
+                let mut v = [0u8; 5 + MAX_NAME];
                 v[..4].copy_from_slice(&app.app_id.to_le_bytes());
-                v[4..4 + name.len()].copy_from_slice(name);
-                tlv(out, 1, &v[..4 + name.len()]);
+                v[4] = name.len() as u8; // ≤ MAX_NAME
+                v[5..5 + name.len()].copy_from_slice(name);
+                tlv(out, 1, &v[..5 + name.len()]);
             }
         }
         GameMsg::AppIcon { app_id, png } => {
@@ -798,10 +847,24 @@ pub(crate) fn encode(msg: &GameMsg, out: &mut Vec<u8>) -> Result<(), ControlErro
             tlv(out, 1, &[action.to_wire()]);
             tlv(out, 2, &[code.to_wire()]);
         }
-        GameMsg::HomeAdd { key, role, name } => {
+        GameMsg::HomeAdd {
+            key,
+            role,
+            name,
+            reach,
+        } => {
             tlv(out, 1, &key.0);
             tlv(out, 2, &[role.to_wire()]);
             tlv_name(out, 3, name)?;
+            if let Some(r) = reach {
+                if r.addrs.0.len() > MAX_ADDRESSES {
+                    return Err(bad(t, 5));
+                }
+                tlv(out, 4, &r.port.to_le_bytes());
+                for addr in &r.addrs.0 {
+                    tlv_addr(out, 5, addr);
+                }
+            }
         }
         GameMsg::HomeForget { key } | GameMsg::HomeForgetAck { key } => tlv(out, 1, &key.0),
         GameMsg::VideoOffer { decoders, screen } => {
@@ -877,7 +940,10 @@ pub(crate) fn encode(msg: &GameMsg, out: &mut Vec<u8>) -> Result<(), ControlErro
             tlv(out, 1, &peer.0);
             for e in paths {
                 let (pv, plen) = e.path.encode().ok_or(bad(t, 2))?;
-                let mut v = [0u8; STATS_LEN + 33];
+                let mut v = [0u8; 1 + 33 + STATS_LEN];
+                v[0] = plen as u8; // ≤ 33
+                v[1..1 + plen].copy_from_slice(&pv[..plen]);
+                let s = &mut v[1 + plen..1 + plen + STATS_LEN];
                 let mut flags = 0;
                 if e.p95_rtt_us.is_some() {
                     flags |= STAT_P95;
@@ -888,16 +954,20 @@ pub(crate) fn encode(msg: &GameMsg, out: &mut Vec<u8>) -> Result<(), ControlErro
                 if e.throughput_kbps.is_some() {
                     flags |= STAT_KBPS;
                 }
-                v[0] = flags;
-                v[1..3].copy_from_slice(&e.replies.to_le_bytes());
-                v[3..5].copy_from_slice(&e.lost.to_le_bytes());
-                v[5..7].copy_from_slice(&e.loss_permille.to_le_bytes());
-                v[7..11].copy_from_slice(&e.p95_rtt_us.unwrap_or(0).to_le_bytes());
-                v[11..15].copy_from_slice(&e.jitter_us.unwrap_or(0).to_le_bytes());
-                v[15..19].copy_from_slice(&e.throughput_kbps.unwrap_or(0).to_le_bytes());
-                v[STATS_LEN..STATS_LEN + plen].copy_from_slice(&pv[..plen]);
-                tlv(out, 2, &v[..STATS_LEN + plen]);
+                s[0] = flags;
+                s[1..3].copy_from_slice(&e.replies.to_le_bytes());
+                s[3..5].copy_from_slice(&e.lost.to_le_bytes());
+                s[5..7].copy_from_slice(&e.loss_permille.to_le_bytes());
+                s[7..11].copy_from_slice(&e.p95_rtt_us.unwrap_or(0).to_le_bytes());
+                s[11..15].copy_from_slice(&e.jitter_us.unwrap_or(0).to_le_bytes());
+                s[15..19].copy_from_slice(&e.throughput_kbps.unwrap_or(0).to_le_bytes());
+                tlv(out, 2, &v[..1 + plen + STATS_LEN]);
             }
+        }
+        GameMsg::PathMeasure { peer, path, kind } => {
+            tlv(out, 1, &peer.0);
+            tlv_path(out, t, 2, path)?;
+            tlv(out, 3, &[kind.to_wire()]);
         }
     }
     Ok(())
@@ -976,13 +1046,16 @@ impl ProofTags {
     }
 }
 
-fn decode_entry_stats(f: F, v: &[u8]) -> Result<Option<PathEntry>, ControlError> {
+/// `path_len u8 ‖ path ‖ stats`; bytes after the stats are ignored. `None` for an unknown path.
+fn decode_entry(f: F, v: &[u8]) -> Result<Option<PathEntry>, ControlError> {
     let mut r = Reader::new(v);
+    let plen = r.take(1).ok_or(f.0.bad(2))?[0];
+    let path = r.take(usize::from(plen)).ok_or(f.0.bad(2))?;
     let stats = r.take(STATS_LEN).ok_or(f.0.bad(2))?;
     let flags = stats[0];
     let at = |i: usize| u16::from_le_bytes([stats[i], stats[i + 1]]);
     let at32 = |i: usize| u32::from_le_bytes([stats[i], stats[i + 1], stats[i + 2], stats[i + 3]]);
-    let path = match WirePath::decode(r.rest()) {
+    let path = match WirePath::decode(path) {
         Ok(WirePath::Other(_)) => return Ok(None),
         Ok(p) => p,
         Err(()) => return Err(f.0.bad(2)),
@@ -1019,8 +1092,11 @@ pub(crate) fn decode(msg_type: u8, body: &[u8]) -> Result<GameMsg, ControlError>
             let mut apps = Vec::new();
             for field in fields {
                 if let (1, v) = field? {
-                    let id = v.get(..4).ok_or(f.0.bad(1))?;
-                    let name = f.name(1, &v[4..])?;
+                    // app_id u32 ‖ name_len u8 ‖ name; later bytes are ignored.
+                    let mut r = Reader::new(v);
+                    let id = r.take(4).ok_or(f.0.bad(1))?;
+                    let len = r.take(1).ok_or(f.0.bad(1))?[0];
+                    let name = f.name(1, r.take(usize::from(len)).ok_or(f.0.bad(1))?)?;
                     if apps.len() < MAX_APPS {
                         apps.push(AppEntry {
                             app_id: f.u32(1, id)?,
@@ -1237,12 +1313,21 @@ pub(crate) fn decode(msg_type: u8, body: &[u8]) -> Result<GameMsg, ControlError>
             }
         }
         T_HOME_ADD => {
-            let (mut key, mut role, mut name) = (None, None, None);
+            let (mut key, mut role, mut name, mut port) = (None, None, None, None);
+            let mut addrs = Vec::new();
             for field in fields {
                 match field? {
                     (1, v) => key = Some(f.key(1, v)?),
                     (2, v) => role = Some(Role::from_wire(f.u8(2, v)?)),
                     (3, v) => name = Some(f.name(3, v)?),
+                    (4, v) => port = Some(f.u16(4, v)?),
+                    (5, v) => {
+                        if let Some(addr) = f.0.addr(5, v)?
+                            && addrs.len() < MAX_ADDRESSES
+                        {
+                            addrs.push(addr);
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -1250,6 +1335,11 @@ pub(crate) fn decode(msg_type: u8, body: &[u8]) -> Result<GameMsg, ControlError>
                 key: f.req(1, key)?,
                 role: f.req(2, role)?,
                 name,
+                // Addresses without a port are of no use: dropped.
+                reach: port.map(|port| Reach {
+                    port,
+                    addrs: Addrs(addrs),
+                }),
             }
         }
         T_HOME_FORGET | T_HOME_FORGET_ACK => {
@@ -1397,7 +1487,7 @@ pub(crate) fn decode(msg_type: u8, body: &[u8]) -> Result<GameMsg, ControlError>
                 match field? {
                     (1, v) => peer = Some(f.key(1, v)?),
                     (2, v) => {
-                        if let Some(e) = decode_entry_stats(f, v)?
+                        if let Some(e) = decode_entry(f, v)?
                             && paths.len() < MAX_REPORT_PATHS
                         {
                             paths.push(e);
@@ -1409,6 +1499,22 @@ pub(crate) fn decode(msg_type: u8, body: &[u8]) -> Result<GameMsg, ControlError>
             GameMsg::PathReport {
                 peer: f.req(1, peer)?,
                 paths,
+            }
+        }
+        T_PATH_MEASURE => {
+            let (mut peer, mut path, mut kind) = (None, None, None);
+            for field in fields {
+                match field? {
+                    (1, v) => peer = Some(f.key(1, v)?),
+                    (2, v) => path = Some(f.path(2, v)?),
+                    (3, v) => kind = Some(MeasureKind::from_wire(f.u8(3, v)?)),
+                    _ => {}
+                }
+            }
+            GameMsg::PathMeasure {
+                peer: f.req(1, peer)?,
+                path: f.req(2, path)?,
+                kind: f.req(3, kind)?,
             }
         }
         // `is_game_type` keeps other types away; this arm only satisfies the match.

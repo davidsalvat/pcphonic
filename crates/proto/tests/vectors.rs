@@ -109,7 +109,7 @@ fn vectors_decode_and_reencode() {
         count += 1;
     }
     // One vector per QR payload, control message, datagram kind and probe kind.
-    assert_eq!(count, 34);
+    assert_eq!(count, 35);
 }
 
 /// The minor-1 MicEvent vector, checked field by field (not only re-encoded).

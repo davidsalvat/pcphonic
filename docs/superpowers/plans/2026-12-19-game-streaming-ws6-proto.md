@@ -244,3 +244,12 @@ DatagramError>`; constants `VIDEO_FRAGMENT_HEADER_LEN = 22`, `VIDEO_REPORT_LEN =
 - `ControlMsg` gains one variant, `Game(GameMsg)`: every match on `ControlMsg` outside proto has a wildcard arm
   (checked with `cargo clippy --workspace --all-targets`).
 - Vectors: 10 control and 10 datagram vectors appended to `tests/vectors/phase2.txt` (34 in all).
+- Review fixes (independent protocol + security review):
+  - Type 42 `PathMeasure { peer, path, kind }`: the PC-side WS4 router orders probes and bursts for pairs it is
+    not part of; `HomeAdd` gains an optional `reach` (port + addresses, as `TvIntroduce`).
+  - Growable layouts before anything ships: `PathReport` entries are `path_len ‖ path ‖ stats`, `AppList` entries
+    `app_id ‖ name_len ‖ name`, and a path value's trailing bytes are ignored for every known kind.
+  - A `PathBurst` is at least 16 bytes (its ack's size), so a burst ack never answers with more than it got.
+  - `Debug` of `KeyState` prints the key count only; of a video fragment, the payload length only.
+  - `tlv()` debug-asserts values ≤ 255 bytes. Integration rules (report/arrived/ack checks, constant-time token
+    compare, refusing `ProofPurpose::Other`) are written next to the formats.

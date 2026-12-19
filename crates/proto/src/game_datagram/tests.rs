@@ -400,6 +400,48 @@ proptest! {
                 want[10..14].fill(0);
             }
         }
+        if let GameDatagram::PathBurst(_) = dg {
+            // Padding is written as zeros.
+            want[10..].fill(0);
+        }
         prop_assert_eq!(&out[..n], &want[..]);
     }
+}
+
+#[test]
+fn burst_shorter_than_its_ack_is_truncated() {
+    let mut out = [0u8; 64];
+    let b = PathBurst {
+        burst_id: 1,
+        index: 0,
+        count: 1,
+    };
+    let n = encode_path_burst(&b, 0, &mut out).unwrap();
+    assert_eq!(n, PATH_BURST_ACK_LEN);
+    assert_eq!(decode(&out[..n]), Ok(GameDatagram::PathBurst(b)));
+    assert_eq!(decode(&out[..n - 1]), Err(DatagramError::Truncated));
+}
+
+#[test]
+fn debug_hides_keys_and_screen_content() {
+    let k = KeyState::new(1, 2, &[0x1e, 0x30]).unwrap();
+    let text = format!("{:?}", GameDatagram::KeyState(k));
+    assert!(text.contains("held: 2"), "{text}");
+    assert!(!text.contains("30") && !text.contains("48"), "{text}");
+    let mut out = [0u8; 64];
+    let header = VideoFragmentHeader {
+        stream_id: 0,
+        frame_id: 0,
+        frag_index: 0,
+        frag_count: 1,
+        fec_count: 0,
+        capture_time_us: 0,
+        flags: 0,
+    };
+    let n = encode_video_fragment(&header, &[0xab; 5], &mut out).unwrap();
+    let text = format!("{:?}", decode(&out[..n]).unwrap());
+    assert!(
+        text.contains("payload_len: 5") && !text.contains("171"),
+        "{text}"
+    );
 }

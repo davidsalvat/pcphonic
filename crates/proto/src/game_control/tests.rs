@@ -202,13 +202,24 @@ fn admin_msg() -> BoxedStrategy<GameMsg> {
             action: AdminAction::from_wire(a),
             code: AdminCode::from_wire(c)
         }),
-        (key(), any::<u8>(), proptest::option::of(name())).prop_map(|(key, r, name)| {
-            GameMsg::HomeAdd {
+        (
+            key(),
+            any::<u8>(),
+            proptest::option::of(name()),
+            proptest::option::of((
+                any::<u16>(),
+                proptest::collection::vec(ip(), 0..=MAX_ADDRESSES)
+            ))
+        )
+            .prop_map(|(key, r, name, reach)| GameMsg::HomeAdd {
                 key,
                 role: Role::from_wire(r),
                 name,
-            }
-        }),
+                reach: reach.map(|(port, addrs)| Reach {
+                    port,
+                    addrs: Addrs(addrs),
+                }),
+            }),
         key().prop_map(|key| GameMsg::HomeForget { key }),
         key().prop_map(|key| GameMsg::HomeForgetAck { key }),
     ]
@@ -283,6 +294,11 @@ fn media_msg() -> BoxedStrategy<GameMsg> {
             proptest::collection::vec(entry(), 0..=MAX_REPORT_PATHS)
         )
             .prop_map(|(peer, paths)| GameMsg::PathReport { peer, paths }),
+        (key(), path(), any::<u8>()).prop_map(|(peer, path, k)| GameMsg::PathMeasure {
+            peer,
+            path,
+            kind: MeasureKind::from_wire(k),
+        }),
     ]
     .boxed()
 }
@@ -312,14 +328,14 @@ proptest! {
 // ------------------------------------------------------------------ fixed cases
 
 #[test]
-fn types_are_16_to_41_and_42_is_unknown() {
+fn types_are_16_to_42_and_43_is_unknown() {
     assert!(!is_game_type(15));
     assert!(is_game_type(16));
-    assert!(is_game_type(41));
-    assert!(!is_game_type(42));
+    assert!(is_game_type(42));
+    assert!(!is_game_type(43));
     assert_eq!(
-        decoded(&raw(42, &[1, 1, 0])),
-        Ok(Decoded::Unknown { msg_type: 42 })
+        decoded(&raw(43, &[1, 1, 0])),
+        Ok(Decoded::Unknown { msg_type: 43 })
     );
     // Types 8–15 stay free for the other planned minors.
     for t in 8..16 {
@@ -378,9 +394,9 @@ fn icon_over_3825_bytes_is_rejected() {
 fn apps_beyond_32_are_dropped() {
     let mut body = Vec::new();
     for i in 0..40u32 {
-        body.extend_from_slice(&[1, 5]);
+        body.extend_from_slice(&[1, 6]);
         body.extend_from_slice(&i.to_le_bytes());
-        body.push(b'g');
+        body.extend_from_slice(&[1, b'g']);
     }
     let Ok(GameMsg::AppList(apps)) = game(&raw(17, &body)) else {
         panic!("not an app list");
@@ -530,12 +546,13 @@ fn unknown_path_kind_in_report_is_skipped() {
     stats[0] = STAT_P95;
     stats[1] = 10;
     stats[7] = 100;
-    // Unknown kind 7, then same LAN.
-    for kind in [7u8, 1] {
+    // Unknown kind 7 (with 2 bytes of its own), then same LAN.
+    for path in [&[7u8, 0xaa, 0xbb][..], &[1]] {
         body.push(2);
-        body.push((STATS_LEN + 1) as u8);
+        body.push((1 + path.len() + STATS_LEN) as u8);
+        body.push(path.len() as u8);
+        body.extend_from_slice(path);
         body.extend_from_slice(&stats);
-        body.push(kind);
     }
     assert_eq!(
         game(&raw(41, &body)),
@@ -558,12 +575,92 @@ fn unknown_path_kind_in_report_is_skipped() {
 fn report_entry_shorter_than_its_stats_is_malformed() {
     let mut body = vec![1, 32];
     body.extend_from_slice(&[0; 32]);
-    body.extend_from_slice(&[2, 3, 0, 1, 0]);
+    // Path [1], then only 3 of the 19 stats bytes.
+    body.extend_from_slice(&[2, 5, 1, 1, 0, 1, 0]);
     assert_eq!(
         game(&raw(41, &body)),
         Err(ControlError::BadField {
             msg_type: 41,
             tag: 2
+        })
+    );
+}
+
+#[test]
+fn entries_and_paths_may_grow() {
+    // A newer version appends bytes to a path value, a report entry and an app entry.
+    let mut body = vec![1, 32];
+    body.extend_from_slice(&[0x11; 32]);
+    let mut entry = vec![3, 1, 0xee, 0xee];
+    let mut stats = [0u8; STATS_LEN];
+    stats[1] = 4;
+    entry.extend_from_slice(&stats);
+    entry.extend_from_slice(&[0xdd; 5]);
+    body.push(2);
+    body.push(entry.len() as u8);
+    body.extend_from_slice(&entry);
+    let Ok(GameMsg::PathReport { paths, .. }) = game(&raw(41, &body)) else {
+        panic!("not a report");
+    };
+    assert_eq!(paths.len(), 1);
+    assert_eq!((paths[0].path, paths[0].replies), (WirePath::SameLan, 4));
+
+    assert_eq!(
+        game(&raw(40, &[1, 4, 9, 0, 0, 0, 2, 3, 0, 1, 2])),
+        Ok(GameMsg::PathArrived {
+            flow_id: 9,
+            path: WirePath::UsbCable
+        })
+    );
+
+    let body = [1, 9, 7, 0, 0, 0, 2, b'a', b'b', 0xff, 0xff];
+    assert_eq!(
+        game(&raw(17, &body)),
+        Ok(GameMsg::AppList(vec![AppEntry {
+            app_id: 7,
+            name: DisplayName("ab".into())
+        }]))
+    );
+}
+
+#[test]
+fn app_entry_name_longer_than_its_value_is_malformed() {
+    assert_eq!(
+        game(&raw(17, &[1, 6, 7, 0, 0, 0, 5, b'a'])),
+        Err(ControlError::BadField {
+            msg_type: 17,
+            tag: 1
+        })
+    );
+}
+
+#[test]
+fn path_measure_decodes() {
+    let mut body = vec![1, 32];
+    body.extend_from_slice(&[0x22; 32]);
+    body.extend_from_slice(&[2, 1, 3, 3, 1, 1]);
+    assert_eq!(
+        game(&raw(42, &body)),
+        Ok(GameMsg::PathMeasure {
+            peer: DeviceKey([0x22; 32]),
+            path: WirePath::WifiDirect,
+            kind: MeasureKind::Burst,
+        })
+    );
+}
+
+#[test]
+fn home_add_addresses_without_a_port_are_dropped() {
+    let mut body = vec![1, 32];
+    body.extend_from_slice(&[0x33; 32]);
+    body.extend_from_slice(&[2, 1, 1, 5, 5, 4, 192, 168, 1, 9]);
+    assert_eq!(
+        game(&raw(31, &body)),
+        Ok(GameMsg::HomeAdd {
+            key: DeviceKey([0x33; 32]),
+            role: Role::Screen,
+            name: None,
+            reach: None,
         })
     );
 }
@@ -670,6 +767,10 @@ fn debug_hides_secrets() {
             key: DeviceKey([0xee; 32]),
             role: Role::Phone,
             name: Some(DisplayName("Pixel de Ana".into())),
+            reach: Some(Reach {
+                port: 47801,
+                addrs: Addrs(vec![IpAddr::V4(Ipv4Addr::new(192, 168, 1, 21))]),
+            }),
         },
         GameMsg::PathReport {
             peer: DeviceKey([0xee; 32]),
