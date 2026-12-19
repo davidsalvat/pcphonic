@@ -32,6 +32,9 @@ mdns = ["dep:mdns-sd"]
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }
+# The voice-chain end-to-end test (tests/voice_e2e.rs) runs the real receiver path over QUIC.
+pcphonic-engine = { path = "../engine" }
+pcphonic-dsp = { path = "../dsp" }
 
 [lints]
 workspace = true

@@ -1628,6 +1628,8 @@ dependencies = [
  "bytes",
  "getrandom 0.4.4",
  "mdns-sd",
+ "pcphonic-dsp",
+ "pcphonic-engine",
  "pcphonic-proto",
  "quinn",
  "quinn-proto",
