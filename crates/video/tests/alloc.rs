@@ -40,3 +40,29 @@ fn counter_sees_allocations() {
     });
     assert!(info.count_total > 0);
 }
+
+#[test]
+fn fragment_does_not_allocate() {
+    use pcphonic_video::{AccessUnit, Fragmenter};
+    let mut f = Fragmenter::new(0);
+    let data = vec![0x33u8; 588_796];
+    for len in [1usize, 20_000, 588_796] {
+        for pct in [10u8, 20] {
+            let au = AccessUnit {
+                data: &data[..len],
+                frame_id: 1,
+                capture_time_us: 2,
+                keyframe: true,
+            };
+            let info = allocation_counter::measure(|| {
+                let batch = f.fragment(&au, pct).expect("fragment");
+                let mut bytes = 0usize;
+                for fr in batch.iter() {
+                    bytes += fr.payload.len();
+                }
+                std::hint::black_box(bytes);
+            });
+            assert_eq!(info.count_total, 0, "len = {len}, pct = {pct}");
+        }
+    }
+}

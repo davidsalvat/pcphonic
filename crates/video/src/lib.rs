@@ -17,11 +17,13 @@
 //! every time is a `u64` microsecond value on the shared clock (`crates/sync`), passed in.
 
 pub mod fragment;
+pub mod fragmenter;
 pub mod seq;
 
 pub use fragment::{
     AccessUnit, FLAG_END_OF_FRAME, FLAG_KEYFRAME, Fragment, FragmentHeader, FragmentInvalid,
 };
+pub use fragmenter::{FragmentBatch, FragmentError, Fragmenter, data_fragment_count};
 pub use seq::{frame_distance, frame_newer, seq16_newer};
 
 /// Payload bytes of one full fragment: fits one QUIC datagram (spec §7.1). Even, as
