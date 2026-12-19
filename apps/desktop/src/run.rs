@@ -676,6 +676,7 @@ impl Recording {
                 "output_ring_frames": health.ring_frames(),
                 "output_callback_frames": health.callback_frames(),
                 "transport": transport,
+                "pose_wanted": args.pose_wanted,
             },
             "audio_stream_errors": health.errors(),
             "realtime_denied": health.realtime_denied(),

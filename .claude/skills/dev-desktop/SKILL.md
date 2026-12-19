@@ -76,7 +76,8 @@ write any of that. Console text is English (developer tool); numbers are fine he
    Hidden (development and measurement only, removed in task 8b): `--transport udp-legacy` (the
    unencrypted phase-1 path, prints a warning; pairs with the phone's `UdpLegacy` dev setting),
    `--cc floor|default` (congestion control of what the PC sends), `--print-uri` (prints the
-   pairing link as text for the `pair_with` example), `--port` (discovery port, tests only),
+   pairing link as text for the `pair_with` example), `--pose-wanted` (asks the phone to stream its
+   pose as with the app's window open, for the window open vs hidden delay run), `--port` (discovery port, tests only),
    and the global `--data-dir <folder>` (instead of `%APPDATA%\PCphonic`; use a scratch folder in
    tests so the real identity and phones are untouched).
 4. Data folder `%APPDATA%\PCphonic`: `identity.key` (DPAPI-protected), `identity.crt`,

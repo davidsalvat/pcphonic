@@ -652,6 +652,7 @@ pub fn start(cfg: ReceiverConfig, view: Arc<dyn PairingView>) -> anyhow::Result<
     });
     let health = Arc::clone(&output.health);
     let clock = output.clock;
+    let pose_wanted = args.pose_wanted;
     let mut handle = ReceiverHandle {
         ui: Arc::clone(&ui),
         commands,
@@ -672,6 +673,11 @@ pub fn start(cfg: ReceiverConfig, view: Arc<dyn PairingView>) -> anyhow::Result<
             _instance: instance,
         }),
     };
+
+    // The delay comparison runs (window open vs hidden) ask for the pose with no window.
+    if pose_wanted {
+        handle.set_pose_wanted(true);
+    }
 
     // 5. The stats loop on its own thread until `stop` (or the output dies). From here on an
     // error drops `handle`, which stops everything started above.

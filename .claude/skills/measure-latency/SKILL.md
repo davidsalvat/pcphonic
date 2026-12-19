@@ -46,6 +46,10 @@ until task 8b removes them.
    the same session twice, same room and wifi: default, then `--voice off` (no voice stage at all, `voice_delay_us`
    0). The on − off total must stay within p50 ≤ 12 ms and p99 ≤ 14 ms; also compare `voice_late` (≈ 0, else the
    reorder-window decision of spec §2.b), `voice_concealed`, `lost` and `silence_frames`.
+
+   Desktop app, window open vs hidden: run method A twice with `--voice hand`, once with the hidden
+   `--pose-wanted` (the phone streams its pose as with the window open) and once without; p50
+   difference ≤ 1 ms. The JSON's `config.pose_wanted` says which run had it.
 2. **Method B, acoustic (on demand, only with the user present and their go-ahead in that
    session; never unattended or in automated runs).** Keep `run` going in one terminal, put the phone next to the
    PC speaker, then in another terminal:
