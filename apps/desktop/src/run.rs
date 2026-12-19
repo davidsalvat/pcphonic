@@ -227,7 +227,8 @@ pub struct VoiceParts {
     pub commands: Producer<VoiceCommand>,
 }
 
-/// The receiver for `args`, with the voice stage when `voice` is `Some`.
+/// The receiver for `args`, with the voice stage when `voice` is `Some` (its automatic profile
+/// on with `--voice auto`).
 pub fn engine(args: &RunArgs, voice: Option<VoiceConfig>) -> anyhow::Result<Engine> {
     if args.frame_ms != 10 {
         bail!("only 10 ms frames are supported");
@@ -249,7 +250,9 @@ pub fn engine(args: &RunArgs, voice: Option<VoiceConfig>) -> anyhow::Result<Engi
             }
         }
         Some(v) => {
-            let p = receiver_with_voice(cfg, v);
+            let mut p = receiver_with_voice(cfg, v);
+            // `--voice auto`: the phone's sensors choose the profile (spec §8 3b.3).
+            p.voice.set_auto(args.voice.is_auto());
             Engine {
                 net: p.net,
                 audio: p.audio,
@@ -1267,6 +1270,25 @@ mod tests {
         let e = engine(&args, None).unwrap();
         assert!(e.voice.is_none());
         assert_eq!(e.stats.voice.delay_us.load(Ordering::Relaxed), 0);
+    }
+
+    /// `--voice auto` (the default) turns the stage's automatic profile on; a named profile
+    /// keeps it off.
+    #[test]
+    fn engine_turns_the_automatic_profile_on_only_for_auto() {
+        use crate::cli::{Cli, Command, voice_config};
+        use clap::Parser as _;
+        for (argv, auto) in [
+            (&["pcphonic-desktop", "run"][..], true),
+            (&["pcphonic-desktop", "run", "--voice", "auto"][..], true),
+            (&["pcphonic-desktop", "run", "--voice", "table"][..], false),
+        ] {
+            let Command::Run(args) = Cli::try_parse_from(argv).unwrap().command else {
+                panic!("run expected")
+            };
+            let e = engine(&args, voice_config(&args)).unwrap();
+            assert_eq!(e.voice.unwrap().stage.is_auto(), auto, "{argv:?}");
+        }
     }
 
     #[test]

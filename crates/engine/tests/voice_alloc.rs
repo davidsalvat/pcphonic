@@ -204,3 +204,96 @@ fn no_allocation_on_the_mic_event_path() {
     );
     assert_eq!(p.stats.ignored.load(Relaxed), 0);
 }
+
+/// The automatic profile (3b): sensor events that switch the profile (Ear, Hand, Table, the
+/// leveler's lowered maximum and its ramp) and a handling span that ducks the denoiser
+/// allocate nothing either.
+#[test]
+fn no_allocation_with_automatic_profile_switches() {
+    use pcphonic_proto::datagram::posture;
+    use pcphonic_proto::datagram::{MicEvent, MicHeader, encode_mic, encode_mic_event, event_kind};
+    use pcphonic_proto::{CODEC_PCM_I16LE, ModuleId, ModuleOpen};
+
+    let mut p = receiver_with_voice(
+        ReceiverConfig {
+            frame_len: FL,
+            target_frames: 3,
+            capacity_frames: 16,
+            correction_interval: 1_000,
+        },
+        VoiceConfig {
+            profile: ProfileId::Far,
+            less_delay: false,
+            denoise: true,
+        },
+    );
+    p.voice.set_auto(true);
+    p.voice.warm_up();
+    assert!(p.net.start_stream(&ModuleOpen {
+        module: ModuleId::Mic as u8,
+        sample_rate: SAMPLE_RATE,
+        samples_per_frame: FL as u16,
+        codec: CODEC_PCM_I16LE,
+    }));
+    // Silence (VAD 0, so every switch is allowed) and the phone moving around: 2.5 s per
+    // position.
+    let positions: [&[(u8, i16)]; 4] = [
+        &[
+            (event_kind::PROXIMITY, 1),
+            (event_kind::POSTURE, i16::from(posture::HANDHELD)),
+        ],
+        &[(event_kind::PROXIMITY, 0)],
+        &[(event_kind::POSTURE, i16::from(posture::LYING_STILL))],
+        &[(event_kind::HANDLING, 1)],
+    ];
+    let mut out = vec![0i16; FL];
+    let mut event_seq = 0u16;
+    // Room for every switch, made before the measurement.
+    let mut seen = Vec::with_capacity(8);
+    let mut dg = vec![0u8; 1500];
+    let mut ev = vec![0u8; 64];
+    let info = allocation_counter::measure(|| {
+        for seq in 0..1_100u32 {
+            let t = u64::from(seq) * 10_000;
+            if seq % 250 == 0 {
+                let at = (seq / 250) as usize;
+                for &(kind, value) in positions.get(at).copied().unwrap_or(&[]) {
+                    let e = MicEvent {
+                        event_seq,
+                        capture_time_us: t,
+                        kind,
+                        value,
+                    };
+                    event_seq += 1;
+                    let n = encode_mic_event(&e, &mut ev).expect("encode");
+                    p.net.on_quic_datagram(&ev[..n], t);
+                }
+            }
+            let h = MicHeader {
+                seq,
+                capture_time_us: t,
+                send_time_us: t + 100,
+                codec: CODEC_PCM_I16LE,
+                samples: FL as u16,
+            };
+            let n = encode_mic(&h, &[0i16; FL], &mut dg).expect("encode");
+            assert_eq!(p.net.on_quic_datagram(&dg[..n], t), NetEvent::Audio);
+            p.voice.run_once(t + 300);
+            p.audio.fill(&mut out, t, 20_000);
+            if seen.last() != Some(&p.voice.profile()) && seen.len() < seen.capacity() {
+                seen.push(p.voice.profile());
+            }
+        }
+    });
+    assert_eq!(info.count_total, 0);
+    assert_eq!(
+        seen,
+        [
+            ProfileId::Far,
+            ProfileId::Ear,
+            ProfileId::Hand,
+            ProfileId::Table
+        ],
+        "the switches happened"
+    );
+}

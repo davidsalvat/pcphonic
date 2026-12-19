@@ -31,7 +31,8 @@ Console text is English (developer tool); numbers are fine here.
    running".
    Options of `run`/`pair`: `--target-frames 2` (jitter-buffer depth, frames of 10 ms),
    `--frame-ms 10` (the only value accepted), `--out-dir target/measurements`,
-   `--voice ear|hand|table|far|off` (phase 3 voice processing on the PC, default `hand`; `off` =
+   `--voice auto|ear|hand|table|far|off` (phase 3 voice processing on the PC, default `auto`: the
+   profile follows the phone's sensor events, starting as `hand`; `off` =
    the phone's audio as it arrives, for delay comparisons) and `--less-delay` (the noise removal
    only listens: +1 ms instead of +11 ms; changing it needs a restart).
    While `run`/`pair` runs in a terminal, type `c` then Enter to switch between the original and

@@ -75,12 +75,14 @@ fn parse_output_frames(s: &str) -> Result<u32, String> {
     }
 }
 
-/// The voice processing of `run`/`pair`: a way of holding the phone, or none.
+/// The voice processing of `run`/`pair`: automatic, a way of holding the phone, or none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum VoiceArg {
+    /// Chosen from the phone's sensors as you hold it (the default); starts as `hand`.
+    Auto,
     /// Phone held to the ear.
     Ear,
-    /// Phone in the hand (the default).
+    /// Phone in the hand.
     Hand,
     /// Phone lying on a table.
     Table,
@@ -91,15 +93,20 @@ pub enum VoiceArg {
 }
 
 impl VoiceArg {
-    /// The profile, or `None` for `Off`.
+    /// The profile to start with (`Auto` starts as Hand), or `None` for `Off`.
     pub fn profile(self) -> Option<ProfileId> {
         match self {
             Self::Ear => Some(ProfileId::Ear),
-            Self::Hand => Some(ProfileId::Hand),
+            Self::Auto | Self::Hand => Some(ProfileId::Hand),
             Self::Table => Some(ProfileId::Table),
             Self::Far => Some(ProfileId::Far),
             Self::Off => None,
         }
+    }
+
+    /// The profile follows the phone's sensors.
+    pub fn is_auto(self) -> bool {
+        self == Self::Auto
     }
 }
 
@@ -145,6 +152,10 @@ impl VoiceFileArgs {
 fn parse_file_voice(s: &str) -> Result<VoiceArg, String> {
     match VoiceArg::from_str(s, true) {
         Ok(VoiceArg::Off) => Err("`off` processes nothing; use ear, hand, table or far".to_owned()),
+        Ok(VoiceArg::Auto) => Err(
+            "`auto` needs the phone's sensors, which a file does not have; use ear, hand, table or far"
+                .to_owned(),
+        ),
         Ok(v) => Ok(v),
         Err(_) => Err(format!(
             "`{s}` is not a profile: use ear, hand, table or far"
@@ -229,8 +240,9 @@ pub struct RunArgs {
     /// for development clients (the `pair_with` example). Never logged.
     #[arg(long, hide = true)]
     pub print_uri: bool,
-    /// Voice processing: ear, hand, table or far (how the phone is held), or off.
-    #[arg(long, value_enum, default_value_t = VoiceArg::Hand)]
+    /// Voice processing: auto (from the phone's sensors), ear, hand, table or far (how the
+    /// phone is held), or off.
+    #[arg(long, value_enum, default_value_t = VoiceArg::Auto)]
     pub voice: VoiceArg,
     /// Less delay (about 10 ms less): the noise removal only listens, it does not change the
     /// audio.
@@ -449,10 +461,12 @@ mod tests {
     }
 
     #[test]
-    fn voice_defaults_to_hand() {
+    fn voice_defaults_to_auto() {
         let a = parse_run_default();
-        assert_eq!(a.voice, VoiceArg::Hand);
+        assert_eq!(a.voice, VoiceArg::Auto);
+        assert!(a.voice.is_auto());
         assert!(!a.less_delay);
+        // Automatic starts from Hand and changes with the phone's sensors.
         assert_eq!(
             voice_config(&a),
             Some(VoiceConfig {
@@ -462,6 +476,7 @@ mod tests {
             })
         );
         for (name, id) in [
+            ("auto", ProfileId::Hand),
             ("ear", ProfileId::Ear),
             ("hand", ProfileId::Hand),
             ("table", ProfileId::Table),
@@ -471,6 +486,7 @@ mod tests {
                 panic!("pair expected")
             };
             assert_eq!(voice_config(&a).map(|c| c.profile), Some(id), "{name}");
+            assert_eq!(a.voice.is_auto(), name == "auto", "{name}");
         }
         assert!(parse(&["run", "--voice", "loud"]).is_err());
     }
@@ -551,6 +567,9 @@ mod tests {
         let err =
             parse(&["voice-file", "in.wav", "out.wav", "--voice", "off"]).expect_err("off refused");
         assert!(err.to_string().contains("off"), "{err}");
+        let err = parse(&["voice-file", "in.wav", "out.wav", "--voice", "auto"])
+            .expect_err("auto refused: a file has no sensors");
+        assert!(err.to_string().contains("auto"), "{err}");
         assert!(parse(&["voice-file", "in.wav"]).is_err(), "output needed");
     }
 

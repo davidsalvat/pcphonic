@@ -5,6 +5,7 @@
 //! Real-time contract for everything here: no allocation after construction, no locks, no
 //! logging, no I/O; per-sample work is bounded.
 
+pub mod auto;
 pub mod biquad;
 pub mod chain;
 pub mod compressor;
@@ -15,6 +16,7 @@ pub mod limiter;
 pub mod meter;
 pub mod profiles;
 
+pub use auto::{AutoProfile, Posture, SensorState};
 pub use biquad::{Biquad, Coeffs, Hpf4, k_weighting};
 pub use chain::{
     ChainReport, StageBypass, VoiceChain, VoiceCommand, VoiceConfig, from_i16, to_i16,

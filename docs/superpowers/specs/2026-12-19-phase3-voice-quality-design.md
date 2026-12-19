@@ -274,6 +274,10 @@ Order, per 480-sample frame:
      anyway. The automatic profile (Task 11) switches on its own, so Task 11 must ramp the drop (at the −10 dB/s
      slew or a 20 ms coefficient ramp) and its `auto_switch_is_click_free` test must include a switch from a
      profile at its maximum gain to Ear.
+     *Amended in Task 11:* done. The gain falls to a lowered maximum at the −10 dB/s slew, and while it is above
+     it the denoiser attenuation adds the excess, so the dry floor goes straight to the new profile's level instead
+     of swelling for the 1.2 s the gain takes (Far → Ear: +10 dB of floor otherwise). Measured by
+     `auto_switch_is_click_free` (2 kHz: RNNoise reads a steady 440 Hz tone as speech, so the VAD gate holds the switch).
 6. **EQ** (profile): low shelf, mud cut, presence, air (§4). Peaking/shelf biquads, coefficient ramps of 20 ms.
 7. **De-esser** (redesigned so it can trigger). Detector: the **ratio of sibilance-band energy to full-band energy**.
    - The band is 5–10 kHz (2nd-order high-pass at 5 kHz followed by a 2nd-order low-pass at 10 kHz).
@@ -417,6 +421,11 @@ Reviews to run: `/review-realtime` (voice stage, chain, rings, commands), `/revi
    far → Table; table + low speech level for 5 s → Far. Hysteresis of 2 s, and a switch only during non-speech (VAD < 0.3)
    so a word is never cut. A user choice always overrides the automatic one until the session ends. Handling spans → extra
    denoiser attenuation (−10 dB) during the span plus 100 ms.
+   *Amended in Task 11:* "still" = handheld or lying still (not moving); moving, or no posture yet, keeps the
+   profile. Far's own wait is the 5 s of quiet speech (no extra 2 s); a second without speech neither starts nor ends
+   it. The switch uses the previous frame's VAD (in clean mode that frame's audio is what the switch's ramps touch).
+   Own-vibration spans duck like handling spans, and the duck works whether the profile is automatic or chosen.
+   `--voice auto` (starts as Hand) is the desktop default; a `SetProfile` is the user's choice until the session marker.
 4. **Mic source:** test `UNPROCESSED` (falling back to `VOICE_RECOGNITION` when
    `PROPERTY_SUPPORT_AUDIO_SOURCE_UNPROCESSED` is false) against `VOICE_COMMUNICATION`, each with the chain on. **Decision
    (provisional): `UNPROCESSED` becomes the default unless the listening test prefers the other — why: phase 1 showed that

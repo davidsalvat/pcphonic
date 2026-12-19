@@ -19,8 +19,10 @@
 //! attenuation over 20 ms; Original and the denoiser switch crossfade over 10 ms.
 //!
 //! Real-time contract: after [`VoiceChain::new`] and [`VoiceChain::warm_up`] (on the processing
-//! thread), [`VoiceChain::process`], [`VoiceChain::command`], [`VoiceChain::set_stage_bypass`]
-//! and [`VoiceChain::reset_session`] allocate nothing, take no lock, log nothing and do no I/O.
+//! thread), [`VoiceChain::process`], [`VoiceChain::command`], [`VoiceChain::set_stage_bypass`],
+//! [`VoiceChain::set_extra_atten_db`] and [`VoiceChain::reset_session`] allocate nothing, take no
+//! lock, log nothing and do no I/O. A profile change lowers the leveler's maximum by a ramp
+//! (see [`Leveler::set_max_db`]).
 
 use super::biquad::{Biquad, Coeffs, Hpf4};
 use super::compressor::Compressor;
@@ -121,6 +123,9 @@ pub enum VoiceCommand {
     /// `true` = "Original" (the compare switch).
     SetBypass(bool),
     SetDenoise(bool),
+    /// The automatic profile on or off. Handled by the voice stage (`pcphonic-engine`), which
+    /// owns the [`super::AutoProfile`]; the chain ignores it.
+    SetAuto(bool),
 }
 
 /// Per-stage bypass, for tests and Advanced. Takes effect at once, without a crossfade.
@@ -215,6 +220,10 @@ pub struct VoiceChain<D: Denoiser = RnnDenoiser> {
     pending_profile: Option<ProfileId>,
     pending_bypass: Option<bool>,
     pending_denoise: Option<bool>,
+    /// Extra denoiser attenuation on top of the profile's (handling spans), dB.
+    extra_atten_db: f32,
+    /// The attenuation last given to the denoiser, dB (see [`VoiceChain::sync_atten`]).
+    atten_db: f32,
     floor: NoiseFloor,
 }
 
@@ -269,6 +278,8 @@ impl<D: Denoiser> VoiceChain<D> {
             pending_profile: None,
             pending_bypass: None,
             pending_denoise: None,
+            extra_atten_db: 0.0,
+            atten_db: p.denoise_atten_db,
             floor: NoiseFloor::new(),
         }
     }
@@ -303,6 +314,7 @@ impl<D: Denoiser> VoiceChain<D> {
             VoiceCommand::SetProfile(id) => self.pending_profile = Some(id),
             VoiceCommand::SetBypass(on) => self.pending_bypass = Some(on),
             VoiceCommand::SetDenoise(on) => self.pending_denoise = Some(on),
+            VoiceCommand::SetAuto(_) => {}
         }
     }
 
@@ -348,6 +360,34 @@ impl<D: Denoiser> VoiceChain<D> {
         self.bypass
     }
 
+    /// Extra denoiser attenuation on top of the profile's, dB (handling spans: 10 dB, spec §8
+    /// 3b.3). Takes effect at once, ramped over 20 ms like a profile change; setting the value
+    /// it already has does nothing, so it can be called every frame. A non-finite or negative
+    /// value counts as 0.
+    pub fn set_extra_atten_db(&mut self, db: f32) {
+        self.extra_atten_db = if db.is_finite() { db.max(0.0) } else { 0.0 };
+        self.sync_atten();
+    }
+
+    /// The denoiser attenuation the chain is at or ramping to, dB: the profile's, plus the
+    /// extra, plus how far the leveler's gain still is above a lowered maximum.
+    pub fn denoise_atten_db(&self) -> f32 {
+        self.atten_db
+    }
+
+    /// Gives the denoiser its attenuation when it changed. While the leveler's gain comes down
+    /// to a lowered maximum (-10 dB/s), the excess is added: the dry path (the room floor) then
+    /// goes straight to the level the new profile settles at and stays there, instead of
+    /// swelling with the new profile's smaller attenuation for the second the gain takes.
+    fn sync_atten(&mut self) {
+        let excess = (self.leveler.gain_db() - self.leveler.max_db()).max(0.0);
+        let db = self.values.denoise_atten_db + self.extra_atten_db + excess;
+        if db != self.atten_db {
+            self.atten_db = db;
+            self.denoise.set_atten_db(db);
+        }
+    }
+
     /// Processes one frame in place and fills `report`.
     pub fn process(&mut self, buf: &mut [f32; FRAME], report: &mut ChainReport) {
         self.apply_pending();
@@ -377,7 +417,7 @@ impl<D: Denoiser> VoiceChain<D> {
             b.ramp_to(c, PROFILE_RAMP);
         }
         self.leveler.set_max_db(p.leveler_max_db);
-        self.denoise.set_atten_db(p.denoise_atten_db);
+        self.sync_atten();
         self.deesser.set_max_db(p.deesser_max_db);
     }
 
@@ -402,6 +442,8 @@ impl<D: Denoiser> VoiceChain<D> {
 
         // 3. Leveler gain and peak guard.
         self.leveler.apply(buf);
+        // The dry path carries this gain: keep its floor where the profile puts it.
+        self.sync_atten();
         let applied = db_to_lin(self.leveler.gain_db());
         let peak = buf.iter().fold(0.0f32, |m, s| m.max(s.abs()));
         self.leveler.peak_guard(peak);
@@ -654,6 +696,156 @@ mod tests {
         c.process(&mut [0.0; FRAME], &mut report);
         assert_eq!(report.gain_db, g);
         assert_eq!(report.out_short_term_lufs, -120.0);
+    }
+
+    /// Handling spans (spec §8 3b.3): the extra attenuation lowers the denoiser's dry path by
+    /// 10 dB more than the profile's, ramped over 20 ms, and goes back the same way. With the
+    /// fake denoiser (wet = the delayed dry) the clean output is `(1 + a) x`, so the ratio to
+    /// a chain without the extra is `(1 + a) / (1 + a_profile)`.
+    #[test]
+    fn extra_attenuation_stacks_on_the_profile_and_ramps() {
+        let mut plain = fake_chain(0.0);
+        let mut ducked = fake_chain(0.0);
+        let dynamics_off = StageBypass {
+            deesser: true,
+            compressor: true,
+            ..StageBypass::default()
+        };
+        plain.set_stage_bypass(dynamics_off);
+        ducked.set_stage_bypass(dynamics_off);
+        let a_profile = db_to_lin(-25.0);
+        let a_extra = db_to_lin(-35.0);
+        let mut ratios = Vec::new();
+        let mut outs = (Vec::new(), Vec::new());
+        let mut report = ChainReport::default();
+        for k in 0..60 {
+            if k == 20 {
+                ducked.set_extra_atten_db(10.0);
+            }
+            if k == 40 {
+                ducked.set_extra_atten_db(0.0);
+            }
+            // Repeating the value changes nothing (the stage calls it every frame).
+            if k > 20 {
+                ducked.set_extra_atten_db(if k < 40 { 10.0 } else { 0.0 });
+            }
+            let mut f = [0.0f32; FRAME];
+            for (i, s) in f.iter_mut().enumerate() {
+                let t = (k * FRAME + i) as f32 / 48_000.0;
+                *s = 0.01 * (2.0 * std::f32::consts::PI * 1_000.0 * t).sin();
+            }
+            let mut g = f;
+            plain.process(&mut f, &mut report);
+            ducked.process(&mut g, &mut report);
+            // Sample ratios where the output is well away from 0.
+            for (x, y) in f.iter().zip(&g) {
+                ratios.push(if x.abs() > 1e-3 { Some(y / x) } else { None });
+            }
+            outs.0.extend_from_slice(&f);
+            outs.1.extend_from_slice(&g);
+        }
+        let duck = (1.0 + a_extra) / (1.0 + a_profile);
+        let at = |frame: usize| ratios[frame * FRAME..(frame + 1) * FRAME].iter().flatten();
+        // Before: identical. 20 ms after the change (plus the limiter's delay): the full duck.
+        assert!(at(19).all(|r| (r - 1.0).abs() < 1e-4));
+        assert!(at(23).all(|r| (r - duck).abs() < 1e-4), "duck {duck}");
+        assert!(at(39).all(|r| (r - duck).abs() < 1e-4));
+        assert!(at(43).all(|r| (r - 1.0).abs() < 1e-4));
+        // Ramped: the ratio of 1 ms blocks (RMS) goes from 1 to the duck over about 20 ms, in
+        // steps far smaller than the duck itself (a jump would be one step of 1 - duck).
+        let rms = |x: &[f32]| x.iter().map(|s| s * s).sum::<f32>().sqrt();
+        let blocks: Vec<f32> = (20 * FRAME / 48..23 * FRAME / 48)
+            .map(|b| rms(&outs.1[b * 48..(b + 1) * 48]) / rms(&outs.0[b * 48..(b + 1) * 48]))
+            .collect();
+        let span = 1.0 - duck;
+        let between = blocks
+            .iter()
+            .filter(|&&r| r < 1.0 - 0.05 * span && r > duck + 0.05 * span)
+            .count();
+        assert!(between >= 15, "{between} ms between: {blocks:?}");
+        for w in blocks.windows(2) {
+            assert!(w[1] <= w[0] + 1e-5, "monotonic: {w:?}");
+            assert!(w[0] - w[1] < span / 10.0, "{w:?}");
+        }
+        // The extra survives a profile change: Table's 30 dB + 10.
+        ducked.set_extra_atten_db(10.0);
+        ducked.command(VoiceCommand::SetProfile(ProfileId::Table));
+        assert_eq!(ducked.denoise_atten_db(), 25.0 + 10.0);
+        ducked.process(&mut [0.0; FRAME], &mut report);
+        assert_eq!(ducked.denoise_atten_db(), 30.0 + 10.0);
+        ducked.set_extra_atten_db(f32::NAN);
+        assert_eq!(ducked.denoise_atten_db(), 30.0, "not a number counts as 0");
+    }
+
+    /// A denoiser that removes everything (the dry floor is all that is left), VAD 1.
+    struct Silent;
+
+    impl Denoiser for Silent {
+        fn process(&mut self, out: &mut [f32; FRAME], _input: &[f32; FRAME]) -> f32 {
+            *out = [0.0; FRAME];
+            1.0
+        }
+        fn reset(&mut self) {}
+    }
+
+    /// Far at its +36 dB maximum -> Ear (+24 dB maximum, 10 dB less denoiser attenuation): the
+    /// gain comes down at -10 dB/s, and the denoiser's floor (the dry path) must not swell
+    /// while it does. Without the compensation the floor rises 10 dB in 20 ms and then sinks
+    /// 12 dB over 1.2 s: a 2-3x larger step on a steady tone.
+    #[test]
+    fn lowered_max_keeps_the_denoiser_floor_flat() {
+        let mut c = VoiceChain::with_denoiser(
+            VoiceConfig {
+                profile: ProfileId::Far,
+                less_delay: false,
+                denoise: true,
+            },
+            Silent,
+        );
+        c.warm_up();
+        let mut report = ChainReport::default();
+        let mut seed = 5u64;
+        // Quiet speech-like bursts: the gain climbs to Far's maximum.
+        for k in 0..1_500 {
+            let rms = db_to_lin(if k % 40 < 30 { -45.0 } else { -90.0 });
+            let mut f = noise(&mut seed, rms);
+            c.process(&mut f, &mut report);
+        }
+        assert_eq!(report.gain_db, 36.0);
+        // A steady 2 kHz tone; Ear at frame 100.
+        let mut out = Vec::new();
+        for k in 0..400usize {
+            if k == 100 {
+                c.command(VoiceCommand::SetProfile(ProfileId::Ear));
+            }
+            let mut f = [0.0f32; FRAME];
+            for (i, s) in f.iter_mut().enumerate() {
+                let t = (k * FRAME + i) as f32 / 48_000.0;
+                *s = 0.002 * (2.0 * std::f32::consts::PI * 2_000.0 * t).sin();
+            }
+            c.process(&mut f, &mut report);
+            out.extend_from_slice(&f);
+        }
+        assert_eq!(report.gain_db, 24.0);
+        let step = |a: usize, b: usize| {
+            out[a * FRAME..b * FRAME]
+                .windows(2)
+                .fold(0.0f32, |m, w| m.max((w[1] - w[0]).abs()))
+        };
+        let own = step(50, 99).max(step(250, 400));
+        let window = step(99, 250);
+        assert!(window <= own, "{window} > {own} ({:.2}x)", window / own);
+    }
+
+    /// `SetAuto` belongs to the voice stage (the automatic profile): the chain ignores it.
+    #[test]
+    fn set_auto_changes_nothing_in_the_chain() {
+        let mut c = fake_chain(0.0);
+        c.command(VoiceCommand::SetAuto(true));
+        c.command(VoiceCommand::SetAuto(false));
+        c.process(&mut [0.0; FRAME], &mut ChainReport::default());
+        assert_eq!(c.config().profile, ProfileId::Hand);
+        assert!(c.config().denoise && !c.bypass());
     }
 
     #[test]

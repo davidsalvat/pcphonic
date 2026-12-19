@@ -116,10 +116,17 @@ impl Leveler {
         self.g_db
     }
 
-    /// Changes the top of the clamp (the gain is clamped at once).
+    /// Top of the clamp, dB. The gain can be above it for a while after
+    /// [`Leveler::set_max_db`] lowered it.
+    pub fn max_db(&self) -> f32 {
+        self.max_db
+    }
+
+    /// Changes the top of the clamp. A gain above the new top is not clamped at once: each
+    /// [`Leveler::measure`] lowers it at the -10 dB/s slew until it reaches the top (a profile
+    /// switch must not click, spec §5 step 5 as amended in Task 11).
     pub fn set_max_db(&mut self, max_db: f32) {
         self.max_db = sanitize_max(max_db);
-        self.g_db = self.g_db.clamp(MIN_DB, self.max_db);
         self.target_db = self.target_db.clamp(MIN_DB, self.max_db);
     }
 
@@ -162,7 +169,9 @@ impl Leveler {
     /// Peak guard: a post-gain peak above full scale drops the gain 1 dB for the next frame.
     pub fn peak_guard(&mut self, post_gain_peak: f32) {
         if post_gain_peak > 1.0 {
-            self.g_db = (self.g_db - PEAK_GUARD_DB).clamp(MIN_DB, self.max_db);
+            // Never above the previous gain, so no upper clamp (that could jump down when a
+            // lowered maximum is still being ramped to).
+            self.g_db = (self.g_db - PEAK_GUARD_DB).max(MIN_DB);
             self.no_rise_samples = GUARD_HOLD_SAMPLES;
         }
     }
@@ -189,9 +198,16 @@ impl Leveler {
                 self.end_block(lufs);
             }
         }
+        let secs = post.len() as f32 / RATE as f32;
+        // The top of the clamp for this call: the maximum, or, while the gain is above a
+        // lowered maximum, one call's worth of the down slew below the gain.
+        let hi = if self.g_db > self.max_db {
+            (self.g_db + DOWN_DB_S * secs).max(self.max_db)
+        } else {
+            self.max_db
+        };
         let diff = self.target_db - self.g_db;
         if self.moving && (self.tracking || diff.abs() > DEADBAND_DB) {
-            let secs = post.len() as f32 / RATE as f32;
             let up = if self.speech_blocks <= FAST_BLOCKS {
                 FAST_UP_DB_S
             } else {
@@ -199,9 +215,11 @@ impl Leveler {
             };
             let up = if self.no_rise_samples > 0 { 0.0 } else { up };
             let delta = diff.clamp(DOWN_DB_S * secs, up * secs);
-            self.g_db = (self.g_db + delta).clamp(MIN_DB, self.max_db);
+            self.g_db = (self.g_db + delta).clamp(MIN_DB, hi);
             // Follow all the way to the target, then settle until it leaves the deadband.
             self.tracking = delta != diff && self.g_db != self.target_db;
+        } else {
+            self.g_db = self.g_db.min(hi);
         }
         self.no_rise_samples = self
             .no_rise_samples
@@ -388,12 +406,63 @@ mod tests {
         let mut lev = Leveler::new(30.0);
         run(&mut lev, &mut Noise::new(0.9), 10 * PER_S, 1.0);
         assert_eq!(lev.gain_db(), -10.0);
-        // Lowering the max clamps the gain at once.
+        // A lower max is reached by a ramp (lowering_the_max_ramps_down), then held.
         let mut lev = Leveler::new(30.0);
         lev.set_max_db(5.0);
+        run(&mut lev, &mut Noise::new(0.0005), 2 * PER_S, 1.0);
         assert_eq!(lev.gain_db(), 5.0);
         lev.set_max_db(f32::NAN);
+        run(&mut lev, &mut Noise::new(0.0005), 2 * PER_S, 1.0);
         assert_eq!(lev.gain_db(), -10.0);
+    }
+
+    /// Spec §5 step 5, amended in Task 11: when a profile change lowers the maximum below the
+    /// gain (Far +36 -> Ear +24 dB), the gain falls at the -10 dB/s slew, in speech and in
+    /// pauses alike, instead of jumping; then it stays at the new maximum.
+    #[test]
+    fn lowering_the_max_ramps_down() {
+        for vad in [1.0, 0.0] {
+            let mut lev = Leveler::new(36.0);
+            // Quiet speech: the target is above +36, so the gain ends at the max.
+            run(&mut lev, &mut Noise::new(0.0005), 20 * PER_S, 1.0);
+            assert_eq!(lev.gain_db(), 36.0);
+            lev.set_max_db(24.0);
+            assert_eq!(lev.gain_db(), 36.0, "not clamped at once");
+            let g = run(&mut lev, &mut Noise::new(0.0005), 2 * PER_S, vad);
+            let mut prev = 36.0f32;
+            for &x in &g {
+                assert!(
+                    prev - x <= 0.1 + 1e-4,
+                    "vad {vad}: {prev} -> {x} in one frame"
+                );
+                assert!(x <= prev, "vad {vad}: never up while above the max");
+                prev = x;
+            }
+            // 12 dB at 10 dB/s: 1.2 s.
+            assert!(g[118] > 24.0, "vad {vad}: {}", g[118]);
+            assert_eq!(g[120], 24.0, "vad {vad}");
+            assert!(g[120..].iter().all(|&x| x == 24.0), "vad {vad}");
+            // The applied gain ramps within each frame too: no sample-to-sample jump.
+            let mut lev = Leveler::new(36.0);
+            run(&mut lev, &mut Noise::new(0.0005), 20 * PER_S, 1.0);
+            lev.set_max_db(24.0);
+            let mut prev = db_to_lin(36.0);
+            for _ in 0..150 {
+                let mut f = [1.0f32; FRAME];
+                lev.apply(&mut f);
+                lev.measure(&f, vad);
+                for &s in &f {
+                    assert!((prev - s).abs() <= prev * 1e-3, "vad {vad}: {prev} -> {s}");
+                    prev = s;
+                }
+            }
+        }
+        // A peak-guard drop while above the max still drops 1 dB (it never adds).
+        let mut lev = Leveler::new(36.0);
+        run(&mut lev, &mut Noise::new(0.0005), 20 * PER_S, 1.0);
+        lev.set_max_db(24.0);
+        lev.peak_guard(2.0);
+        assert_eq!(lev.gain_db(), 35.0);
     }
 
     #[test]
