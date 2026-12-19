@@ -3,10 +3,21 @@ name: dev-android
 description: Builds and installs the Android app on a connected phone (or emulator) in development mode. Use it when the user wants to try the mobile app.
 ---
 
-This is for developers only: USB debugging is used here.
+This is for developers only: USB debugging is used here (never on a user's phone).
 
-1. Check `ANDROID_HOME`, `NDK_HOME` and `JAVA_HOME`. If any is missing, explain which one and where it usually lives (`%LOCALAPPDATA%\Android\Sdk`, Android Studio's JBR).
+The app is the Gradle project in `apps/mobile/android` (Kotlin + Compose shell). Its `buildRust` task runs
+`apps/mobile/build-rust.ps1` before every build (PowerShell, Windows dev box): cargo-ndk builds the Rust engine
+into `app/src/main/jniLibs/arm64-v8a/` and UniFFI writes the Kotlin bindings to `app/build/generated/uniffi/`.
+
+1. Check `ANDROID_HOME`, `NDK_HOME` and `JAVA_HOME`. A shell opened before they were set lacks them: read them from
+   the user's environment (`[Environment]::GetEnvironmentVariable('ANDROID_HOME', 'User')`). If any is missing,
+   explain which one and where it usually lives (`%LOCALAPPDATA%\Android\Sdk`, `...\Sdk\ndk\<version>`,
+   Android Studio's JBR at `C:\Program Files\Android\Android Studio\jbr`). Also needs the `aarch64-linux-android`
+   Rust target and `cargo-ndk` (see `/setup-env`).
 2. `adb devices`: if there are no devices, explain how to enable USB debugging on Xiaomi/HyperOS
    (Settings → About phone → tap "HyperOS version" 7 times → Additional settings → Developer options → USB debugging and "Install via USB").
-3. Launch `cargo tauri android dev` from `apps/mobile` in the background.
-4. In parallel, follow the logs with `adb logcat -s RustStdoutStderr:V pcphonic:V` and show the errors.
+3. From `apps/mobile/android`: `./gradlew installDebug` (only building: `./gradlew assembleDebug`, APK in
+   `app/build/outputs/apk/debug/`). Then open it: `adb shell am start -n app.pcphonic/.MainActivity`.
+4. In parallel, follow the logs with `adb logcat -s pcphonic:V` (Rust engine and Kotlin both log with the tag
+   `pcphonic`) and show the errors. On the phone, a long press on the status line opens the developer menu
+   (input preset, counters).

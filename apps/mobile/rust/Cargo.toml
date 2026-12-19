@@ -1,0 +1,45 @@
+[package]
+name = "pcphonic-mobile"
+description = "Phone engine: AAudio capture, UDP sender and clock-sync responder, exposed to Kotlin through UniFFI"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+name = "pcphonic_mobile"
+crate-type = ["cdylib", "lib"]
+
+[[bin]]
+# Generates the Kotlin bindings from the built library (see ../build-rust.ps1).
+name = "uniffi-bindgen"
+path = "uniffi-bindgen.rs"
+required-features = ["cli"]
+
+[features]
+cli = ["uniffi/cli"]
+
+[dependencies]
+pcphonic-engine = { path = "../../../crates/engine" }
+pcphonic-transport = { path = "../../../crates/transport" }
+pcphonic-proto = { path = "../../../crates/proto" }
+uniffi.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+ndk.workspace = true
+android_logger.workspace = true
+log.workspace = true
+libc.workspace = true
+# Routes `tracing` events to `log`, which android_logger sends to logcat.
+tracing = { workspace = true, features = ["log"] }
+
+# Not `workspace = true`: the workspace forbids `unsafe`, and this app needs two small,
+# commented `unsafe` blocks for AAudio and the monotonic clock (CLAUDE.md allows it in apps/).
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+unwrap_used = "deny"

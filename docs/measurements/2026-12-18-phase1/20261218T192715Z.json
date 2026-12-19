@@ -1,0 +1,87 @@
+{
+  "audio_stream_errors": 0,
+  "config": {
+    "capacity_frames": 32,
+    "correction_interval": 1000,
+    "frame_ms": 10,
+    "output_buffer": "Fixed(480)",
+    "output_callback_frames": 480,
+    "output_channels": 2,
+    "output_device": "CABLE Input (VB-Audio Virtual Cable)",
+    "output_format": "f32",
+    "output_ring_frames": 1056,
+    "target_frames": 2
+  },
+  "kind": "run",
+  "realtime_denied": false,
+  "started_utc": "20261218T192715Z",
+  "stopped_by": "ctrl+c",
+  "summary": {
+    "capture_to_send": {
+      "frames": 110770,
+      "max_ms": 34.404,
+      "mean_ms": 8.070386043152478,
+      "median_of_p50_ms": 5.0,
+      "worst_p95_ms": 20.0,
+      "worst_p99_ms": 34.4
+    },
+    "clock_rtt_us": 18439,
+    "connected_seconds": 1117.0,
+    "drift_audio_ppm": -124.471533248669,
+    "drift_buffer_ppm": 167.54735053475176,
+    "drift_clock_ppm": -0.7809942204572711,
+    "duplicate": 0,
+    "frames_shed": 30,
+    "ignored": 0,
+    "jitter_wait": {
+      "frames": 110770,
+      "max_ms": 207.85,
+      "mean_ms": 115.538651710752,
+      "median_of_p50_ms": 123.7,
+      "worst_p95_ms": 199.9,
+      "worst_p99_ms": 207.8
+    },
+    "late": 0,
+    "loss_pct": 0.861543972774494,
+    "lost": 962,
+    "network": {
+      "frames": 110770,
+      "max_ms": 185.636,
+      "mean_ms": 55.944145084409136,
+      "median_of_p50_ms": 59.8,
+      "worst_p95_ms": 145.3,
+      "worst_p99_ms": 185.6
+    },
+    "output": {
+      "frames": 110770,
+      "max_ms": 44.958,
+      "mean_ms": 41.696590827841476,
+      "median_of_p50_ms": 42.8,
+      "worst_p95_ms": 44.8,
+      "worst_p99_ms": 44.9
+    },
+    "process_seconds": 1691.3454393,
+    "received": 110698,
+    "resyncs": 0,
+    "ring_full": 0,
+    "samples_dropped": 46142,
+    "samples_duplicated": 37387,
+    "silence_frames": 1047,
+    "silence_frames_per_minute": 56.239928379588186,
+    "target_frames_max": 14,
+    "target_frames_mean": 13.051924798567592,
+    "target_raised_seconds": 1109.0,
+    "total": {
+      "frames": 110770,
+      "max_ms": 268.465,
+      "mean_ms": 221.1486512954771,
+      "median_of_p50_ms": 230.9,
+      "worst_p95_ms": 268.3,
+      "worst_p99_ms": 268.4
+    },
+    "total_p95_first_minute_ms": 197.8,
+    "total_p95_first_minute_worst_ms": 220.1,
+    "total_p95_last_minute_ms": 139.5,
+    "total_p95_last_minute_worst_ms": 139.5
+  }
+}

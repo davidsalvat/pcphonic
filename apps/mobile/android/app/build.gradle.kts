@@ -1,0 +1,69 @@
+plugins {
+    alias(libs.plugins.android.application)
+    alias(libs.plugins.kotlin.compose)
+}
+
+// Builds the Rust engine (libpcphonic_mobile.so into src/main/jniLibs) and its Kotlin bindings
+// (into build/generated/uniffi) with apps/mobile/build-rust.ps1. Windows development box only:
+// it needs PowerShell, cargo-ndk and NDK_HOME (see /setup-env). Cargo rebuilds only what changed.
+val buildRust by tasks.registering(Exec::class) {
+    group = "build"
+    description = "Builds the Rust engine for arm64-v8a and generates its Kotlin bindings."
+    workingDir = rootProject.projectDir
+    commandLine(
+        "powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
+        "-File", rootProject.file("../build-rust.ps1").absolutePath,
+    )
+}
+
+tasks.named("preBuild") { dependsOn(buildRust) }
+
+android {
+    namespace = "app.pcphonic"
+    compileSdk = 37
+
+    defaultConfig {
+        applicationId = "app.pcphonic"
+        // 29: WifiManager.WIFI_MODE_FULL_LOW_LATENCY (the engine itself needs 28 for AAudio).
+        minSdk = 29
+        targetSdk = 37
+        versionCode = 1
+        versionName = "0.1.0"
+        ndk {
+            // Phase 1 builds the engine for 64-bit ARM phones only.
+            abiFilters += "arm64-v8a"
+        }
+    }
+
+    buildTypes {
+        release {
+            // Off in phase 1: R8 would strip the JNA classes the UniFFI bindings load by name.
+            isMinifyEnabled = false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    buildFeatures {
+        compose = true
+    }
+
+    sourceSets.named("main") {
+        // Kotlin bindings written by build-rust.ps1 (package uniffi.pcphonic_mobile).
+        kotlin.directories += "build/generated/uniffi"
+    }
+}
+
+dependencies {
+    implementation(libs.androidx.core.ktx)
+    implementation(libs.androidx.activity.compose)
+    implementation(libs.androidx.lifecycle.runtime.compose)
+    implementation(platform(libs.androidx.compose.bom))
+    implementation(libs.androidx.compose.ui)
+    implementation(libs.androidx.compose.material3)
+    // The Android flavour of JNA (with its native dispatch library), for the UniFFI bindings.
+    implementation(libs.jna) { artifact { type = "aar" } }
+}

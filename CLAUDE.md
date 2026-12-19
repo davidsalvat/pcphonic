@@ -2,13 +2,13 @@
 
 **PCphonic** connects an Android phone and a Windows PC so the phone acts as a peripheral of the PC.
 It starts with microphone and speaker (aimed at Discord) and will grow through **modules**: screen, gamepad, and whatever comes next.
-All code is Rust except the frontend (Svelte + TypeScript, pending) and a minimal Kotlin plugin for Android.
+All code is Rust except the desktop frontend (Svelte + TypeScript, pending) and the Android shell (Kotlin + Jetpack Compose, which only drives the Rust engine).
 The full design is in `docs/DESIGN.md`: read it before changing architecture, protocol or UX.
 
 ## Product principles (non-negotiable)
 
 1. **Non-technical user.** No visible text uses jargon: no IP, port, latency in ms, QUIC, codec, packets, pairing.
-   Numbers only appear in "Advanced" mode. User-facing text is Spanish-first (`ui/src/i18n/es.json`). Review copy with `/review-copy`.
+   Numbers only appear in "Advanced" mode. User-facing text is Spanish-first (desktop: `ui/src/i18n/es.json`; Android: `res/values-es/strings.xml`). Review copy with `/review-copy`.
 2. **Permissions on demand.** No permission when the app opens. Each one is requested right when it is used,
    preceded by a one-line, jargon-free sentence saying what it is for. If denied, the app keeps
    working as far as it can. Never request location or camera for the QR code (use the Google Play Services scanner).
@@ -28,21 +28,31 @@ The full design is in `docs/DESIGN.md`: read it before changing architecture, pr
 ## Structure
 
 Already exists:
-- `crates/proto` messages, modules and QR format, no I/O
-- `crates/sync` hybrid logical clock and clock synchronization
-- `crates/dsp` jitter buffer (later: resampling, voice chain)
+- `crates/proto` messages, modules, QR format and the phase-1 wire format, no I/O
+- `crates/sync` hybrid logical clock, clock synchronization and drift estimation
+- `crates/dsp` fixed-capacity jitter buffer (later: resampling, voice chain)
+- `crates/engine` platform-independent sender/receiver pipelines (SPSC ring), stats, acoustic test signal
+- `crates/transport` phase-1 UDP link and LAN discovery (QUIC replaces it in phase 2)
 - `crates/diagnostics` checks for the assistants
+- `apps/desktop` headless Windows receiver (phase 1): plays the phone's microphone into VB-CABLE and measures delay
+- `apps/mobile/rust` the phone engine (`cdylib`): AAudio capture, UDP sender, UniFFI API (`start`, `stop`, `stats`);
+  built by `apps/mobile/build-rust.ps1` (cargo-ndk, arm64-v8a)
+- `apps/mobile/android` Gradle project: Kotlin + Jetpack Compose, one activity (`MainActivity`) and one foreground
+  service (`MicService`, type `microphone`) that owns the Rust engine. Its `buildRust` task runs `build-rust.ps1`
+  before every build (Windows dev box). Audio never crosses the Kotlin ↔ Rust boundary: only commands and low-rate state.
+  Android stack: AGP with built-in Kotlin, Compose (Material 3), JNA for the UniFFI bindings; versions in
+  `apps/mobile/android/gradle/libs.versions.toml`, minSdk 29, targetSdk 37
 
-Planned (see `docs/DESIGN.md` §9): `crates/transport`, `apps/desktop`, `apps/mobile`, `ui/`, `tools/netsim`, `tools/latency-rig`.
+Planned (see `docs/DESIGN.md` §9): `ui/` (Tauri desktop UI), `tools/netsim`, `tools/latency-rig`.
 
 ## Commands
 
 - Full test suite: `/tests` (fmt, clippy, nextest, deny)
-- Desktop in development: `/dev-desktop` (once `apps/desktop` exists)
-- Android on the phone: `/dev-android` (once `apps/mobile` exists)
+- Desktop in development: `/dev-desktop`
+- Android on the phone: `/dev-android`
 - New diagnostic check: `/new-diagnostic`
 - New feature (screen, gamepad…): `/new-module`
-- Measure delay: `/measure-latency` (once `tools/latency-rig` exists)
+- Measure delay: `/measure-latency` (phase 1: `pcphonic-desktop run` and `measure`; `tools/latency-rig` later)
 - Audio that sounds bad: `/debug-audio`
 - Prepare a new PC for development: `/setup-env`
 
@@ -51,7 +61,7 @@ Planned (see `docs/DESIGN.md` §9): `crates/transport`, `apps/desktop`, `apps/mo
 | If you touch… | Run |
 |---|---|
 | UI text or i18n | `/review-copy` |
-| Manifest, permissions, Kotlin plugin | `/review-permissions` |
+| Android manifest, permissions, `MainActivity` / `MicService` | `/review-permissions` |
 | `crates/proto`, QR, any network format | `/review-protocol` |
 | Pairing, keys, transport, installer, firewall | `/review-security` |
 | Audio callbacks, jitter, DSP, frame sending, gamepad | `/review-realtime` |
@@ -74,7 +84,9 @@ Versions are pinned: when updating them, review the package changelog.
 - `unsafe` forbidden in the crates under `crates/`. If an app needs it (audio FFI), it is isolated and commented.
 - Errors with `thiserror` in libraries and `anyhow` only in binaries.
 - Logging with `tracing`. Never log public IPs, network names or tokens.
-- UI strings in `ui/src/i18n/es.json` (Spanish first). Never literal text in components.
-- All code, comments, identifiers, test names, docs, commit messages and PR text are in English. The only exception is end-user localized strings in `ui/src/i18n/<lang>.json` (keys stay in English).
+- UI strings are never literal text in components. Desktop (Tauri, future): `ui/src/i18n/es.json` (Spanish first).
+  Android: `apps/mobile/android/app/src/main/res/values-es/strings.xml` (Spanish, the primary locale) and
+  `res/values/strings.xml` (English default, so other locales never crash). Keys in English.
+- All code, comments, identifiers, test names, docs, commit messages and PR text are in English. The only exception is end-user localized strings in `ui/src/i18n/<lang>.json` and Android `res/values-<lang>/strings.xml` (keys stay in English).
 - Commits in English, conventional style (`feat:`, `fix:`, `docs:`...).
 - The crates under `crates/` do not depend on Tauri or the platform: everything testable lives there.

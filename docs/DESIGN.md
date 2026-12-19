@@ -66,7 +66,7 @@ Rule: **no permission when the app opens**. Each one is requested at the moment 
 | Microphone | When tapping "Start" for the first time | "To send your voice to the computer." |
 | Notifications | When starting the first session | "So you can see and stop the connection from the top bar." |
 | Unrestricted battery | Only if the system has ever killed us, or on the first session longer than 10 min on Xiaomi | "So it doesn't cut out when you turn off the screen." |
-| Local network (recent Android) | When looking for the computer | "To find your computer on your wifi." |
+| Local network (Android 17+, apps targeting API 37) | Right before the first search for the computer | "To find your computer on your wifi." |
 | Bluetooth | Only if the user chooses "Bluetooth headphones" | "To check whether you have headphones connected." |
 | Camera | **Never** with Play Services (Google scanner). Only as a last resort on phones without Play Services | "To read the code shown on the computer." |
 | Sensors (proximity, motion) | No permission required | — |
@@ -252,20 +252,34 @@ They launch **on their own** when something fails (and also from "Something not 
 ```
 /
 ├─ crates/
-│  ├─ proto/        messages, modules, QR format (no I/O)
-│  ├─ sync/         shared state, hybrid logical clock, clock synchronization
-│  ├─ transport/    QUIC (quinn + rustls), pairing, mDNS
-│  ├─ dsp/          jitter buffer, resampling, EQ/compressor, bridges to DeepFilterNet and AEC
+│  ├─ proto/        messages, modules, QR format, phase-1 wire format (no I/O)
+│  ├─ sync/         shared state, hybrid logical clock, clock synchronization, drift estimation
+│  ├─ transport/    phase 1: UDP link + LAN discovery; phase 2: QUIC (quinn + rustls), pairing, mDNS
+│  ├─ dsp/          fixed-capacity jitter buffer; later resampling, EQ/compressor, DeepFilterNet and AEC bridges
+│  ├─ engine/       platform-independent sender/receiver pipelines (lock-free SPSC ring), stats,
+│  │                acoustic test signal; shared by both apps
 │  └─ diagnostics/  assistant checks (platform-independent)
 ├─ apps/
-│  ├─ desktop/      Tauri 2 (Windows): tray, window, WASAPI (cpal/wasapi), loopback
-│  └─ mobile/       Tauri 2 (Android): UI + Kotlin plugin (foreground service,
-│                   WifiLock, Google scanner, quick settings)
-├─ ui/              shared frontend (Svelte + TypeScript) with common components
+│  ├─ desktop/      phase 1: headless receiver (WASAPI via cpal, VB-CABLE, measurements);
+│  │                later Tauri 2 (Windows): tray, window, loopback
+│  └─ mobile/
+│     ├─ rust/      phone engine (cdylib): AAudio capture, UDP sender, clock-sync responder,
+│     │             UniFFI API (start / stop / stats); built with cargo-ndk (build-rust.ps1)
+│     └─ android/   Gradle project: Kotlin + Jetpack Compose shell. One activity (Start/Stop, status line,
+│                   permissions on demand) and one foreground service (type microphone) that owns the
+│                   Rust engine and the low-latency Wifi lock. Later: Google scanner, quick settings tile
+├─ ui/              desktop frontend (Svelte + TypeScript) for the Tauri app
 └─ tools/
    ├─ netsim/       network simulator (loss, jitter, reordering) for tests
    └─ latency-rig/  automatic end-to-end delay measurement
 ```
+
+**Android is not Tauri** (decided in phase 1, see `docs/superpowers/specs/2026-12-18-phase1-latency-prototype-design.md` §3–4):
+capturing the microphone with the screen off needs a foreground service that owns the engine, and most Android-only work
+(service, permissions, Wifi lock, scanner, tiles) is Kotlin anyway. Kotlin + Compose draws the few screens; everything
+real-time is Rust in the `.so`. Only commands and low-rate state cross the Kotlin ↔ Rust boundary (UniFFI); audio never does.
+User-facing Android strings live in `app/src/main/res/values-es/strings.xml` (Spanish, primary) and `values/strings.xml`
+(English default).
 
 ---
 
@@ -343,8 +357,12 @@ What does go below one millisecond is the **synchronization** between both sides
 | PC capture | Windows.Graphics.Capture / Desktop Duplication | ~1 frame or less |
 | PC encoding | Graphics card hardware encoder (NVENC, AMF, QuickSync), H.264/HEVC/AV1, low-latency mode, no B-frames, sliced | 2–5 ms |
 | Network | QUIC datagrams, FEC, no retransmissions | 1–10 ms |
-| Phone decoding | Hardware MediaCodec, low-latency mode | 3–8 ms |
+| Phone decoding | Hardware decoder through NDK `AMediaCodec` (from Rust), low-latency mode | 3–8 ms |
 | Display | Direct SurfaceView, no extra composition | up to 1 frame |
+
+On the phone, video is decoded **from Rust with the NDK `AMediaCodec` API straight into the surface of a `SurfaceView`**
+that Kotlin hands over once (as an `ANativeWindow`). Frames never cross into Kotlin and Compose is not in the video path:
+zero copies, the same "Kotlin shell, Rust engine" split as audio. Not built yet; phase 1 only keeps it possible.
 
 Phone → PC direction (phone camera or screen): MediaCodec encodes and the PC decodes. For the PC to see it as a **webcam**,
 Windows 11 allows driverless virtual cameras (Media Foundation virtual camera). To share the phone's screen, Android

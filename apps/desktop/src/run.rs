@@ -1,0 +1,842 @@
+//! `pcphonic-desktop run`: phone microphone over UDP → jitter buffer → "CABLE Input".
+//!
+//! Threads:
+//! - **audio** (WASAPI, owned by `cpal`, raised to MMCSS by cpal's `realtime` feature): drains
+//!   the ring into the jitter buffer and writes samples ([`Renderer`]). Real-time rules apply.
+//! - **net**: blocking `recv` (100 ms timeout) → `NetSide::on_datagram`; answers discovery and
+//!   sends the clock-sync pings (10/s for 5 s after a phone appears, then 2/s). It is the only
+//!   thread that calls `recv` on the socket.
+//! - **main**: once per second takes the stats, prints a line, appends a CSV row and feeds the
+//!   drift estimators; on Ctrl+C stops everything and writes the summary.
+
+use std::fs::{self, File};
+use std::io::{BufWriter, Write as _};
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use anyhow::{Context as _, bail};
+use cpal::traits::{DeviceTrait, StreamTrait};
+use cpal::{FromSample, OutputCallbackInfo, SampleFormat, SizedSample};
+use pcphonic_engine::{AudioSide, NetEvent, NetSide, ReceiverConfig, Stats, receiver};
+use pcphonic_proto::wire::{
+    DEFAULT_PORT, MAX_DATAGRAM, MAX_FRAME_SAMPLES, Packet, SAMPLE_RATE, encode,
+};
+use pcphonic_sync::DriftEstimator;
+use pcphonic_transport::{UdpLink, reply_to_hello};
+use tracing::{info, warn};
+
+use crate::cli::RunArgs;
+use crate::clock::{self, PcClock};
+use crate::devices::{self, Direction};
+use crate::health::StreamHealth;
+use crate::report::{self, Snapshot};
+
+const FRAME_LEN: usize = MAX_FRAME_SAMPLES;
+/// Jitter-buffer capacity (and ring size between the net and audio threads), in frames.
+const CAPACITY_FRAMES: usize = 32;
+/// Output samples between sample-level drift corrections (corrects up to ±1 000 ppm).
+const CORRECTION_INTERVAL: u32 = 1_000;
+const RECV_TIMEOUT: Duration = Duration::from_millis(100);
+const PING_FAST: Duration = Duration::from_millis(100);
+const PING_SLOW: Duration = Duration::from_millis(500);
+const FAST_PING_PERIOD: Duration = Duration::from_secs(5);
+/// No audio for this long means the phone is gone (it may have died without sending Stop).
+const SILENT_PHONE_US: u64 = 3_000_000;
+/// Without any hello or audio for this long, print [`NO_PHONE_HINT`] once.
+const NO_PHONE_HINT_AFTER: Duration = Duration::from_secs(15);
+const NO_PHONE_HINT: &str = "No phone yet. Check that this wifi is set to Private and that the \
+firewall allows pcphonic-desktop, and that phone and PC are on the same network (not a guest \
+network).";
+/// Points kept by the audio and buffer drift estimators (one per second).
+const DRIFT_WINDOW: usize = 300;
+/// Seconds of points before a drift estimate is shown.
+const DRIFT_MIN_POINTS: usize = 10;
+
+/// What the net thread publishes for the stats loop.
+#[derive(Debug)]
+struct NetShared {
+    connected: AtomicBool,
+    /// Bumped when a phone session starts or ends; the stats loop resets its estimators on change.
+    session: AtomicU64,
+    last_audio_us: AtomicU64,
+    /// `f64` bits of the clock drift in ppm; NaN when unknown.
+    clock_drift_bits: AtomicU64,
+    /// Round trip of the clock-sync sample in use, or -1.
+    clock_rtt_us: AtomicI64,
+}
+
+impl NetShared {
+    fn new() -> Self {
+        Self {
+            connected: AtomicBool::new(false),
+            session: AtomicU64::new(0),
+            last_audio_us: AtomicU64::new(0),
+            clock_drift_bits: AtomicU64::new(f64::NAN.to_bits()),
+            clock_rtt_us: AtomicI64::new(-1),
+        }
+    }
+}
+
+/// Audio-callback state: the engine's audio half plus a preallocated mono scratch buffer.
+pub struct Renderer {
+    audio: AudioSide,
+    mono: Box<[i16]>,
+    channels: usize,
+    rate: u32,
+    health: Arc<StreamHealth>,
+}
+
+impl Renderer {
+    /// `max_frames` sizes the scratch buffer (callbacks larger than it are split in chunks).
+    pub fn new(
+        audio: AudioSide,
+        channels: usize,
+        rate: u32,
+        max_frames: usize,
+        health: Arc<StreamHealth>,
+    ) -> Self {
+        Self {
+            audio,
+            mono: vec![0; max_frames.max(1)].into_boxed_slice(),
+            channels: channels.max(1),
+            rate,
+            health,
+        }
+    }
+
+    /// cpal entry point. Real-time safe: no allocation, lock, log or I/O.
+    fn on_callback<T>(&mut self, out: &mut [T], info: &OutputCallbackInfo)
+    where
+        T: SizedSample + FromSample<i16>,
+    {
+        self.health.on_callback(out.len() / self.channels);
+        let ts = info.timestamp();
+        let callback_us = clock::instant_us(ts.callback);
+        let latency_us = clock::instant_us(ts.playback).saturating_sub(callback_us);
+        self.render(out, callback_us, latency_us);
+    }
+
+    /// Fills an interleaved buffer. `callback_us` is when its first frame is handed to the
+    /// device (PC clock) and `latency_us` what the device adds after that (`playback − callback`).
+    /// The mono stream goes to every channel. Bounded work, no allocation.
+    pub fn render<T>(&mut self, out: &mut [T], callback_us: u64, latency_us: u64)
+    where
+        T: SizedSample + FromSample<i16>,
+    {
+        let ch = self.channels;
+        let mut done: u64 = 0;
+        for chunk in out.chunks_mut(self.mono.len() * ch) {
+            let frames = chunk.len() / ch;
+            let mono = &mut self.mono[..frames];
+            let device_us = callback_us + clock::frames_us(done, self.rate);
+            self.audio.fill(mono, device_us, latency_us);
+            for (frame, &s) in chunk.chunks_exact_mut(ch).zip(mono.iter()) {
+                let v = T::from_sample(s);
+                for x in frame {
+                    *x = v;
+                }
+            }
+            done += frames as u64;
+        }
+    }
+}
+
+pub fn run(args: &RunArgs, stop: &Arc<AtomicBool>) -> anyhow::Result<()> {
+    if args.frame_ms != 10 {
+        bail!("only 10 ms frames are supported in phase 1");
+    }
+
+    // 1. Devices first: a setup problem exits with code 2 before anything is opened.
+    let host = cpal::default_host();
+    let outputs = devices::list(&host, Direction::Output)?;
+    let out_name = devices::cable_playback(&devices::names(&outputs))?.to_owned();
+    let inputs = devices::list(&host, Direction::Input)?;
+    let cap_name = devices::cable_capture(&devices::names(&inputs))?.to_owned();
+    let out_dev =
+        devices::take(outputs, &out_name).context("the VB-CABLE playback device disappeared")?;
+    let out_mix = devices::mix_config(&out_dev, Direction::Output)?;
+    devices::check_rate(&out_name, out_mix.sample_rate())?;
+    let cap_dev =
+        devices::take(inputs, &cap_name).context("the VB-CABLE recording device disappeared")?;
+    let cap_mix = devices::mix_config(&cap_dev, Direction::Input)?;
+    devices::check_rate(&cap_name, cap_mix.sample_rate())?;
+
+    // 2. Engine and socket.
+    let cfg = ReceiverConfig {
+        frame_len: FRAME_LEN,
+        target_frames: usize::from(args.target_frames),
+        capacity_frames: CAPACITY_FRAMES,
+        correction_interval: CORRECTION_INTERVAL,
+    };
+    let (net, audio, stats) = receiver(cfg);
+    let link = UdpLink::bind(args.port).with_context(|| {
+        format!(
+            "cannot listen on UDP port {}: is another pcphonic-desktop running?",
+            args.port
+        )
+    })?;
+    if args.port != DEFAULT_PORT {
+        warn!("not the default port: the phone only looks for {DEFAULT_PORT}");
+    }
+
+    // 3. Output stream on VB-CABLE.
+    let stream_cfg = devices::low_latency_config(&out_mix);
+    let health = Arc::new(StreamHealth::default());
+    let renderer = Renderer::new(
+        audio,
+        usize::from(stream_cfg.channels),
+        SAMPLE_RATE,
+        devices::scratch_frames(&stream_cfg),
+        Arc::clone(&health),
+    );
+    let stream = build_output(
+        &out_dev,
+        &stream_cfg,
+        out_mix.sample_format(),
+        renderer,
+        &health,
+    )?;
+    stream
+        .play()
+        .context("cannot start the VB-CABLE output stream")?;
+    let pc_clock = PcClock::anchored(stream.now());
+    info!(
+        device = %out_name,
+        channels = stream_cfg.channels,
+        format = %out_mix.sample_format(),
+        buffer = ?stream_cfg.buffer_size,
+        target_frames = args.target_frames,
+        "playing into VB-CABLE; Discord should use \"{cap_name}\" as its microphone"
+    );
+    health.wait_for_callbacks(Duration::from_secs(1));
+    println!("VB-CABLE output: {}", health.sizes_text());
+
+    // 4. Net thread.
+    let shared = Arc::new(NetShared::new());
+    let net_thread = {
+        let shared = Arc::clone(&shared);
+        let stop = Arc::clone(stop);
+        thread::Builder::new()
+            .name("pcphonic-net".into())
+            .spawn(move || net_loop(net, &link, pc_clock, &shared, &stop))
+            .context("cannot start the network thread")?
+    };
+
+    // 5. Stats loop on this thread until Ctrl+C.
+    fs::create_dir_all(&args.out_dir)
+        .with_context(|| format!("cannot create {}", args.out_dir.display()))?;
+    let unix = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let stamp = report::utc_stamp(unix);
+    let csv_path = args.out_dir.join(format!("{stamp}.csv"));
+    let mut csv = BufWriter::new(
+        File::create(&csv_path).with_context(|| format!("cannot create {}", csv_path.display()))?,
+    );
+    writeln!(csv, "{}", report::CSV_HEADER)?;
+    info!("per-second rows go to {}", csv_path.display());
+
+    let started = Instant::now();
+    let rows = stats_loop(&stats, &shared, &health, pc_clock, started, stop, &mut csv)?;
+    let fatal = health.fatal();
+    if fatal.is_some() {
+        // Let the net thread finish too.
+        stop.store(true, Ordering::Relaxed);
+    }
+
+    // 6. Shutdown.
+    drop(stream);
+    if net_thread.join().is_err() {
+        warn!("the network thread panicked");
+    }
+    csv.flush()?;
+    let seconds = started.elapsed().as_secs_f64();
+    let summary = report::summarize(&rows, seconds, u64::from(args.target_frames));
+    println!("{}", report::summary_text(&summary));
+    let json_path = args.out_dir.join(format!("{stamp}.json"));
+    let json = serde_json::json!({
+        "kind": "run",
+        "started_utc": stamp,
+        "config": {
+            "frame_ms": args.frame_ms,
+            "target_frames": args.target_frames,
+            "capacity_frames": CAPACITY_FRAMES,
+            "correction_interval": CORRECTION_INTERVAL,
+            "output_device": out_name,
+            "output_channels": stream_cfg.channels,
+            "output_format": out_mix.sample_format().to_string(),
+            "output_buffer": format!("{:?}", stream_cfg.buffer_size),
+            "output_ring_frames": health.ring_frames(),
+            "output_callback_frames": health.callback_frames(),
+        },
+        "audio_stream_errors": health.errors(),
+        "realtime_denied": health.realtime_denied(),
+        "stopped_by": fatal.map_or_else(
+            || "ctrl+c".to_owned(),
+            |k| format!("output stream error: {k}"),
+        ),
+        "summary": summary,
+    });
+    fs::write(&json_path, serde_json::to_string_pretty(&json)?)
+        .with_context(|| format!("cannot write {}", json_path.display()))?;
+    println!("Wrote {} and {}", csv_path.display(), json_path.display());
+    if let Some(kind) = fatal {
+        bail!("the VB-CABLE output stopped ({kind})");
+    }
+    Ok(())
+}
+
+fn build_output(
+    device: &cpal::Device,
+    cfg: &cpal::StreamConfig,
+    format: SampleFormat,
+    renderer: Renderer,
+    health: &Arc<StreamHealth>,
+) -> anyhow::Result<cpal::Stream> {
+    fn build<T>(
+        device: &cpal::Device,
+        cfg: &cpal::StreamConfig,
+        mut renderer: Renderer,
+        health: Arc<StreamHealth>,
+    ) -> Result<cpal::Stream, cpal::Error>
+    where
+        T: SizedSample + FromSample<i16>,
+    {
+        device.build_output_stream::<T, _, _>(
+            *cfg,
+            move |out, info| renderer.on_callback(out, info),
+            // Runs on the audio thread: atomics only, the stats loop reports.
+            move |err| health.on_error(err.kind()),
+            None,
+        )
+    }
+    let health = Arc::clone(health);
+    let stream = match format {
+        SampleFormat::F32 => build::<f32>(device, cfg, renderer, health),
+        SampleFormat::F64 => build::<f64>(device, cfg, renderer, health),
+        SampleFormat::I16 => build::<i16>(device, cfg, renderer, health),
+        SampleFormat::I32 => build::<i32>(device, cfg, renderer, health),
+        SampleFormat::I24 => build::<cpal::I24>(device, cfg, renderer, health),
+        other => bail!("VB-CABLE uses an unsupported sample format ({other})"),
+    };
+    stream.context("cannot open the VB-CABLE output stream")
+}
+
+/// The network thread. Never logs addresses, session ids or the phone's name.
+fn net_loop(
+    mut net: NetSide,
+    link: &UdpLink,
+    clock: PcClock,
+    shared: &NetShared,
+    stop: &AtomicBool,
+) {
+    let mut buf = [0u8; MAX_DATAGRAM];
+    let mut ping = [0u8; MAX_DATAGRAM];
+    let mut peer: Option<SocketAddr> = None;
+    let mut session: Option<u64> = None;
+    let mut fast_until = Instant::now();
+    let mut next_ping = Instant::now();
+    // Audio arrived since the last session start or end; `last_audio` is its PC time.
+    let mut streaming = false;
+    let mut last_audio: u64 = 0;
+    let started = Instant::now();
+    let mut heard_phone = false;
+    let mut hinted = false;
+    while !stop.load(Ordering::Relaxed) {
+        let timeout = if peer.is_some() {
+            next_ping
+                .saturating_duration_since(Instant::now())
+                .min(RECV_TIMEOUT)
+        } else {
+            RECV_TIMEOUT
+        };
+        match link.recv(&mut buf, timeout) {
+            Ok(Some((n, from))) => {
+                let arrival = clock.now_us();
+                match net.on_datagram(&buf[..n], arrival) {
+                    NetEvent::Hello { session_id } => {
+                        heard_phone = true;
+                        if session != Some(session_id) {
+                            net.new_session(session_id);
+                            session = Some(session_id);
+                            shared.session.fetch_add(1, Ordering::Relaxed);
+                            fast_until = Instant::now() + FAST_PING_PERIOD;
+                            next_ping = Instant::now();
+                            info!("phone connected");
+                        }
+                        peer = Some(from);
+                        shared.connected.store(true, Ordering::Relaxed);
+                        if let Err(e) = reply_to_hello(link, from, session_id) {
+                            warn!("cannot answer the phone's discovery: {e}");
+                        }
+                    }
+                    NetEvent::Audio => {
+                        heard_phone = true;
+                        streaming = true;
+                        last_audio = arrival;
+                        shared.last_audio_us.store(arrival, Ordering::Relaxed);
+                        if peer.is_none() {
+                            // The phone kept streaming across a PC restart: no hello comes.
+                            peer = Some(from);
+                            fast_until = Instant::now() + FAST_PING_PERIOD;
+                            next_ping = Instant::now();
+                            info!("phone audio arriving");
+                        }
+                        shared.connected.store(true, Ordering::Relaxed);
+                    }
+                    NetEvent::Stop { session_id } => {
+                        if accepts_stop(peer, session, from, session_id) {
+                            end_phone_session(&mut net, shared);
+                            streaming = false;
+                            peer = None;
+                            session = None;
+                            info!("phone stopped");
+                        }
+                    }
+                    NetEvent::Pong | NetEvent::Ignored => {}
+                }
+            }
+            Ok(None) => {}
+            Err(e) => {
+                warn!("network receive error: {e}");
+                thread::sleep(Duration::from_millis(50));
+            }
+        }
+
+        // The phone may die or leave the network without sending Stop. The session id is kept:
+        // the same phone can come back with it.
+        if streaming && clock.now_us().saturating_sub(last_audio) >= SILENT_PHONE_US {
+            end_phone_session(&mut net, shared);
+            streaming = false;
+            peer = None;
+            info!("phone went silent");
+        }
+
+        if !heard_phone && !hinted && started.elapsed() >= NO_PHONE_HINT_AFTER {
+            hinted = true;
+            println!("{NO_PHONE_HINT}");
+        }
+
+        if let Some(to) = peer
+            && Instant::now() >= next_ping
+        {
+            let n = net.make_ping(clock.now_us(), &mut ping);
+            if n > 0
+                && let Err(e) = link.send_to(&ping[..n], to)
+            {
+                warn!("cannot send a clock-sync ping: {e}");
+            }
+            let every = if Instant::now() < fast_until {
+                PING_FAST
+            } else {
+                PING_SLOW
+            };
+            next_ping = Instant::now() + every;
+        }
+
+        let drift = net.clock_drift_ppm().unwrap_or(f64::NAN);
+        shared
+            .clock_drift_bits
+            .store(drift.to_bits(), Ordering::Relaxed);
+        let rtt = net.clock_offset_us().map_or(-1, |(_, rtt)| rtt);
+        shared.clock_rtt_us.store(rtt, Ordering::Relaxed);
+    }
+
+    // Ctrl+C: tell the phone (best effort) so it goes back to searching at once.
+    if let (Some(to), Some(session_id)) = (peer, session) {
+        let n = encode(&Packet::Stop { session_id }, &mut ping).unwrap_or(0);
+        if n > 0
+            && let Err(e) = link.send_to(&ping[..n], to)
+        {
+            warn!("cannot tell the phone to stop: {e}");
+        }
+    }
+}
+
+/// The phone stopped or went silent: the engine stops playing and counting, and the stats loop
+/// starts its estimators over (a returning phone must not stretch them across the gap).
+fn end_phone_session(net: &mut NetSide, shared: &NetShared) {
+    net.end_session();
+    shared.connected.store(false, Ordering::Relaxed);
+    shared.session.fetch_add(1, Ordering::Relaxed);
+}
+
+/// A `Stop` ends the session only when it comes from the phone being played and names its
+/// session (a stale or foreign datagram must not cut the audio).
+fn accepts_stop(
+    peer: Option<SocketAddr>,
+    session: Option<u64>,
+    from: SocketAddr,
+    session_id: u64,
+) -> bool {
+    peer == Some(from) && session == Some(session_id)
+}
+
+/// Least-squares drift with a minimum number of points before it reports.
+struct Drift {
+    est: DriftEstimator,
+    points: usize,
+}
+
+impl Drift {
+    fn new() -> Self {
+        Self {
+            est: DriftEstimator::new(DRIFT_WINDOW),
+            points: 0,
+        }
+    }
+
+    fn push(&mut self, t_us: u64, value_us: i64) {
+        self.est.push(t_us as i64, value_us);
+        self.points += 1;
+    }
+
+    fn ppm(&self) -> Option<f64> {
+        if self.points < DRIFT_MIN_POINTS {
+            None
+        } else {
+            self.est.ppm()
+        }
+    }
+}
+
+/// Cumulative counters, for per-interval deltas.
+#[derive(Debug, Default, Clone, Copy)]
+struct Counters {
+    received: u64,
+    lost: u64,
+    late: u64,
+    duplicate: u64,
+    silence_frames: u64,
+    frames_shed: u64,
+    frames_skipped_quiet: u64,
+    resyncs: u64,
+    samples_dropped: u64,
+    samples_duplicated: u64,
+    ignored: u64,
+    ring_full: u64,
+}
+
+impl Counters {
+    fn read(s: &Stats) -> Self {
+        let r = |a: &AtomicU64| a.load(Ordering::Relaxed);
+        Self {
+            received: r(&s.received),
+            lost: r(&s.lost),
+            late: r(&s.late),
+            duplicate: r(&s.duplicate),
+            silence_frames: r(&s.silence_frames),
+            frames_shed: r(&s.frames_shed),
+            frames_skipped_quiet: r(&s.frames_skipped_quiet),
+            resyncs: r(&s.resyncs),
+            samples_dropped: r(&s.samples_dropped),
+            samples_duplicated: r(&s.samples_duplicated),
+            ignored: r(&s.ignored),
+            ring_full: r(&s.ring_full),
+        }
+    }
+}
+
+/// The stats loop's per-session state: counters at the session start and the two audio drift
+/// estimators. Starts over whenever `NetShared::session` changes (a new phone session, or the
+/// current one ending), so no estimate spans a gap without audio.
+struct Estimators {
+    session: u64,
+    base: Counters,
+    audio_drift: Drift,
+    buffer_drift: Drift,
+    /// `Stats::stream_frames` at the last audio-drift point, to see the stream restart.
+    last_stream_frames: u64,
+}
+
+impl Estimators {
+    fn new(shared: &NetShared, now: Counters) -> Self {
+        Self {
+            session: shared.session.load(Ordering::Relaxed),
+            base: now,
+            audio_drift: Drift::new(),
+            buffer_drift: Drift::new(),
+            last_stream_frames: 0,
+        }
+    }
+
+    /// Adds a point of the phone's audio clock against the PC: the audio the phone produced
+    /// (its sequence numbers, `stream_frames`) minus PC time. Loss, late frames and underruns
+    /// do not distort it. A stream that restarts (count falls back) starts the estimate over.
+    fn push_audio(&mut self, now_us: u64, stream_frames: u64) {
+        if stream_frames < self.last_stream_frames {
+            self.audio_drift = Drift::new();
+        }
+        self.last_stream_frames = stream_frames;
+        if stream_frames == 0 {
+            return;
+        }
+        let produced_us = clock::frames_us(stream_frames * FRAME_LEN as u64, SAMPLE_RATE);
+        self.audio_drift
+            .push(now_us, produced_us as i64 - now_us as i64);
+    }
+
+    /// Starts over if the session changed; returns whether it did.
+    fn sync(&mut self, shared: &NetShared, now: Counters) -> bool {
+        let s = shared.session.load(Ordering::Relaxed);
+        if s == self.session {
+            return false;
+        }
+        *self = Self {
+            session: s,
+            base: now,
+            audio_drift: Drift::new(),
+            buffer_drift: Drift::new(),
+            last_stream_frames: 0,
+        };
+        true
+    }
+}
+
+fn stats_loop(
+    stats: &Stats,
+    shared: &NetShared,
+    health: &StreamHealth,
+    clock: PcClock,
+    started: Instant,
+    stop: &AtomicBool,
+    csv: &mut impl std::io::Write,
+) -> anyhow::Result<Vec<Snapshot>> {
+    let mut rows = Vec::new();
+    let mut prev = Counters::read(stats);
+    let mut est = Estimators::new(shared, prev);
+    let mut reported_errors = 0;
+    let mut realtime_reported = false;
+    let mut next = Instant::now() + Duration::from_secs(1);
+    while !stop.load(Ordering::Relaxed) {
+        if let Some(kind) = health.fatal() {
+            // cpal's stream loop has ended: nothing will play any more.
+            warn!("the VB-CABLE output stopped ({kind}); ending the session");
+            break;
+        }
+        if Instant::now() < next {
+            thread::sleep(Duration::from_millis(20));
+            continue;
+        }
+        next += Duration::from_secs(1);
+
+        let now = Counters::read(stats);
+        let now_us = clock.now_us();
+        est.sync(shared, now);
+        let last_audio = shared.last_audio_us.load(Ordering::Relaxed);
+        let connected = shared.connected.load(Ordering::Relaxed)
+            && now_us.saturating_sub(last_audio) < SILENT_PHONE_US;
+        let depth = stats.depth_frames.load(Ordering::Relaxed);
+        if connected && now.received > est.base.received {
+            est.push_audio(now_us, stats.stream_frames.load(Ordering::Relaxed));
+            // Phone audio clock vs VB-CABLE: buffer growth plus samples dropped minus repeated.
+            let surplus = (depth * FRAME_LEN as u64
+                + (now.samples_dropped - est.base.samples_dropped))
+                as i64
+                - (now.samples_duplicated - est.base.samples_duplicated) as i64;
+            let surplus_us = surplus * 1_000_000 / i64::from(SAMPLE_RATE);
+            est.buffer_drift.push(now_us, surplus_us);
+        }
+
+        let clock_drift = f64::from_bits(shared.clock_drift_bits.load(Ordering::Relaxed));
+        let rtt = shared.clock_rtt_us.load(Ordering::Relaxed);
+        let snap = Snapshot {
+            elapsed_s: started.elapsed().as_secs_f64(),
+            connected,
+            capture_to_send: stats.capture_to_send.take(),
+            network: stats.network.take(),
+            jitter_wait: stats.jitter_wait.take(),
+            output: stats.output.take(),
+            total: stats.total.take(),
+            received: now.received - prev.received,
+            lost: now.lost - prev.lost,
+            late: now.late - prev.late,
+            duplicate: now.duplicate - prev.duplicate,
+            silence_frames: now.silence_frames - prev.silence_frames,
+            frames_shed: now.frames_shed - prev.frames_shed,
+            frames_skipped_quiet: now.frames_skipped_quiet - prev.frames_skipped_quiet,
+            resyncs: now.resyncs - prev.resyncs,
+            samples_dropped: now.samples_dropped - prev.samples_dropped,
+            samples_duplicated: now.samples_duplicated - prev.samples_duplicated,
+            ignored: now.ignored - prev.ignored,
+            ring_full: now.ring_full - prev.ring_full,
+            depth_frames: depth,
+            drift_clock_ppm: (!clock_drift.is_nan()).then_some(clock_drift),
+            drift_audio_ppm: est.audio_drift.ppm(),
+            drift_buffer_ppm: est.buffer_drift.ppm(),
+            clock_rtt_us: (rtt >= 0).then_some(rtt),
+            target_frames: stats.target_frames.load(Ordering::Relaxed),
+        };
+        prev = now;
+        println!("{}", report::line(&snap));
+        writeln!(csv, "{}", report::csv_row(&snap))?;
+        csv.flush()?;
+        rows.push(snap);
+
+        let errs = health.errors();
+        if errs != reported_errors {
+            warn!(
+                "the audio stream reported {} error(s)",
+                errs - reported_errors
+            );
+            reported_errors = errs;
+        }
+        if !realtime_reported && health.realtime_denied() {
+            realtime_reported = true;
+            warn!("Windows refused real-time priority for the audio thread; expect more dropouts");
+        }
+    }
+    Ok(rows)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pcphonic_proto::wire::{AudioHeader, encode_audio};
+
+    fn renderer(channels: usize, max_frames: usize) -> (NetSide, Renderer) {
+        let (net, audio, _stats) = receiver(ReceiverConfig {
+            frame_len: FRAME_LEN,
+            target_frames: 1,
+            capacity_frames: 16,
+            correction_interval: CORRECTION_INTERVAL,
+        });
+        (
+            net,
+            Renderer::new(audio, channels, SAMPLE_RATE, max_frames, Arc::default()),
+        )
+    }
+
+    fn feed(net: &mut NetSide, seq: u32, value: i16) {
+        let h = AudioHeader {
+            seq,
+            capture_time_us: 0,
+            send_time_us: 0,
+            sample_rate: SAMPLE_RATE,
+            samples: FRAME_LEN as u16,
+        };
+        let mut out = [0u8; MAX_DATAGRAM];
+        let n = encode_audio(&h, &[value; FRAME_LEN], &mut out).unwrap();
+        assert_eq!(net.on_datagram(&out[..n], 0), NetEvent::Audio);
+    }
+
+    #[test]
+    fn render_duplicates_mono_into_every_channel_as_f32() {
+        let (mut net, mut r) = renderer(2, 4096);
+        for seq in 0..4 {
+            feed(&mut net, seq, i16::MAX);
+        }
+        let mut out = vec![0.0f32; 480 * 2];
+        r.render(&mut out, 1_000_000, 10_000);
+        let played = out.chunks_exact(2).filter(|f| f[0] > 0.99).count();
+        assert!(played > 0, "audio reached the output");
+        assert!(out.chunks_exact(2).all(|f| f[0] == f[1]));
+    }
+
+    #[test]
+    fn callback_larger_than_scratch_is_processed_in_chunks() {
+        let (mut net, mut r) = renderer(2, 100);
+        for seq in 0..8 {
+            feed(&mut net, seq, 1_000);
+        }
+        // 1 500 frames with a 100-frame scratch buffer: 15 chunks, every sample written.
+        let mut out = vec![0i16; 1_500 * 2];
+        r.render(&mut out, 1_000_000, 10_000);
+        let played = out.iter().filter(|&&s| s == 1_000).count();
+        assert!(played >= 480 * 2, "played {played}");
+        assert!(out.chunks_exact(2).all(|f| f[0] == f[1]));
+    }
+
+    #[test]
+    fn stop_needs_the_current_peer_and_session() {
+        let phone: SocketAddr = "192.0.2.10:40000".parse().unwrap();
+        let other: SocketAddr = "192.0.2.11:40000".parse().unwrap();
+        assert!(accepts_stop(Some(phone), Some(7), phone, 7));
+        assert!(
+            !accepts_stop(Some(phone), Some(7), other, 7),
+            "other address"
+        );
+        assert!(
+            !accepts_stop(Some(phone), Some(7), phone, 8),
+            "other session"
+        );
+        assert!(!accepts_stop(None, Some(7), phone, 7), "no phone playing");
+        assert!(
+            !accepts_stop(Some(phone), None, phone, 7),
+            "session unknown"
+        );
+    }
+
+    #[test]
+    fn session_end_resets_the_stats_loop_estimators() {
+        let (mut net, _audio, stats) = receiver(ReceiverConfig {
+            frame_len: FRAME_LEN,
+            target_frames: 1,
+            capacity_frames: 16,
+            correction_interval: CORRECTION_INTERVAL,
+        });
+        let shared = NetShared::new();
+        shared.connected.store(true, Ordering::Relaxed);
+        let mut est = Estimators::new(&shared, Counters::read(&stats));
+        for k in 0..DRIFT_MIN_POINTS as u64 + 5 {
+            est.audio_drift.push(k * 1_000_000, (k * 100) as i64);
+            est.buffer_drift.push(k * 1_000_000, (k * 100) as i64);
+        }
+        stats.received.store(500, Ordering::Relaxed);
+        assert!(!est.sync(&shared, Counters::read(&stats)), "same session");
+        assert!(est.audio_drift.ppm().is_some());
+
+        end_phone_session(&mut net, &shared);
+        assert!(!shared.connected.load(Ordering::Relaxed));
+        assert!(est.sync(&shared, Counters::read(&stats)), "session ended");
+        assert_eq!(est.audio_drift.ppm(), None, "drift does not span the gap");
+        assert_eq!(est.buffer_drift.ppm(), None);
+        assert_eq!(est.base.received, 500, "base moves to now");
+    }
+
+    #[test]
+    fn audio_drift_comes_from_frames_produced_not_received_or_lost() {
+        let (_net, _audio, stats) = receiver(ReceiverConfig {
+            frame_len: FRAME_LEN,
+            target_frames: 1,
+            capacity_frames: 16,
+            correction_interval: CORRECTION_INTERVAL,
+        });
+        let shared = NetShared::new();
+        let mut est = Estimators::new(&shared, Counters::read(&stats));
+        // The phone runs 300 ppm fast: 100.03 frames per PC second. Every other second a
+        // wifi stall makes the PC count losses, late frames and underruns, none of which
+        // changes how much audio the phone produced.
+        let t0 = 5_000_000u64;
+        for s in 0..120u64 {
+            let now_us = t0 + s * 1_000_000;
+            let produced = (s as f64 * 100.0 * (1.0 + 300e-6)) as u64 + 1;
+            if s % 2 == 1 {
+                stats.lost.fetch_add(45, Ordering::Relaxed);
+                stats.late.fetch_add(65, Ordering::Relaxed);
+            }
+            est.push_audio(now_us, produced);
+        }
+        let ppm = est.audio_drift.ppm().unwrap();
+        assert!((ppm - 300.0).abs() < 10.0, "{ppm}");
+
+        // The stream restarts (its frame count falls back): the estimate starts over.
+        est.push_audio(t0 + 200_000_000, 1);
+        assert_eq!(est.audio_drift.ppm(), None);
+    }
+
+    #[test]
+    fn drift_needs_enough_points() {
+        let mut d = Drift::new();
+        for k in 0..DRIFT_MIN_POINTS as u64 - 1 {
+            d.push(k * 1_000_000, (k * 100) as i64);
+        }
+        assert_eq!(d.ppm(), None);
+        d.push(9_000_000, 900);
+        let ppm = d.ppm().unwrap();
+        assert!((ppm - 100.0).abs() < 1e-6, "{ppm}");
+    }
+}
