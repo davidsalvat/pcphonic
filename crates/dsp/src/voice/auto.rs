@@ -15,7 +15,9 @@
 //! automatic choice off until the session ends ([`AutoProfile::reset_session`]).
 //!
 //! Handling and the app's own vibration are spans: while one runs, and for 100 ms after it ends,
-//! [`AutoProfile::extra_atten_db`] asks for 10 dB more denoiser attenuation.
+//! [`AutoProfile::extra_atten_db`] asks for 10 dB more denoiser attenuation. A span ducks for
+//! at most 10 s ([`SPAN_MAX_FRAMES`]), so a lost "end" cannot hold the duck until the session
+//! ends.
 //!
 //! Real-time contract: plain arithmetic on a few fields; no allocation, lock, log or I/O.
 
@@ -101,6 +103,10 @@ pub const SWITCH_VAD: f32 = 0.3;
 pub const HANDLING_EXTRA_DB: f32 = 10.0;
 /// Frames the extra attenuation lasts after a span ends (100 ms).
 pub const HANDLING_TAIL_FRAMES: u64 = 10;
+/// Longest a handling or vibration span ducks (10 s): a span whose "end" was lost (all three
+/// copies, or the app killed mid-span) stops ducking by itself (review M3). Real handling
+/// noise comes in short spans; a longer one is better served by the denoiser alone.
+pub const SPAN_MAX_FRAMES: u64 = 1_000;
 
 /// Chooses the profile from the sensors. See the module docs.
 #[derive(Clone, Debug)]
@@ -119,8 +125,10 @@ pub struct AutoProfile {
     loud_since: Option<u64>,
     /// `current` is a Far this chose from quiet speech: it is left only on loud speech.
     far_held: bool,
-    /// Last frame of a handling or vibration span.
+    /// Last frame of a handling or vibration span that still ducks.
     span_last: Option<u64>,
+    /// First frame of the span running now (handling or vibration, overlapping ones as one).
+    span_since: Option<u64>,
     /// Why the last automatic switch was made.
     last_reason: Option<AutoReason>,
 }
@@ -143,6 +151,7 @@ impl AutoProfile {
             loud_since: None,
             far_held: false,
             span_last: None,
+            span_since: None,
             last_reason: None,
         }
     }
@@ -189,6 +198,7 @@ impl AutoProfile {
         self.quiet_since = None;
         self.loud_since = None;
         self.span_last = None;
+        self.span_since = None;
     }
 
     /// One frame: `s` the sensor state, `vad` the latest VAD, `speech_rms_dbfs` the input
@@ -201,8 +211,14 @@ impl AutoProfile {
         speech_rms_dbfs: f32,
         now_frames: u64,
     ) -> Option<ProfileId> {
+        // A span ducks for at most `SPAN_MAX_FRAMES`: its "end" may never come (review M3).
         if s.handling || s.vibrating {
-            self.span_last = Some(now_frames);
+            let since = *self.span_since.get_or_insert(now_frames);
+            if now_frames.saturating_sub(since) < SPAN_MAX_FRAMES {
+                self.span_last = Some(now_frames);
+            }
+        } else {
+            self.span_since = None;
         }
         // Lying flat and still is a table, face up or face down (near): a phone at the ear is
         // held, not lying flat. On a table the speech level runs two timers: quiet (below
@@ -683,5 +699,66 @@ mod tests {
             a.reset_session();
             assert_eq!(a.extra_atten_db(301), 0.0);
         }
+    }
+
+    /// Review M3 (Task 11): a span whose "end" never arrives (all three copies lost) stops
+    /// ducking after `SPAN_MAX_FRAMES` (10 s) plus the 100 ms tail; an end and a new start
+    /// give a fresh 10 s.
+    #[test]
+    fn span_without_end_expires_after_10_s() {
+        assert_eq!(SPAN_MAX_FRAMES, 1_000);
+        for vibrating in [false, true] {
+            let mut a = AutoProfile::new();
+            let quiet = SensorState::default();
+            let span = SensorState {
+                handling: !vibrating,
+                vibrating,
+                ..quiet
+            };
+            let end = 50 + 3 * SPAN_MAX_FRAMES;
+            let mut on = Vec::new();
+            for now in 0..end {
+                let s = if now >= 50 { span } else { quiet };
+                a.update(&s, 0.5, NAN, now);
+                if a.extra_atten_db(now) > 0.0 {
+                    on.push(now);
+                }
+            }
+            assert_eq!(on.first(), Some(&50), "vibrating {vibrating}");
+            assert_eq!(
+                on.last(),
+                Some(&(50 + SPAN_MAX_FRAMES - 1 + HANDLING_TAIL_FRAMES))
+            );
+            assert_eq!(on.len() as u64, SPAN_MAX_FRAMES + HANDLING_TAIL_FRAMES);
+            // The end arrives late, then a new span: ducked again from its first frame.
+            a.update(&quiet, 0.5, NAN, end);
+            a.update(&span, 0.5, NAN, end + 1);
+            assert_eq!(a.extra_atten_db(end + 1), HANDLING_EXTRA_DB);
+            a.update(&span, 0.5, NAN, end + SPAN_MAX_FRAMES);
+            assert_eq!(a.extra_atten_db(end + SPAN_MAX_FRAMES), HANDLING_EXTRA_DB);
+        }
+    }
+
+    /// Handling that ends while the vibration runs (or the reverse) is one span for the bound.
+    #[test]
+    fn overlapping_spans_share_one_bound() {
+        let mut a = AutoProfile::new();
+        let both = SensorState {
+            handling: true,
+            vibrating: true,
+            ..SensorState::default()
+        };
+        let vib = SensorState {
+            handling: false,
+            ..both
+        };
+        for now in 0..SPAN_MAX_FRAMES / 2 {
+            a.update(&both, 0.5, NAN, now);
+        }
+        for now in SPAN_MAX_FRAMES / 2..SPAN_MAX_FRAMES + 50 {
+            a.update(&vib, 0.5, NAN, now);
+        }
+        let t = SPAN_MAX_FRAMES + 49;
+        assert_eq!(a.extra_atten_db(t), 0.0);
     }
 }
