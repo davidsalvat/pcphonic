@@ -14,6 +14,7 @@ mod health;
 mod identity_store;
 mod instance;
 mod listen;
+mod listeners;
 mod measure;
 mod net;
 mod netif;
@@ -26,6 +27,7 @@ mod secure_store;
 mod soak;
 mod voice;
 mod voice_file;
+mod wasapi_lowlat;
 
 use std::io::{BufRead as _, Write as _};
 use std::process::ExitCode;

@@ -31,6 +31,7 @@ use crate::clock::{self, PcClock};
 use crate::devices;
 use crate::health::StreamHealth;
 use crate::instance::InstanceLock;
+use crate::listeners;
 use crate::measure::{self, Block, Recorder};
 use crate::paths::DataDir;
 use crate::report;
@@ -496,13 +497,14 @@ pub fn soak(args: &SoakArgs, dir: &DataDir, stop: &Arc<AtomicBool>) -> anyhow::R
         &in_health,
     )?;
     in_stream.play().context("cannot start recording")?;
-    let output = run::open_output(&devs, audio, args.output_frames)?;
+    let output = run::open_output(&devs, audio, args.output_frames, args.render_mode)?;
     output.health.wait_for_callbacks(Duration::from_secs(1));
     println!(
-        "soak: {} min into \"{}\", recording \"{}\"; output {:?}: {}",
+        "soak: {} min into \"{}\", recording \"{}\"; output {:?} {:?}: {}",
         args.minutes,
         devs.out_name,
         devs.cap_name,
+        args.render_mode,
         output.stream_cfg.buffer_size,
         output.health.sizes_text()
     );
@@ -628,6 +630,10 @@ pub fn soak(args: &SoakArgs, dir: &DataDir, stop: &Arc<AtomicBool>) -> anyhow::R
     let ring_frames = output.health.ring_frames();
     let callback_frames = output.health.callback_frames();
     let buffer = format!("{:?}", output.stream_cfg.buffer_size);
+    let render_stream = output.lowlat.clone();
+    // Counted while our own streams still run: only other apps matter.
+    let readers = listeners::snapshot(listeners::Side::Readers).ok();
+    let writers = listeners::snapshot(listeners::Side::Writers).ok();
     let realtime_denied = output.health.realtime_denied();
     drop(output);
     result?;
@@ -696,6 +702,10 @@ pub fn soak(args: &SoakArgs, dir: &DataDir, stop: &Arc<AtomicBool>) -> anyhow::R
         "output_device": devs.out_name,
         "input_device": devs.cap_name,
         "output_frames": args.output_frames,
+        "render_mode": args.render_mode,
+        "render_stream": render_stream,
+        "cable_output_readers": readers,
+        "cable_input_writers": writers,
         "output_buffer": buffer,
         "ring_frames": ring_frames,
         "callback_frames": callback_frames,
@@ -866,7 +876,11 @@ mod tests {
 
     fn blocks(spec: &[(u64, u64)]) -> Vec<Block> {
         spec.iter()
-            .map(|&(index, capture_us)| Block { index, capture_us })
+            .map(|&(index, capture_us)| Block {
+                index,
+                capture_us,
+                callback_us: 0,
+            })
             .collect()
     }
 

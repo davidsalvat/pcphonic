@@ -61,6 +61,15 @@ windows = { version = "0.62", features = [
     # Registry: SHELLEXECUTEINFOW (the elevated relaunch) is only defined with it.
     "Win32_System_Registry",
     "Win32_System_Threading",
+    # Own-driver plan stage 1: the low-latency render stream (`src/wasapi_lowlat.rs`) and the
+    # audio-session count on VB-CABLE (`src/listeners.rs`).
+    "Win32_Media_Audio",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Variant",
+    "Win32_Devices_FunctionDiscovery",
+    "Win32_UI_Shell_PropertiesSystem",
+    "Win32_System_Performance",
 ] }
 
 [dev-dependencies]
