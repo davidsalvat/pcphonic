@@ -70,6 +70,7 @@ Rule: **no permission when the app opens**. Each one is requested at the moment 
 | Bluetooth | Only if the user chooses "Bluetooth headphones" | "To check whether you have headphones connected." |
 | Camera | **Never** with Play Services (Google scanner). Only as a last resort on phones without Play Services | "To read the code shown on the computer." |
 | Sensors (proximity, motion) | No permission required | — |
+| Confirm it's you (`USE_BIOMETRIC`, game streaming administrators) | Install-time, no dialog; the system prompt appears only when an administrator proof is needed (§6.6 of the game streaming spec) | "Confirma que eres tú…" (the system prompt's title) |
 | Location | **Never** | — |
 
 On the PC there is only the Windows prompt during installation. Capturing the PC's audio (loopback) does not need the microphone permission.

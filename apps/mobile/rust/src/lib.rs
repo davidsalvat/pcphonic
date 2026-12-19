@@ -16,6 +16,7 @@
 
 uniffi::setup_scaffolding!();
 
+mod admin;
 mod api;
 mod capture;
 mod clock;
@@ -29,6 +30,7 @@ mod sendloop;
 #[cfg(test)]
 mod tests;
 
+pub use admin::{AdminProofError, AdminPurpose, admin_proof_message};
 pub use api::{
     DevCongestion, DevTransport, Diagnostic, EngineConfig, EngineError, EngineState, EngineStats,
     Identity, InputPreset, InterfaceKind, LinkError, NetInterface, PairResult, PairingLink,

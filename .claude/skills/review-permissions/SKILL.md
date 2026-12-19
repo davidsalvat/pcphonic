@@ -5,7 +5,8 @@ description: Checks that Android permissions are requested only when they are us
 
 1. Read `apps/mobile/android/app/src/main/AndroidManifest.xml` and list every `uses-permission`.
 2. Compare it with the permissions table in `docs/DESIGN.md` §2. Install-time permissions with no dialog
-   (`INTERNET`, `ACCESS_WIFI_STATE`, `ACCESS_NETWORK_STATE`, `WAKE_LOCK`, `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_MICROPHONE`) are fine when
+   (`INTERNET`, `ACCESS_WIFI_STATE`, `ACCESS_NETWORK_STATE`, `WAKE_LOCK`, `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_MICROPHONE`,
+   `USE_BIOMETRIC` for the administrator proof prompt) are fine when
    the code uses them. Any other permission not in the table is a problem: ask before accepting it.
 3. Always forbidden: `ACCESS_FINE_LOCATION`, `ACCESS_COARSE_LOCATION`, `CAMERA` (the QR code is read by the Google Play
    services scanner; without Play Services the system camera opens the App Link), `NEARBY_WIFI_DEVICES`,
