@@ -11,6 +11,11 @@
 //! window from lagging behind the gain (and overshooting), each counted block is stored referred
 //! to the leveler's input: its mean square divided by the power gain applied during the block.
 //! The target is then `g + (-18 - loudness)` with `loudness` the window at the current gain.
+//!
+//! Approximation: the referral uses the gain at the end of the latest [`Leveler::apply`] for the
+//! whole measured frame. It ignores the intra-frame ramp and, in clean mode, the denoiser's
+//! one-frame delay, so a block is off by at most one frame of slew (<= 0.12 dB), about 0.1 dB
+//! after a peak-guard drop: negligible against the +-2 LU target.
 
 use super::KMeter;
 use super::{FRAME, RATE};

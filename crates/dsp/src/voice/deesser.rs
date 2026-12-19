@@ -13,8 +13,8 @@
 //! phase shift (about 60 degrees an octave above the corner) leaves the band only ~1.5 dB lower
 //! at 8 dB of GR.
 
-use super::RATE;
 use super::biquad::{Biquad, Coeffs};
+use super::{follow, one_pole};
 use std::f64::consts::FRAC_1_SQRT_2;
 
 /// Band edges, Hz.
@@ -29,11 +29,6 @@ const THRESHOLD_DB: f32 = -6.0;
 const SLOPE: f32 = 2.0;
 /// Band energy gate, dBFS (mean square).
 const GATE_DB: f64 = -45.0;
-
-/// One-pole coefficient for a time constant `tau` seconds: `1 - exp(-1 / (tau fs))`.
-pub(crate) fn one_pole(tau: f64) -> f64 {
-    1.0 - (-1.0 / (tau * RATE)).exp()
-}
 
 /// Ratio-detecting de-esser. No allocation after [`DeEsser::new`].
 #[derive(Clone, Debug)]
@@ -123,13 +118,6 @@ impl DeEsser {
         self.e_full = 0.0;
         self.gr = 0.0;
     }
-}
-
-/// Branching one-pole: `attack` while `x` is above `env`, `release` otherwise.
-#[inline]
-pub(crate) fn follow(env: f64, x: f64, attack: f64, release: f64) -> f64 {
-    let k = if x > env { attack } else { release };
-    env + k * (x - env)
 }
 
 /// A non-finite or negative maximum is 0 (no reduction).
@@ -289,5 +277,19 @@ mod tests {
         d.set_max_db(f32::NAN);
         let mut x = sibilant(4800, db(-12.0));
         assert_eq!(d.process(&mut x), 0.0);
+    }
+
+    #[test]
+    fn silence_flushes_envelopes_to_zero() {
+        let mut d = DeEsser::new(8.0);
+        let mut x = sibilant(4800, db(-12.0));
+        d.process(&mut x);
+        // 60 s of digital silence: past the ~42 s where an unflushed envelope turns subnormal.
+        let mut z = [0.0f32; FRAME];
+        for _ in 0..6000 {
+            z.fill(0.0);
+            d.process(&mut z);
+        }
+        assert_eq!((d.e_band, d.e_full, d.gr), (0.0, 0.0, 0.0));
     }
 }

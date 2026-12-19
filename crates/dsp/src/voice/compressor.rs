@@ -7,7 +7,7 @@
 //! 5 ms attack smoother. The hold keeps the reduction steady across the cycles of a tone, so
 //! the static curve holds for sines too. The output is `x * 10^((make-up - GR) / 20)`.
 
-use super::deesser::one_pole;
+use super::one_pole;
 use super::{db_to_lin, lin_to_db};
 
 const THRESHOLD_DB: f32 = -22.0;
@@ -185,5 +185,18 @@ mod tests {
         let mut z = [0.5f32; 480];
         assert!(c.process(&mut z).is_finite());
         assert!(z.iter().all(|s| s.is_finite()));
+    }
+
+    #[test]
+    fn silence_returns_state_to_zero() {
+        let mut c = Compressor::new();
+        let mut x = [0.9f32; 4800];
+        c.process(&mut x);
+        let mut z = [0.0f32; 480];
+        for _ in 0..600 {
+            z.fill(0.0);
+            c.process(&mut z);
+        }
+        assert_eq!((c.held, c.gr), (0.0, 0.0));
     }
 }

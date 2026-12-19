@@ -41,6 +41,25 @@ pub fn lin_to_db(x: f32) -> f32 {
     }
 }
 
+/// One-pole smoothing coefficient for a time constant of `tau` seconds at [`RATE`]:
+/// `1 - exp(-1 / (tau fs))`.
+pub(crate) fn one_pole(tau: f64) -> f64 {
+    1.0 - (-1.0 / (tau * RATE)).exp()
+}
+
+/// Envelope values below this (about -200 dB in power) are flushed to zero, so a decaying
+/// envelope never turns subnormal (slow on x86) in long silence.
+const ENV_TINY: f64 = 1e-20;
+
+/// Branching one-pole: `attack` while `x` is above `env`, `release` otherwise. A result below
+/// [`ENV_TINY`] in magnitude is flushed to exactly 0.
+#[inline]
+pub(crate) fn follow(env: f64, x: f64, attack: f64, release: f64) -> f64 {
+    let k = if x > env { attack } else { release };
+    let y = env + k * (x - env);
+    if y.abs() < ENV_TINY { 0.0 } else { y }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -8,7 +8,7 @@
 //! the sample that needs it leaves the delay line; when the minimum rises again, the gain
 //! recovers with a 50 ms one-pole. Non-finite input samples are treated as 0.
 
-use super::deesser::one_pole;
+use super::one_pole;
 use super::{db_to_lin, lin_to_db};
 
 /// Look-ahead, samples (1 ms at 48 kHz); also the output delay.
@@ -128,7 +128,8 @@ impl Limiter {
         -lin_to_db(least)
     }
 
-    /// Clears the delay line, the window and the gain.
+    /// Clears the delay line, the window and the gain. `n`, `q_at` and `q_r` are left as they
+    /// are: with `q_len = 0` no stale slot is reachable, and `n` only has to keep growing.
     pub fn reset(&mut self) {
         self.delay = [0.0; LOOKAHEAD];
         self.pos = 0;
