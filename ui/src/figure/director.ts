@@ -225,6 +225,7 @@ const copyLook = (l: Look): Look => ({ ...l, view: { ...l.view }, arm: { ...l.ar
 
 export class Director {
   private readonly opt: DirectorOptions;
+  private wantReduced: boolean | null = null;
   /** The scene settled in (or being left), and the one wanted. */
   private at: Position | "searching" | null = null;
   private want: Position | "searching" | null = null;
@@ -246,6 +247,15 @@ export class Director {
   /** The lengths of the sit and stand clips (seconds), once the person is loaded. */
   setClipSeconds(s: DirectorOptions["clipSeconds"]): void {
     this.opt.clipSeconds = { ...s };
+  }
+
+  /**
+   * The person's prefers-reduced-motion changed. A change under way finishes as planned; the
+   * next one follows the new setting.
+   */
+  set reducedMotion(on: boolean) {
+    this.wantReduced = on;
+    if (!this.change) this.opt.reducedMotion = on;
   }
 
   /** No change under way. */
@@ -308,10 +318,10 @@ export class Director {
     const l = this.look;
     let action = l.action;
     let progress = l.actionProgress;
+    // Standing (the phone pocketed) the arms hang even while talking: the talking clip lifts
+    // the hands as if holding a phone.
     const base = l.standing
-      ? this.talking
-        ? "Idle_Talking_Loop"
-        : "Idle_Loop"
+      ? "Idle_Loop"
       : this.talking
         ? "Sitting_Talking_Loop"
         : "Sitting_Idle_Loop";
@@ -365,6 +375,7 @@ export class Director {
     const from = this.at;
     const to = this.want;
     if (from === null || from === "searching" || to === null || to === "searching" || from === to) return;
+    if (this.wantReduced !== null) this.opt.reducedMotion = this.wantReduced;
     const beats = this.plan(from, to);
     const ms = beats.reduce((m, b) => Math.max(m, b.at + ("ms" in b ? b.ms : 0)), 0);
     this.change = { from: settled(from), to, beats, startMs: nowMs, ms };

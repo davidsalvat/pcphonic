@@ -1,10 +1,12 @@
 <script lang="ts">
   /* The live figure: fills its box (the window's drawing slot). Decorative for assistive tech:
      the position title over it already says where the phone is. Draws only while the window is
-     visible; the pose comes only then too (the bridge stops it when hidden). */
+     visible and nothing covers it (`covered`: the settings page); the pose comes only then too
+     (the bridge stops it when hidden). */
   import { untrack } from "svelte";
   import type { Bridge, PhoneShapeInfo } from "../bridge/types";
   import type { Wanted } from "./director";
+  import { readPalette } from "./palette";
   import { phoneBox } from "./phone";
   import { Stage } from "./stage";
 
@@ -12,15 +14,25 @@
     bridge,
     scene,
     heightCm,
+    covered = false,
   }: {
     bridge: Bridge;
     scene: Wanted;
     heightCm: number;
+    /** An opaque page is over the figure: it does not draw. */
+    covered?: boolean;
   } = $props();
 
   let host = $state<HTMLDivElement>();
   let stage = $state<Stage | null>(null);
   let shape = $state<PhoneShapeInfo | null>(null);
+  /** Set by `start`: wakes or pauses the frame loop when `covered` changes. */
+  let onCovered: ((on: boolean) => void) | null = null;
+
+  $effect(() => {
+    const c = covered;
+    untrack(() => onCovered?.(c));
+  });
 
   $effect(() => {
     const el = host;
@@ -41,29 +53,29 @@
     if (s) s.setBody(h, box);
   });
 
-  function cssColour(el: HTMLElement, name: string, fallback: string): string {
-    const v = getComputedStyle(el).getPropertyValue(name).trim();
-    return v || fallback;
-  }
-
   /** Builds the stage, wires the bridge and runs the frame loop; returns the cleanup. */
   function start(el: HTMLDivElement): () => void {
-    const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
-    const s = new Stage(el, { reducedMotion: reduced, lineColour: cssColour(el, "--figure", "#c9d6e3") });
+    const motion = window.matchMedia?.("(prefers-reduced-motion: reduce)") ?? null;
+    const s = new Stage(el, { reducedMotion: motion?.matches ?? false, palette: readPalette(el) });
+    const onMotion = () => {
+      s.reducedMotion = motion?.matches ?? false;
+    };
+    motion?.addEventListener?.("change", onMotion);
     let alive = true;
+    let hiddenUnder = untrack(() => covered);
     let raf = 0;
     let connected = false;
     let label: string | null = null;
 
     const loop = (now: number) => {
       raf = 0;
-      if (!alive || document.visibilityState === "hidden") return;
+      if (!alive || hiddenUnder || document.visibilityState === "hidden") return;
       s.frame(now);
       raf = requestAnimationFrame(loop);
     };
     const wake = () => {
       if (!alive) return;
-      if (document.visibilityState === "hidden") {
+      if (hiddenUnder || document.visibilityState === "hidden") {
         if (raf) cancelAnimationFrame(raf);
         raf = 0;
         s.pause();
@@ -103,6 +115,10 @@
     const ro = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => s.resize());
     ro?.observe(el);
     document.addEventListener("visibilitychange", wake);
+    onCovered = (on) => {
+      hiddenUnder = on;
+      wake();
+    };
 
     void s
       .load()
@@ -119,6 +135,8 @@
       alive = false;
       if (raf) cancelAnimationFrame(raf);
       document.removeEventListener("visibilitychange", wake);
+      motion?.removeEventListener?.("change", onMotion);
+      onCovered = null;
       ro?.disconnect();
       stops.forEach((stop) => stop());
       stage = null;

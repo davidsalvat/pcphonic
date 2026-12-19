@@ -220,6 +220,27 @@ describe("director", () => {
     expect(time(true)).toBeGreaterThan(0);
   });
 
+  it("standing_with_the_phone_pocketed_keeps_the_arms_down", () => {
+    const [d, t0] = settledIn("pocket");
+    d.talking = true;
+    // Talking while standing: the arms hang (the talking clip gestures as if holding the phone).
+    expect(d.tick(t0 + 16, null).body).toBe("Idle_Loop");
+    d.go("hand", t0 + 16);
+    const frames = run(d, t0 + 16, t0 + 20_000);
+    expect(frames[frames.length - 1].body).toBe("Sitting_Talking_Loop");
+  });
+
+  it("reduced_motion_can_change_while_running", () => {
+    const [d, t0] = settledIn("hand");
+    const full = d.transitionMs("hand", "table");
+    d.reducedMotion = true;
+    expect(d.transitionMs("hand", "table")).toBeLessThan(full);
+    d.go("far", t0);
+    expect(d.tick(t0 + 16, null).scene).toBe("far");
+    d.reducedMotion = false;
+    expect(d.transitionMs("hand", "table")).toBe(full);
+  });
+
   it("reduced_motion_changes_to_far_at_once", () => {
     const [d, t0] = settledIn("hand", { reducedMotion: true });
     d.go("far", t0);

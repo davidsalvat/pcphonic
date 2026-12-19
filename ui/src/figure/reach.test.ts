@@ -7,6 +7,7 @@ import {
   followReach,
   gripsFor,
   keyPath,
+  LiveReach,
   pathDuration,
   samplePath,
   type Scene,
@@ -246,5 +247,81 @@ describe("reach", () => {
 
   it("every_key_path_stays_within_limits", () => {
     for (const from of SCENES) for (const to of SCENES) if (from !== to) checkPath(from, to);
+  });
+});
+
+describe("live reach", () => {
+  /** A 180° roll about the screen's normal over 3 s, back over 3 s, at 60 Hz in `scene`. */
+  const rollSweep = (scene: Scene) => {
+    const rig = rigForHeight(175);
+    const rest = sceneGoal(rig, scene);
+    const allowed = gripsFor(scene);
+    const live = new LiveReach(rig, rest, allowed, 0);
+    let prev: ArmPose | null = null;
+    let elbow = 0;
+    let wrist = 0;
+    let worstResidual = 0;
+    for (let i = 0; i <= 8 * 60; i++) {
+      const s = i / 60;
+      const a = s < 3 ? (s / 3) * Math.PI : s < 6 ? ((6 - s) / 3) * Math.PI : 0;
+      const pose = live.step(rig, { p: rest.p, q: mul(rest.q, fromAxisAngle([0, 0, 1], a)) }, allowed, s * 1000, 1 / 60);
+      if (prev) {
+        elbow = Math.max(elbow, len(sub(pose.elbowP, prev.elbowP)));
+        wrist = Math.max(wrist, len(sub(pose.wristP, prev.wristP)));
+      }
+      if (s > 7) worstResidual = Math.max(worstResidual, pose.residual);
+      prev = pose;
+    }
+    return { elbow, wrist, replans: live.replans, worstResidual };
+  };
+
+  for (const scene of ["ear", "hand"] as const) {
+    it(`an_upside_down_roll_keeps_the_elbow_steady_${scene}`, () => {
+      const r = rollSweep(scene);
+      expect(r.elbow).toBeLessThan(0.025);
+      expect(r.wrist).toBeLessThan(0.03);
+      expect(r.replans).toBeLessThanOrEqual(3);
+      // Back upright, the hand holds the phone again.
+      expect(r.worstResidual).toBeLessThan(10 * DEG);
+    });
+  }
+
+  it("an_upside_down_phone_is_held_by_a_turned_grip", () => {
+    const rig = rigForHeight(175);
+    for (const scene of ["ear", "hand"] as const) {
+      const rest = sceneGoal(rig, scene);
+      const goal = { p: rest.p, q: mul(rest.q, fromAxisAngle([0, 0, 1], Math.PI)) };
+      const plan = chooseReach(rig, goal, undefined, gripsFor(scene));
+      expect(solveArm(rig, goal, plan).residual).toBeLessThan(10 * DEG);
+    }
+  });
+
+  it("after_a_snap_the_drawn_arm_moves_on_from_where_it_was", () => {
+    const rig = rigForHeight(175);
+    const ear = sceneGoal(rig, "ear");
+    const hand = sceneGoal(rig, "hand");
+    const held = new LiveReach(rig, hand, gripsFor("hand"), 0);
+    const before = held.step(rig, hand, gripsFor("hand"), 0, 1 / 60);
+    // The stream snapped to a far pose: a new hold, the arm still drawn from the old one.
+    const snapped = new LiveReach(rig, ear, gripsFor("ear"), 16, before, held.plan.grip, undefined, before);
+    let prev = before;
+    for (let i = 1; i <= 60; i++) {
+      const pose = snapped.step(rig, ear, gripsFor("ear"), 16 + i * 16.7, 1 / 60);
+      expect(len(sub(pose.elbowP, prev.elbowP))).toBeLessThan(0.025);
+      prev = pose;
+    }
+    // And it gets there.
+    expect(prev.residual).toBeLessThan(10 * DEG);
+  });
+
+  it("re_plans_at_most_once_while_the_phone_stays_put", () => {
+    const rig = rigForHeight(175);
+    const rest = sceneGoal(rig, "ear");
+    const allowed = gripsFor("ear");
+    // Held as it was, then the phone turned where no hold reaches it, and kept there.
+    const live = new LiveReach(rig, rest, allowed, 0);
+    const odd = { p: rest.p, q: mul(rest.q, fromAxisAngle([1, 0, 0], 120 * DEG)) };
+    for (let i = 0; i <= 20 * 60; i++) live.step(rig, odd, allowed, (i / 60) * 1000, 1 / 60);
+    expect(live.replans).toBeLessThanOrEqual(1);
   });
 });

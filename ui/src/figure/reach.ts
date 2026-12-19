@@ -15,6 +15,7 @@
 import type { Position } from "../bridge/types";
 import {
   anglesOf,
+  armFromAngles,
   type ArmPose,
   type ArmRig,
   type Goal,
@@ -115,8 +116,8 @@ function wristFor(rig: ArmRig, h: Quat, palm: Vec3): Vec3 {
 
 /** The grips that suit a scene (the renderer passes them to `chooseReach`). */
 export function gripsFor(scene: Scene): readonly GripId[] {
-  if (scene === "ear") return ["ear"];
-  if (scene === "hand") return ["portrait", "landscape"];
+  if (scene === "ear") return ["ear", "earTurned"];
+  if (scene === "hand") return ["portrait", "landscape", "portraitTurned"];
   return ["portrait"];
 }
 
@@ -217,6 +218,24 @@ export function chooseReach(
   allowed: readonly GripId[] = GRIP_IDS,
   prevGrip?: GripId,
 ): ReachPlan {
+  const search = searchReach(rig, goal, prev, allowed, prevGrip);
+  for (;;) {
+    const r = search.next();
+    if (r.done) return r.value;
+  }
+}
+
+/**
+ * `chooseReach` a step at a time: it yields after each trial pose (about 200 in all), so a
+ * search while the hand follows the phone can be spread over frames.
+ */
+export function* searchReach(
+  rig: ArmRig,
+  goal: Goal,
+  prev?: ArmPose,
+  allowed: readonly GripId[] = GRIP_IDS,
+  prevGrip?: GripId,
+): Generator<void, ReachPlan, void> {
   let best = settledPlan(allowed[0] ?? "portrait", 0);
   let bestCost = Number.POSITIVE_INFINITY;
   const costAt = (grip: GripId, swivel: number) => {
@@ -233,6 +252,7 @@ export function chooseReach(
         bestCost = c;
         best = settledPlan(grip, s);
       }
+      yield;
     }
   }
   scanning = false;
@@ -247,6 +267,7 @@ export function chooseReach(
   let fa = costAt(best.grip, a);
   let fb = costAt(best.grip, b);
   for (let i = 0; i < 24; i++) {
+    yield;
     if (fa < fb) {
       hi = b;
       b = a;
@@ -290,6 +311,163 @@ export function followReach(rig: ArmRig, plan: ReachPlan, target: ReachPlan, dt:
     }
   }
   return { swivel, swivelVel, grip, from, mix, mixVel };
+}
+
+// ---- following the live phone ----------------------------------------------------------
+
+/**
+ * When the hand may look for a new reach while following the phone: it has stayed far from what
+ * the phone needs (`residual`, `gap`) for `holdMs`, at least `coolMs` after the last look,
+ * and the phone has turned `turn` since then (a phone kept still is looked at once). The new
+ * reach is taken only when it costs at most `better` of the current one.
+ */
+const REPLAN = { residual: 20 * DEG, gap: 0.01, holdMs: 300, coolMs: 400, turn: 20 * DEG, better: 0.8 };
+/**
+ * The fastest the elbow and the wrist move while following the phone (m/s): where the phone
+ * asks for more (a hold it cannot keep, a joint at its limit), the arm catches up over a few
+ * frames instead of jumping.
+ */
+const LIVE_SPEED = { elbow: 1.2, wrist: 1.6 };
+
+/**
+ * The hand following the live phone: the reach chosen when the hold starts, moved by springs
+ * toward a new one only when that is clearly better (`REPLAN`), and the arm solved each frame
+ * from the last (it glides, never flips).
+ */
+export class LiveReach {
+  plan: ReachPlan;
+  target: ReachPlan;
+  prev: ArmPose | null = null;
+  /** New reaches taken since the hold started. */
+  replans = 0;
+  private badSince: number | null = null;
+  private shown: ArmPose | null;
+  private search: { steps: Generator<void, ReachPlan, void>; goal: Goal; pose: ArmPose } | null = null;
+  private lookedAt: number;
+  /** How far the phone has turned since the last look (radians, summed frame to frame). */
+  private turned = 0;
+  private lastQ: Quat;
+
+  /**
+   * `initial`: the reach to start from when one is known (the end of the key-pose path that led
+   * here); otherwise one is chosen for `goal` (a few milliseconds). `shown`: the arm drawn
+   * until now, when this hold replaces another (a snap): the solver starts afresh, but the
+   * drawn arm still moves from there at `LIVE_SPEED`.
+   */
+  constructor(
+    rig: ArmRig,
+    goal: Goal,
+    allowed: readonly GripId[],
+    nowMs: number,
+    prev?: ArmPose,
+    prevGrip?: GripId,
+    initial?: ReachPlan,
+    shown?: ArmPose,
+  ) {
+    this.shown = shown ?? null;
+    this.plan = initial ?? chooseReach(rig, goal, prev, allowed, prevGrip);
+    this.target = this.plan;
+    this.lookedAt = nowMs;
+    this.lastQ = goal.q;
+  }
+
+  /** The arm for this frame's goal (`dt` seconds after the last). */
+  step(rig: ArmRig, goal: Goal, allowed: readonly GripId[], nowMs: number, dt: number): ArmPose {
+    const t = this.target;
+    const settled = this.plan.grip === t.grip && this.plan.swivel === t.swivel && this.plan.from === null && this.plan.swivelVel === 0;
+    if (this.prev && !settled) this.plan = followReach(rig, this.plan, t, dt);
+    const solved = solveArm(rig, goal, this.plan, this.prev ?? undefined, dt);
+    const from = this.prev ?? this.shown;
+    this.shown = null;
+    const pose = from ? limitSpeed(rig, from, solved, dt) : solved;
+    this.prev = pose;
+    this.turned += quatTurn(goal.q, this.lastQ);
+    this.lastQ = goal.q;
+    const bad = solved.residual > REPLAN.residual || solved.gap > REPLAN.gap;
+    if (!bad) this.badSince = null;
+    else if (this.badSince === null) this.badSince = nowMs;
+    else if (
+      nowMs - this.badSince > REPLAN.holdMs &&
+      nowMs - this.lookedAt > REPLAN.coolMs &&
+      this.turned > REPLAN.turn
+    ) {
+      this.lookedAt = nowMs;
+      this.turned = 0;
+      this.badSince = null;
+      this.search = { steps: searchReach(rig, goal, pose, allowed, this.target.grip), goal, pose };
+    }
+    // A look in progress: a slice of it per frame (`SEARCH_STEPS`), so no frame pays for all.
+    if (this.search) {
+      const look = this.search;
+      for (let i = 0; i < SEARCH_STEPS; i++) {
+        const r = look.steps.next();
+        if (!r.done) continue;
+        this.search = null;
+        if (clearlyBetter(rig, look.goal, this.target, r.value, look.pose)) {
+          this.target = r.value;
+          this.replans++;
+        }
+        break;
+      }
+    }
+    return pose;
+  }
+}
+
+/**
+ * `next` held to `LIVE_SPEED` from `prev` (`dt` seconds before): the joint angles part way,
+ * with the solver's residual and gap (what the phone asks for, not what is drawn).
+ */
+function limitSpeed(rig: ArmRig, prev: ArmPose, next: ArmPose, dt: number): ArmPose {
+  const over = Math.max(
+    len(sub(next.elbowP, prev.elbowP)) / (LIVE_SPEED.elbow * dt),
+    len(sub(next.wristP, prev.wristP)) / (LIVE_SPEED.wrist * dt),
+  );
+  if (over <= 1) return next;
+  let k = 1 / over;
+  let pose = armFromAngles(rig, blendAngles(prev, next, k));
+  // The angles move the joints nearly in proportion; once more if not.
+  for (let i = 0; i < 3; i++) {
+    const o = Math.max(
+      len(sub(pose.elbowP, prev.elbowP)) / (LIVE_SPEED.elbow * dt),
+      len(sub(pose.wristP, prev.wristP)) / (LIVE_SPEED.wrist * dt),
+    );
+    if (o <= 1) break;
+    k /= o;
+    pose = armFromAngles(rig, blendAngles(prev, next, k));
+  }
+  return { ...pose, residual: next.residual, gap: next.gap };
+}
+
+/** Joint angles part way (`t` 0-1) from `a` to `b`, the turning ones the short way. */
+export function blendAngles(a: JointAngles, b: JointAngles, t: number): JointAngles {
+  const l = (x: number, y: number) => x + (y - x) * t;
+  return {
+    elev: l(a.elev, b.elev),
+    azim: l(a.azim, nearAngle(b.azim, a.azim)),
+    humeral: l(a.humeral, nearAngle(b.humeral, a.humeral)),
+    elbow: l(a.elbow, b.elbow),
+    twist: l(a.twist, b.twist),
+    flex: l(a.flex, b.flex),
+    dev: l(a.dev, b.dev),
+  };
+}
+
+/** Trial poses of a look per frame (the whole search is about 200: ~12 frames). */
+const SEARCH_STEPS = 16;
+
+/** Whether reach `next` for `goal` costs clearly less than holding `current`. */
+function clearlyBetter(rig: ArmRig, goal: Goal, current: ReachPlan, next: ReachPlan, pose: ArmPose): boolean {
+  if (next.grip === current.grip && Math.abs(wrapAngle(next.swivel - current.swivel)) < 5 * DEG) return false;
+  const cost = (p: ReachPlan) =>
+    reachCost(rig, solveWith(rig, goal, settledPlan(p.grip, p.swivel), undefined, COLD_ITERS), p.grip, pose, current.grip);
+  return cost(next) < REPLAN.better * cost(current);
+}
+
+/** The angle between two rotations (radians). */
+function quatTurn(a: Quat, b: Quat): number {
+  const d = Math.abs(a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3]);
+  return 2 * Math.acos(Math.min(1, d));
 }
 
 // ---- key poses between scenes -----------------------------------------------------------

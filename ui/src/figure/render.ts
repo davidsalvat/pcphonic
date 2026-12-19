@@ -10,16 +10,14 @@
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import {
-  anglesOf,
   armFromAngles,
   type ArmPose,
   type ArmRig,
   type Goal,
-  type JointAngles,
   pocketPose,
   type ReachPlan,
   rigForHeight,
-  solveArm,
+  settledPlan,
   planCurl,
 } from "./arm";
 import { type BoneSample, type BoneTransform, type Capsule, fitCapsules, type Push, phonePoints, pushOut, updateCapsules } from "./capsules";
@@ -28,9 +26,9 @@ import { blendCurl, type FingerCurl, FINGERS, type GripId, handPoints } from "./
 import { type Quat, type Vec3, yawOf } from "./orient";
 import type { PhoneBox } from "./phone";
 import {
-  chooseReach,
-  followReach,
+  blendAngles,
   gripsFor,
+  LiveReach,
   keyPath,
   type KeyPose,
   pathDuration,
@@ -38,13 +36,14 @@ import {
   type Scene,
   sceneGoal,
 } from "./reach";
-import { buildRoom, riseCamera, type Room, SKIN } from "./scenes";
+import type { Palette } from "./palette";
+import { buildRoom, riseCamera, type Room } from "./scenes";
 import { springStep } from "./spring";
 import { add, conj, fromTo, mul, nearAngle, normalize, rotate, slerp, sub, unit } from "./vec";
 
-const PHONE_FILL = new THREE.Color("#F28A3C");
-const PHONE_ISLAND = new THREE.Color("#D9772F");
-const PHONE_SCREEN = new THREE.Color("#7A3D14");
+/** The phone's camera island and its (dark) screen: the accent, darker. */
+const PHONE_ISLAND_SHADE = 0.9;
+const PHONE_SCREEN_SHADE = 0.5;
 
 /** Bone names as three.js keeps them (dots removed from the glTF names). */
 const bone = (name: string) => THREE.PropertyBinding.sanitizeNodeName(name);
@@ -79,7 +78,10 @@ const RIG_CAPSULES: Record<string, string> = {
 /** How far the person steps back from the desk when standing (m). */
 const STEP_BACK = 0.3;
 /** The share of the pocketed phone's length out of the trousers: its top edge. */
-const POCKET_SHOWN = 0.2;
+const POCKET_SHOWN = 0.28;
+/** The glow of the pocketed phone, against the one in the hand (the mockup's). */
+const POCKET_GLOW = 0.25;
+const UP_V = new THREE.Vector3(0, 1, 0);
 /** How far the chair rolls back, and how far the standing person turns to the right. */
 const CHAIR_BACK = 0.55;
 const STAND_TURN = (-35 * Math.PI) / 180;
@@ -156,14 +158,10 @@ interface Body {
 /** The live arm: the reach plan followed, and when it last needed to be chosen again. */
 interface Live {
   scene: Scene;
-  plan: ReachPlan;
-  target: ReachPlan;
-  prev: ArmPose | null;
+  reach: LiveReach;
   push: Push | undefined;
   shown: Vec3;
   shownVel: Vec3;
-  badSince: number | null;
-  plannedAt: number;
 }
 
 /** What the current key-pose path needs, computed when it starts. */
@@ -212,6 +210,15 @@ export class FigureRenderer {
   private readonly phoneIsland: THREE.Mesh;
   private readonly phoneScreen: THREE.Mesh;
   private readonly glow: THREE.Sprite;
+  /**
+   * In the pocket the phone is drawn over the person, cut at the pocket's lip (`lip`): one
+   * clean shape with its own outline and the lip's line across it, not the bits of it that
+   * poke through the trousers.
+   */
+  private readonly lip = new THREE.Plane();
+  private readonly phoneLines: THREE.LineSegments;
+  private readonly lipLine: THREE.LineSegments;
+  private pocketDrawn = false;
 
   private body: Body | null = null;
   private seatedZ = 0;
@@ -236,7 +243,12 @@ export class FigureRenderer {
   private readonly boneWorld = new Map<string, BoneTransform>();
   private readonly hiddenForEdges: THREE.Object3D[] = [];
 
-  private constructor(gltf: { scene: THREE.Object3D; animations: THREE.AnimationClip[] }, lineColour: string) {
+  private readonly palette: Palette;
+
+  private constructor(gltf: { scene: THREE.Object3D; animations: THREE.AnimationClip[] }, palette: Palette) {
+    this.palette = palette;
+    const lineColour = palette.line;
+    const accent = new THREE.Color(palette.accent);
     this.gl = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: "high-performance" });
     this.gl.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.gl.setClearColor(0x000000, 0);
@@ -266,7 +278,7 @@ export class FigureRenderer {
 
     // The person.
     this.model = gltf.scene;
-    this.personMat = new THREE.MeshBasicMaterial({ color: SKIN, transparent: true, opacity: 1 });
+    this.personMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(palette.skin), transparent: true, opacity: 1 });
     this.model.traverse((o) => {
       const sk = o as THREE.SkinnedMesh;
       if (sk.isSkinnedMesh) {
@@ -291,16 +303,17 @@ export class FigureRenderer {
     for (let i = 0; i < this.driven.length; i++) this.clipLocal.push(new THREE.Quaternion());
 
     // The phone: orange body, darker camera island on the back, the screen, a soft glow.
-    this.phoneBody = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial({ color: PHONE_FILL }));
-    this.phoneIsland = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial({ color: PHONE_ISLAND }));
-    this.phoneScreen = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({ color: PHONE_SCREEN }));
+    this.phoneBody = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial({ color: accent }));
+    this.phoneIsland = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial({ color: accent.clone().multiplyScalar(PHONE_ISLAND_SHADE) }));
+    this.phoneScreen = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({ color: accent.clone().multiplyScalar(PHONE_SCREEN_SHADE) }));
     const glowCanvas = document.createElement("canvas");
     glowCanvas.width = glowCanvas.height = 64;
     const g = glowCanvas.getContext("2d");
     if (g) {
       const grad = g.createRadialGradient(32, 32, 0, 32, 32, 32);
-      grad.addColorStop(0, "rgba(242,138,60,.5)");
-      grad.addColorStop(1, "rgba(242,138,60,0)");
+      const [r, gg, b] = [accent.r, accent.g, accent.b].map((x) => Math.round(x * 255));
+      grad.addColorStop(0, `rgba(${r},${gg},${b},.5)`);
+      grad.addColorStop(1, `rgba(${r},${gg},${b},0)`);
       g.fillStyle = grad;
       g.fillRect(0, 0, 64, 64);
     }
@@ -309,16 +322,30 @@ export class FigureRenderer {
     );
     this.glow.renderOrder = 1;
     this.glow.scale.set(0.38, 0.38, 1);
-    this.phone.add(this.phoneBody, this.phoneIsland, this.phoneScreen, this.glow);
+    const lineMat = () => new THREE.LineBasicMaterial({ color: new THREE.Color(lineColour), depthTest: false, transparent: true });
+    this.phoneLines = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.BoxGeometry(1, 1, 1)), lineMat());
+    (this.phoneLines.material as THREE.LineBasicMaterial).clippingPlanes = [this.lip];
+    this.lipLine = new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(-0.5, 0, 0), new THREE.Vector3(0.5, 0, 0)]), lineMat());
+    this.phoneLines.visible = this.lipLine.visible = false;
+    this.gl.localClippingEnabled = true;
+    this.lip.set(UP_V, 1e6);
+    for (const m of [this.phoneBody, this.phoneIsland, this.phoneScreen]) (m.material as THREE.MeshBasicMaterial).clippingPlanes = [this.lip];
+    this.phone.add(this.phoneBody, this.phoneIsland, this.phoneScreen, this.glow, this.phoneLines, this.lipLine);
     this.scene.add(this.phone);
 
     this.placeModel();
+
+    // Every shader now, the pocket's lines included, not in the first frame that needs one.
+    this.phoneLines.visible = this.lipLine.visible = true;
+    this.gl.compile(this.scene, this.camera);
+    this.gl.compile(this.edgeScene, this.edgeCam);
+    this.phoneLines.visible = this.lipLine.visible = false;
   }
 
   /** Loads the person and builds the renderer. */
-  static async create(url: string, lineColour: string): Promise<FigureRenderer> {
+  static async create(url: string, palette: Palette): Promise<FigureRenderer> {
     const gltf = await new GLTFLoader().loadAsync(url);
-    return new FigureRenderer(gltf, lineColour);
+    return new FigureRenderer(gltf, palette);
   }
 
   private need(name: string): THREE.Bone {
@@ -360,7 +387,14 @@ export class FigureRenderer {
   setBody(heightCm: number, box: PhoneBox): void {
     if (this.body && this.body.heightCm === heightCm && sameBox(this.body.box, box)) return;
     if (this.body) {
-      this.scene.remove(this.body.room.desk, this.body.room.nook);
+      // The old room goes, with its geometry and materials (a new height builds a new one).
+      for (const o of [this.body.room.desk, this.body.room.nook]) {
+        this.scene.remove(o);
+        disposeTree(o);
+      }
+      this.hiddenForEdges.length = 0;
+      this.live = null;
+      this.path = null;
     }
     // Size: standing, the person is `heightCm` tall (uniform scale: the arm's IK and the
     // capsules are rigid, a non-uniform scale would skew them).
@@ -379,7 +413,7 @@ export class FigureRenderer {
     // Seated: the pose everything is measured in.
     this.settle("Sitting_Idle_Loop", 0);
     const hip = this.need(B.hips).getWorldPosition(new THREE.Vector3());
-    const room = buildRoom({ hip, heightM: heightCm / 100 });
+    const room = buildRoom({ hip, heightM: heightCm / 100 }, this.palette);
     this.scene.add(room.desk, room.nook);
     for (const o of room.noEdge) this.hiddenForEdges.push(o);
 
@@ -460,6 +494,12 @@ export class FigureRenderer {
     this.path = null;
     this.lastAttach = null;
     this.setPhoneSize(box);
+    // The key poses are solved once per person: now, not in the first frame of a change.
+    keyPath("table", "hand", rig);
+    // One unseen frame (the GPU's first draw of the skinned person is slow), drawn over by the
+    // first real one.
+    this.canvas.style.opacity = "0";
+    this.draw(1);
   }
 
   /** Path length between two scenes for this person (seconds), for the director. */
@@ -602,6 +642,21 @@ export class FigureRenderer {
     this.phoneIsland.position.set(box.w / 2 - 0.08 * box.w - isl / 2, box.h / 2 - 0.08 * box.w - isl / 2, -box.d / 2 - 0.00075);
     this.phoneScreen.scale.set(box.w - 0.003, box.h - 0.003, 1);
     this.phoneScreen.position.z = box.d / 2 + 0.0006;
+    this.phoneLines.scale.set(box.w, box.h, box.d);
+    // The lip across the phone's back (outward in the pocket), a little wider than the phone.
+    this.lipLine.scale.set(1.5 * box.w, 1, 1);
+    this.lipLine.position.set(0, box.h / 2 - POCKET_SHOWN * box.h, -box.d / 2 - 0.0005);
+  }
+
+  /** Draws the phone in the pocket (over the person, cut at the lip) or as any other object. */
+  private setPocketDrawing(on: boolean): void {
+    if (this.pocketDrawn === on) return;
+    this.pocketDrawn = on;
+    // Depth testing is render state (no shader rebuild); the cut is always there, out of the
+    // way unless pocketed, so the shaders never change mid-run.
+    for (const m of [this.phoneBody, this.phoneIsland, this.phoneScreen]) (m.material as THREE.MeshBasicMaterial).depthTest = !on;
+    if (!on) this.lip.set(UP_V, 1e6);
+    this.phoneLines.visible = this.lipLine.visible = on;
   }
 
   resize(width: number, height: number): void {
@@ -664,7 +719,7 @@ export class FigureRenderer {
       const keyAngles = samplePath(cache.keys, arm.pathT);
       const keyCurl = blendCurl(cache.curlA, cache.curlB, smooth(s));
       if (pose && arm.live < 1) {
-        pose = armFromAngles(body.rig, mixAngles(keyAngles, pose, arm.live));
+        pose = armFromAngles(body.rig, blendAngles(keyAngles, pose, arm.live));
         curl = blendCurl(keyCurl, curl, arm.live);
       } else if (!pose) {
         pose = armFromAngles(body.rig, keyAngles);
@@ -677,7 +732,15 @@ export class FigureRenderer {
     this.lastAttach = state.phoneAttach;
     this.phone.visible = state.phoneVisible;
     // No glow through the trousers: in the pocket the phone shows only by its top edge.
-    (this.glow.material as THREE.SpriteMaterial).opacity = state.phoneAttach === "pocket" ? 0 : glow;
+    const pocketed = state.phoneAttach === "pocket";
+    this.setPocketDrawing(pocketed);
+    if (pocketed) {
+      // The lip: across the phone, `POCKET_SHOWN` of it below its top; only the top is drawn.
+      const top = this.v1.set(0, 1, 0).applyQuaternion(this.phone.quaternion);
+      const at = this.v2.copy(top).multiplyScalar(this.phoneLines.scale.y * (0.5 - POCKET_SHOWN)).add(this.phone.position);
+      this.lip.setFromNormalAndCoplanarPoint(top, at);
+    }
+    (this.glow.material as THREE.SpriteMaterial).opacity = pocketed ? POCKET_GLOW * glow : glow;
 
     // The places.
     body.room.desk.visible = state.room === "desk";
@@ -757,17 +820,16 @@ export class FigureRenderer {
     const push = pushOut(body.points, body.box, { p, q }, body.capsules, exclude, live?.push);
     if (!live || fresh || state.snapped) {
       const goal = { p: add(p, push.t), q };
-      const plan = chooseReach(rig, goal, live?.prev ?? undefined, gripsFor(scene), live?.plan.grip ?? keyGripOf(scene));
+      const prev = live?.reach.prev ?? undefined;
+      const grip = live?.reach.plan.grip ?? keyGripOf(scene);
+      // A snap in the same scene: the drawn arm moves on from where it is (never jumps).
+      const shown = live && !fresh ? prev : undefined;
       live = {
         scene,
-        plan,
-        target: plan,
-        prev: null,
+        reach: new LiveReach(rig, goal, gripsFor(scene), this.nowMs, prev, grip, this.pathEndPlan(scene, state.snapped), shown),
         push,
         shown: [...push.t],
         shownVel: [0, 0, 0],
-        badSince: null,
-        plannedAt: this.nowMs,
       };
       this.live = live;
     } else {
@@ -779,19 +841,22 @@ export class FigureRenderer {
       }
     }
     const goal: Goal = { p: add(p, live.shown), q };
-    live.plan = live.prev ? followLive(rig, live.plan, live.target, dt) : live.plan;
-    const pose = solveArm(rig, goal, live.plan, live.prev ?? undefined, dt);
-    live.prev = pose;
-    // A new reach when the hand stays far from what the phone needs (re-plan, never mid-grip).
-    const bad = pose.residual > (20 * Math.PI) / 180 || pose.gap > 0.01;
-    if (!bad) live.badSince = null;
-    else if (live.badSince === null) live.badSince = this.nowMs;
-    else if (this.nowMs - live.badSince > 300 && this.nowMs - live.plannedAt > 1000) {
-      live.target = chooseReach(rig, goal, pose, gripsFor(scene), live.plan.grip);
-      live.plannedAt = this.nowMs;
-      live.badSince = null;
-    }
-    return { goal, pose, curl: planCurl(rig, live.plan) };
+    // The hand follows; a new reach only when clearly better, and never twice for a still phone.
+    const pose = live.reach.step(rig, goal, gripsFor(scene), this.nowMs, dt);
+    return { goal, pose, curl: planCurl(rig, live.reach.plan) };
+  }
+
+  /**
+   * The reach at the end of the key-pose path into `scene` (the hold starts there, no search
+   * at the start of a change); none after a snap or without such a path.
+   */
+  private pathEndPlan(scene: Scene, snapped: boolean): ReachPlan | undefined {
+    if (snapped || !this.body) return undefined;
+    // After a cut (no path into it): the scene's own key pose (solved once per person).
+    const keys = this.path?.key.endsWith(`>${scene}`) ? this.path.keys : keyPath("table", scene, this.body.rig);
+    const end = keys[keys.length - 1];
+    if (!end?.grip) return undefined;
+    return settledPlan(end.grip, armFromAngles(this.body.rig, end.angles).swivel);
   }
 
   /** The key-pose path between two scenes, and the phone's hold at both ends. */
@@ -802,7 +867,7 @@ export class FigureRenderer {
     const held = (s: Scene) => s === "hand" || s === "ear";
     const gripA = keys[0]?.grip ?? null;
     const gripB = keys[keys.length - 1]?.grip ?? null;
-    const curlA = held(from) && this.live ? planCurl(body.rig, this.live.plan) : gripA ? body.rig.grips[gripA] : body.openCurl;
+    const curlA = held(from) && this.live ? planCurl(body.rig, this.live.reach.plan) : gripA ? body.rig.grips[gripA] : body.openCurl;
     this.path = {
       key,
       keys,
@@ -895,7 +960,7 @@ export class FigureRenderer {
         let rel: Pose;
         if (state.arm.path && p) {
           const s = p.seconds > 0 ? Math.min(1, state.arm.pathT / p.seconds) : 1;
-          const relA = p.relA ?? (this.live ? planCurl(rig, this.live.plan).phone : rig.grips.portrait.phone);
+          const relA = p.relA ?? (this.live ? planCurl(rig, this.live.reach.plan).phone : rig.grips.portrait.phone);
           const relB = p.gripB ? rig.grips[p.gripB].phone : relA;
           rel = mixPose(relA, relB, smooth(s / 0.4));
           if (!p.gripB) {
@@ -910,7 +975,7 @@ export class FigureRenderer {
             rel = mixPose(relA, relEnd, smooth((s - 0.6) / 0.4));
           }
         } else {
-          rel = this.live ? planCurl(rig, this.live.plan).phone : rig.grips.portrait.phone;
+          rel = this.live ? planCurl(rig, this.live.reach.plan).phone : rig.grips.portrait.phone;
         }
         pose = compose(hand, rel);
         if (liveGoal && state.arm.live > 0) pose = mixPose(pose, liveGoal, state.arm.live);
@@ -968,6 +1033,8 @@ export class FigureRenderer {
     }
     const modelShown = this.model.visible;
     if (personAlpha < 0.5) this.model.visible = false;
+    const phoneShown = this.phone.visible;
+    if (this.pocketDrawn) this.phone.visible = false;
     this.scene.overrideMaterial = this.normalMat;
     gl.setRenderTarget(this.normalTarget);
     gl.setClearColor(0x000000, 0);
@@ -981,21 +1048,49 @@ export class FigureRenderer {
     gl.render(this.scene, this.camera);
     gl.autoClear = false;
     gl.render(this.edgeScene, this.edgeCam);
+    // In the pocket: the phone last, over everything, cut at the lip.
+    this.phone.visible = phoneShown;
+    if (this.pocketDrawn && phoneShown) gl.render(this.phone, this.camera);
     gl.autoClear = true;
   }
 
+  /**
+   * Frees everything: the scene's geometries, materials and textures (the glow's canvas
+   * texture), the person's material, the lines' pass and its depth texture, and the context
+   * itself (pairing unmounts and remounts the figure: contexts must not pile up).
+   */
   dispose(): void {
     this.mixer.stopAllAction();
+    this.mixer.uncacheRoot(this.model);
+    for (const sk of this.skins) sk.skeleton.dispose();
+    disposeTree(this.scene);
+    disposeTree(this.edgeScene);
+    this.personMat.dispose();
+    this.normalMat.dispose();
+    this.edgeMat.dispose();
+    this.normalTarget.depthTexture?.dispose();
     this.normalTarget.dispose();
+    this.gl.renderLists.dispose();
+    this.gl.forceContextLoss();
     this.gl.dispose();
-    this.scene.traverse((o) => {
-      const m = o as THREE.Mesh;
-      if (m.isMesh) m.geometry.dispose();
-    });
   }
 }
 
 // ---- helpers ------------------------------------------------------------------------------
+
+/** Frees the GPU side of everything under `root`: geometries, materials and their textures. */
+function disposeTree(root: THREE.Object3D): void {
+  root.traverse((o) => {
+    const m = o as THREE.Mesh;
+    if (!m.geometry && !m.material) return;
+    m.geometry?.dispose();
+    const mats = Array.isArray(m.material) ? m.material : m.material ? [m.material] : [];
+    for (const mat of mats) {
+      for (const v of Object.values(mat)) if (v instanceof THREE.Texture) v.dispose();
+      mat.dispose();
+    }
+  });
+}
 
 const len3 = (a: Vec3) => Math.hypot(a[0], a[1], a[2]);
 const dot3 = (a: Vec3, b: Vec3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -1029,26 +1124,7 @@ function keyGripOf(scene: Scene): GripId {
   return scene === "ear" ? "ear" : "portrait";
 }
 
-/** The plan moved toward its target (springs); unchanged when they agree. */
-function followLive(rig: ArmRig, plan: ReachPlan, target: ReachPlan, dt: number): ReachPlan {
-  if (plan.grip === target.grip && plan.swivel === target.swivel && plan.from === null && plan.swivelVel === 0) return plan;
-  return followReach(rig, plan, target, dt);
-}
 
-/** Joint angles between a key pose and the live arm (`t` 1: the live one), the short way. */
-function mixAngles(a: JointAngles, b: JointAngles, t: number): JointAngles {
-  const l = (x: number, y: number) => x + (y - x) * t;
-  const bb = anglesOf(b);
-  return {
-    elev: l(a.elev, bb.elev),
-    azim: l(a.azim, nearAngle(bb.azim, a.azim)),
-    humeral: l(a.humeral, nearAngle(bb.humeral, a.humeral)),
-    elbow: l(a.elbow, bb.elbow),
-    twist: l(a.twist, bb.twist),
-    flex: l(a.flex, bb.flex),
-    dev: l(a.dev, bb.dev),
-  };
-}
 
 /**
  * The phone lying on a surface at `spot` with orientation `q` (as-is): its lowest point on the

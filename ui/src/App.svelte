@@ -25,7 +25,7 @@
 </script>
 
 {#snippet figure(scene: WindowView["scene"])}
-  <Figure {bridge} {scene} heightCm={$prefs.heightCm} />
+  <Figure {bridge} {scene} heightCm={$prefs.heightCm} covered={settingsOpen} />
 {/snippet}
 
 <div class="app">

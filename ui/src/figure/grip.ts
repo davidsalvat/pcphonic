@@ -16,8 +16,18 @@ import type { Quat, Vec3 } from "./orient";
 import type { PhoneBox } from "./phone";
 import { add, clamp, conj, fromBasis, lerp, lerp3, mul, rotate, rotX, rotY, rotZ, scale, slerp, sub } from "./vec";
 
-export type GripId = "portrait" | "landscape" | "ear";
-export const GRIP_IDS: readonly GripId[] = ["portrait", "landscape", "ear"];
+/**
+ * The holds. `portraitTurned` and `earTurned` are the same hands with the phone turned end for
+ * end in them (upside down): a phone rolled half a turn is held, not chased round by the wrist.
+ */
+export type GripId = "portrait" | "landscape" | "ear" | "portraitTurned" | "earTurned";
+export const GRIP_IDS: readonly GripId[] = ["portrait", "landscape", "ear", "portraitTurned", "earTurned"];
+/** The holds fitted from a spec (the turned ones are these with the phone turned). */
+export type FittedGripId = "portrait" | "landscape" | "ear";
+/** The hold a turned grip is turned from (itself for the others). */
+export function baseGrip(id: GripId): FittedGripId {
+  return id === "portraitTurned" ? "portrait" : id === "earTurned" ? "ear" : id;
+}
 
 export type Finger = "index" | "middle" | "ring" | "pinky";
 export const FINGERS: readonly Finger[] = ["index", "middle", "ring", "pinky"];
@@ -101,7 +111,7 @@ const DEG = Math.PI / 180;
 // the face to the ear or turning it sideways: fingers around the phone's −X edge (the left one
 // seen from the screen), thumb along the +X edge pointing to the top. Only where the hand sits
 // along the phone and how far it is turned differ.
-export const GRIP_SPECS: Readonly<Record<GripId, Readonly<GripSpec>>> = {
+export const GRIP_SPECS: Readonly<Record<FittedGripId, Readonly<GripSpec>>> = {
   // Upright in front of the face: the phone resting in the palm, wrist below its lower half,
   // fingers up the back and around the left edge, the thumb up the right edge. Turned this far
   // the forearm holds it with 25° of supination to spare and the wrist near the middle of its
@@ -294,7 +304,9 @@ const DIP_RATIO = 0.75;
 const SKIN_GIVE = 0.001;
 
 /** Fits the finger and thumb curls of grip `id` (or of spec `s`) to a hand and a phone. */
-export function fitGrip(hand: HandDims, box: PhoneBox, id: GripId, s: GripSpec = GRIP_SPECS[id]): FingerCurl {
+export function fitGrip(hand: HandDims, box: PhoneBox, id: GripId, s: GripSpec = GRIP_SPECS[baseGrip(id)]): FingerCurl {
+  const base = baseGrip(id);
+  if (base !== id) return turned(fitGrip(hand, box, base, s));
   const phone = placePhone(hand, box, s);
   const toPhone = (x: Vec3) => rotate(conj(phone.q), sub(x, phone.p));
   // How far a bone line enters the phone (with its radius), sampled along each bone.
@@ -360,7 +372,17 @@ export function fitGrip(hand: HandDims, box: PhoneBox, id: GripId, s: GripSpec =
 
 /** Every grip fitted to a hand and a phone. */
 export function fitGrips(hand: HandDims, box: PhoneBox): Record<GripId, FingerCurl> {
-  return { portrait: fitGrip(hand, box, "portrait"), landscape: fitGrip(hand, box, "landscape"), ear: fitGrip(hand, box, "ear") };
+  const portrait = fitGrip(hand, box, "portrait");
+  const ear = fitGrip(hand, box, "ear");
+  return { portrait, landscape: fitGrip(hand, box, "landscape"), ear, portraitTurned: turned(portrait), earTurned: turned(ear) };
+}
+
+/**
+ * A grip with the phone turned end for end about its screen's normal: the box fills the same
+ * space, so every finger stays where it is.
+ */
+function turned(c: FingerCurl): FingerCurl {
+  return { ...c, phone: { p: [...c.phone.p], q: mul(c.phone.q, rotZ(Math.PI)) } };
 }
 
 let defaults: Record<GripId, FingerCurl> | null = null;

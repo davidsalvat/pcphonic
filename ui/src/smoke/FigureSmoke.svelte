@@ -4,6 +4,7 @@
   import type { Position } from "../bridge/types";
   import type { FrameState } from "../figure/director";
   import { phoneBox } from "../figure/phone";
+  import { readPalette } from "../figure/palette";
   import { Stage } from "../figure/stage";
   import { type PoseScript, scriptedPose } from "./figure";
 
@@ -23,8 +24,8 @@
 
   onMount(() => {
     const el = host as HTMLDivElement;
-    const stage = new Stage(el, { reducedMotion: params.has("reduced"), lineColour: "#c9d6e3" });
-    stage.talking = true;
+    const stage = new Stage(el, { reducedMotion: params.has("reduced"), palette: readPalette(el) });
+    stage.talking = !params.has("quiet");
     let scene: Position = from === "tour" ? "hand" : from;
     const feed = (t: number) => {
       const p = scriptedPose(script, scene, t);
@@ -38,6 +39,34 @@
       stage.xray = params.has("xray");
       stage.syncTiming = params.has("finish");
       stage.resize();
+      if (params.has("bench")) {
+        // Frame cost without requestAnimationFrame: every scene change in turn, each frame
+        // drawn and waited for on the GPU (gl.finish), 60 Hz steps of scene time.
+        stage.syncTiming = true;
+        const times: number[] = [];
+        const slow: string[] = [];
+        let t = 0;
+        stage.go(scene, t);
+        for (const next of [...TOUR, ...TOUR]) {
+          stage.go(next, t);
+          const end = t + 5000;
+          for (; t < end; t += FRAME) {
+            feed(t);
+            const a = performance.now();
+            const fs = stage.frame(t);
+            const ms = performance.now() - a;
+            times.push(ms);
+            if (ms > 4) slow.push(`${Math.round(t)}:${ms.toFixed(1)}:${fs?.scene}:${fs?.clip}:${fs?.arm.live.toFixed(2)}`);
+          }
+          scene = next;
+        }
+        const sorted = [...times].sort((a, b) => a - b);
+        const avg = times.reduce((a, b) => a + b, 0) / times.length;
+        const q = (f: number) => sorted[Math.floor(sorted.length * f)].toFixed(2);
+        readout = `bench frames=${times.length} avg ${avg.toFixed(2)} ms, p95 ${q(0.95)} ms, p99 ${q(0.99)} ms, max ${sorted[sorted.length - 1].toFixed(2)} ms, over 4 ms ${times.filter((x) => x > 4).length} ${slow.join(" ")}`;
+        document.title = "figure-ready";
+        return;
+      }
       if (!live) {
         // Fast-forward: settle, ask for the change, stop at the fraction asked.
         let t = 0;

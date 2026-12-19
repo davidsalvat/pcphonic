@@ -7,12 +7,7 @@
 
 import * as THREE from "three";
 import type { View } from "./director";
-
-/** Flat fill colours of the drawing (the lines are `--figure`). */
-export const FILL = new THREE.Color("#24354A");
-export const FILL2 = new THREE.Color("#2C3F56");
-export const SKIN = new THREE.Color("#2A3D54");
-export const SCREEN_DARK = new THREE.Color("#1E2D3F");
+import { DEFAULT_PALETTE, type Palette } from "./palette";
 
 /** Where the room is built around: the seated person's hips. */
 export interface Anchors {
@@ -45,11 +40,6 @@ export interface Room {
   standing: { p: THREE.Vector3; t: THREE.Vector3 };
 }
 
-const solid = (geo: THREE.BufferGeometry, fill: THREE.Color = FILL) =>
-  new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: fill }));
-const box = (w: number, h: number, d: number, fill: THREE.Color = FILL) => solid(new THREE.BoxGeometry(w, h, d), fill);
-const cyl = (r1: number, r2: number, h: number, fill: THREE.Color = FILL, seg = 32) =>
-  solid(new THREE.CylinderGeometry(r1, r2, h, seg), fill);
 
 function shadow(r: number, noEdge: THREE.Object3D[]): THREE.Mesh {
   const m = new THREE.Mesh(
@@ -62,7 +52,14 @@ function shadow(r: number, noEdge: THREE.Object3D[]): THREE.Mesh {
 }
 
 /** Builds the desk corner around the seated person and the side table far from it. */
-export function buildRoom(a: Anchors): Room {
+export function buildRoom(a: Anchors, palette: Palette = DEFAULT_PALETTE): Room {
+  const fill = new THREE.Color(palette.fill);
+  const fill2 = new THREE.Color(palette.fill2);
+  const screenFill = new THREE.Color(palette.screen);
+  const solid = (geo: THREE.BufferGeometry, c: THREE.Color = fill) => new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: c }));
+  const box = (w: number, h: number, d: number, c: THREE.Color = fill) => solid(new THREE.BoxGeometry(w, h, d), c);
+  const cyl = (r1: number, r2: number, h: number, c: THREE.Color = fill, seg = 32) =>
+    solid(new THREE.CylinderGeometry(r1, r2, h, seg), c);
   const noEdge: THREE.Object3D[] = [];
   const hip = a.hip;
   const seatY = hip.y - 0.1;
@@ -73,7 +70,7 @@ export function buildRoom(a: Anchors): Room {
   // Chair under the person: seat, column, five legs on castors.
   const chair = new THREE.Group();
   {
-    const seat = cyl(0.23, 0.22, 0.06, FILL2);
+    const seat = cyl(0.23, 0.22, 0.06, fill2);
     seat.position.y = seatY - 0.03;
     chair.add(seat);
     const column = cyl(0.025, 0.025, seatY - 0.14);
@@ -81,7 +78,7 @@ export function buildRoom(a: Anchors): Room {
     chair.add(column);
     for (let i = 0; i < 5; i++) {
       const ang = (i / 5) * Math.PI * 2 + 0.3;
-      const leg = box(0.26, 0.03, 0.04, FILL2);
+      const leg = box(0.26, 0.03, 0.04, fill2);
       leg.position.set(Math.cos(ang) * 0.13, 0.07, Math.sin(ang) * 0.13);
       leg.rotation.y = -ang;
       chair.add(leg);
@@ -96,7 +93,7 @@ export function buildRoom(a: Anchors): Room {
   const table = new THREE.Group();
   const computer = new THREE.Group();
   {
-    const top = box(1.5, 0.035, 0.72, FILL2);
+    const top = box(1.5, 0.035, 0.72, fill2);
     top.position.set(0, deskY - 0.0175, 0);
     table.add(top);
     for (const sx of [-1, 1]) {
@@ -108,7 +105,7 @@ export function buildRoom(a: Anchors): Room {
     const monitor = box(0.62, 0.37, 0.025);
     monitor.position.set(0, deskY + 0.28, -0.25);
     computer.add(monitor);
-    const screen = solid(new THREE.PlaneGeometry(0.58, 0.33), SCREEN_DARK);
+    const screen = solid(new THREE.PlaneGeometry(0.58, 0.33), screenFill);
     screen.position.set(0, deskY + 0.28, -0.237);
     computer.add(screen);
     const stand = box(0.05, 0.13, 0.04);
@@ -139,13 +136,13 @@ export function buildRoom(a: Anchors): Room {
   const nookY = 0.55;
   const nook = new THREE.Group();
   {
-    const top = cyl(0.3, 0.3, 0.03, FILL2, 48);
+    const top = cyl(0.3, 0.3, 0.03, fill2, 48);
     top.position.y = nookY - 0.015;
     nook.add(top);
     const leg = cyl(0.03, 0.04, nookY - 0.03);
     leg.position.y = (nookY - 0.03) / 2;
     nook.add(leg);
-    const foot = cyl(0.18, 0.2, 0.025, FILL2, 40);
+    const foot = cyl(0.18, 0.2, 0.025, fill2, 40);
     foot.position.y = 0.0125;
     nook.add(foot);
     const pot = cyl(0.06, 0.045, 0.1);
@@ -157,7 +154,7 @@ export function buildRoom(a: Anchors): Room {
       leaf.rotation.set(Math.sin(i * 1.3) * 0.4, 0, -Math.cos(i * 1.3) * 0.4);
       nook.add(leaf);
     }
-    const book = box(0.17, 0.03, 0.12, FILL2);
+    const book = box(0.17, 0.03, 0.12, fill2);
     book.position.set(0.14, nookY + 0.015, -0.13);
     book.rotation.y = 0.3;
     nook.add(book);
@@ -192,8 +189,8 @@ export function buildRoom(a: Anchors): Room {
 
   // Standing (the pocket): round to the person's right side, so the front pocket shows.
   const standing = {
-    p: new THREE.Vector3(hip.x + 2.9, 1.5 * k, hip.z + 1.3),
-    t: new THREE.Vector3(hip.x - 0.15, 0.98 * k, hip.z - 0.05),
+    p: new THREE.Vector3(hip.x + 2.4 * k, 1.35 * k, hip.z + 1.1 * k),
+    t: new THREE.Vector3(hip.x - 0.1, 1.07 * k, hip.z + 0.05),
   };
 
   return { desk, chair, computer, nook, deskY, deskSpot, nookY, nookSpot, noEdge, cameras, standing };
