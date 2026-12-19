@@ -2169,11 +2169,11 @@ mod tests {
 
     /// Frames of the speech part of [`auto_switch_is_click_free`], then of the tone part.
     const SPEECH_PART: u32 = 1_200;
-    const TONE_PART: u32 = 2_100;
+    const TONE_PART: u32 = 2_700;
 
     /// Frames where [`auto_switch_is_click_free`]'s tone gives way to a short close voice (Ear
     /// needs one, Task 14 device run D1).
-    const CLOSE_BURSTS: [u32; 1] = [SPEECH_PART + 600];
+    const CLOSE_BURSTS: [u32; 2] = [SPEECH_PART + 600, SPEECH_PART + 1_700];
     /// Length of each burst (the first half second of [`close_voice`]: a short phrase).
     const BURST_FRAMES: u32 = 50;
 
@@ -2254,7 +2254,8 @@ mod tests {
     /// near without a close voice (a pocket: Far at its maximum -> Hand, whose maximum is 6 dB
     /// lower), a half-second close voice at the ear (-> Ear: a close voice drives the gain far
     /// below every maximum, so Ear is never entered at Far's), back to the hand, onto the
-    /// table, and a handling span.
+    /// table, picked up from the table to the ear with a close voice (Table -> Ear, review
+    /// M5), and a handling span.
     /// - On the tone, a switch's window (1.5 s, the leveler's whole ramp) is compared with the
     ///   tone's own step: the larger of the steady second before and the steady second after.
     /// - On speech, as in the concealment test, the window (50 ms: the 20 ms ramps and the
@@ -2280,8 +2281,13 @@ mod tests {
                 B + 1_200,
                 sensor(5, event_kind::POSTURE, i16::from(posture::LYING_STILL)),
             ),
-            (B + 1_800, sensor(6, event_kind::HANDLING, 1)),
-            (B + 1_830, sensor(7, event_kind::HANDLING, 0)),
+            (B + 1_700, sensor(6, event_kind::PROXIMITY, 1)),
+            (
+                B + 1_700,
+                sensor(7, event_kind::POSTURE, i16::from(posture::HANDHELD)),
+            ),
+            (B + 2_400, sensor(8, event_kind::HANDLING, 1)),
+            (B + 2_430, sensor(9, event_kind::HANDLING, 0)),
         ]
         .into();
         let mut worst = 0.0f64;
@@ -2300,7 +2306,8 @@ mod tests {
                     ProfileId::Hand,
                     ProfileId::Ear,
                     ProfileId::Hand,
-                    ProfileId::Table
+                    ProfileId::Table,
+                    ProfileId::Ear
                 ],
                 "{cfg:?}: {switches:?}"
             );
@@ -2315,6 +2322,12 @@ mod tests {
             let (to_ear, _) = switches[3];
             let burst_end = CLOSE_BURSTS[0] + BURST_FRAMES;
             assert!(to_ear > burst_end + 100, "{cfg:?}: {switches:?}");
+            // Picked up from the table: straight to Ear (no Hand on the way), after the voice.
+            let (picked, _) = switches[6];
+            assert!(
+                picked > CLOSE_BURSTS[1] + BURST_FRAMES + 100,
+                "{cfg:?}: {switches:?}"
+            );
 
             let frames =
                 |out: &[i16], a: u32, b: u32| max_step(&out[a as usize * FL..b as usize * FL]);
@@ -2331,7 +2344,7 @@ mod tests {
             // On the tone: the switches, and the handling span.
             let mut on_tone: Vec<(u32, &str)> =
                 switches[2..].iter().map(|s| (s.0, "switch")).collect();
-            on_tone.push((B + 1_800, "handling"));
+            on_tone.push((B + 2_400, "handling"));
             for (s, what) in on_tone {
                 let window = frames(&run.out, s - 1, s + WINDOW);
                 let own =

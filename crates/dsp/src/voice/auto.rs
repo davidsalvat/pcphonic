@@ -3,7 +3,7 @@
 //!
 //! Rules, checked once per frame by [`AutoProfile::update`]:
 //! - near, held and a close voice → Ear. The voice becomes close after 0.3 s of speech frames
-//!   (VAD ≥ 0.6) at -32 dBFS or more, and stops being close after 0.3 s of speech frames below
+//!   (VAD ≥ 0.6) at -32 dBFS or more, and stops being close after 1 s of speech frames below
 //!   -36 dBFS; it is read only while near and held. Frames that are not speech, and a Moving
 //!   frame, keep it; anything else forgets it. A muffled or quiet voice near and held is a
 //!   pocket, not an ear (Task 14 device run, D1): Hand;
@@ -102,9 +102,14 @@ pub const QUIET_SPEECH_DBFS: f32 = -45.0;
 /// Speech above this level for [`HOLD_FRAMES`] leaves Far (3 dB of hysteresis), dBFS.
 pub const LOUD_SPEECH_DBFS: f32 = -42.0;
 /// A voice at or above this level (the same speech-level meter as [`QUIET_SPEECH_DBFS`]) is
-/// heard close: at the ear, dBFS. Ear needs it (Task 14 device run, D1): at the ear the voice
-/// arrives at about -25 dBFS, in a pocket it is muffled to about -40 dBFS. 13 dB above the
-/// quiet bar, and about halfway between the two.
+/// heard close: at the ear, dBFS. Ear needs it (Task 14 device run, D1).
+///
+/// **Provisional, not measured.** It assumes the voice arrives at about -25 dBFS at the ear and
+/// is muffled to about -40 dBFS in a pocket; neither figure was measured. The meter reads the
+/// phone's input before any PC gain, so the level depends on the mic source (AGC or not) and
+/// the phone. The Task 14 re-run measures both positions with both sources and sets this bar
+/// from those figures (one per source if they differ). Until then: 13 dB above the quiet bar,
+/// about halfway between the two assumed levels.
 pub const CLOSE_VOICE_DBFS: f32 = -32.0;
 /// A voice below this level is no longer heard close (4 dB of hysteresis), dBFS.
 pub const CLOSE_VOICE_EXIT_DBFS: f32 = -36.0;
@@ -112,9 +117,13 @@ pub const CLOSE_VOICE_EXIT_DBFS: f32 = -36.0;
 /// stage) averages the same frames, so the close voice is read on them only: between words the
 /// meter's 1 s window ends on the quiet tails of the last word.
 pub const SPEECH_VAD: f32 = 0.6;
-/// Speech frames on the other side of the close-voice levels before the close voice flips
-/// (0.3 s of speech: a short word at the ear, while a single loud noise in a pocket is not).
+/// Speech frames at or above [`CLOSE_VOICE_DBFS`] before the voice is heard close (0.3 s of
+/// speech: a short word at the ear, while a single loud noise in a pocket is not).
 pub const CLOSE_VOICE_FRAMES: u32 = 30;
+/// Speech frames below [`CLOSE_VOICE_EXIT_DBFS`] before the voice is no longer heard close
+/// (1 s of speech). Leaving the ear is slower than entering it (review M1), so a speaker whose
+/// level swings across the band does not flip Ear and Hand.
+pub const CLOSE_VOICE_EXIT_FRAMES: u32 = 100;
 /// A change is applied only on a frame whose VAD is below this.
 pub const SWITCH_VAD: f32 = 0.3;
 /// Extra denoiser attenuation during a handling span, dB.
@@ -277,8 +286,9 @@ impl AutoProfile {
             }
         }
         // A close voice is measured only near and held: there a strong voice is a phone at the
-        // ear, a muffled or quiet one a phone in a pocket (Task 14 device run, D1). It flips
-        // after `CLOSE_VOICE_FRAMES` speech frames in a row on the other side of its levels; a
+        // ear, a muffled or quiet one a phone in a pocket (Task 14 device run, D1). It turns on
+        // after `CLOSE_VOICE_FRAMES` speech frames in a row at or above its entry level, off after
+        // `CLOSE_VOICE_EXIT_FRAMES` below its exit level (leaving is slower, review M1); a
         // frame that is not speech counts for neither side, a reading between the levels
         // restarts the count. A Moving frame keeps it (walking at the ear); anything else
         // (far, unknown, lying, no posture) forgets it.
@@ -291,7 +301,12 @@ impl AutoProfile {
                         speech_rms_dbfs >= CLOSE_VOICE_DBFS
                     };
                     self.close_flip = if other_side { self.close_flip + 1 } else { 0 };
-                    if self.close_flip >= CLOSE_VOICE_FRAMES {
+                    let needed = if self.close_voice {
+                        CLOSE_VOICE_EXIT_FRAMES
+                    } else {
+                        CLOSE_VOICE_FRAMES
+                    };
+                    if self.close_flip >= needed {
                         self.close_voice = !self.close_voice;
                         self.close_flip = 0;
                     }
@@ -379,6 +394,9 @@ mod tests {
     /// Frames from the start of [`talk`] to the frame its level is taken (the close voice
     /// flips there, and the Ear or Hand condition starts).
     const TALKED: u64 = CLOSE_VOICE_FRAMES as u64 - 1;
+    /// Frames from the start of [`mumble`] to the frame the close voice is lost (the Hand
+    /// condition starts there).
+    const MUMBLED: u64 = CLOSE_VOICE_EXIT_FRAMES as u64 - 1;
 
     fn state(near: Option<bool>, posture: Option<Posture>) -> SensorState {
         SensorState {
@@ -415,6 +433,41 @@ mod tests {
         assert!(run(a, now, frames, s, TALKING, level).is_empty());
     }
 
+    /// [`CLOSE_VOICE_EXIT_FRAMES`] speech frames at `level` with the phone in `s` (no switch).
+    fn mumble(a: &mut AutoProfile, now: &mut u64, s: SensorState, level: f32) {
+        let frames = u64::from(CLOSE_VOICE_EXIT_FRAMES);
+        assert!(run(a, now, frames, s, TALKING, level).is_empty());
+    }
+
+    /// Review M1: leaving the ear is slower than entering it (1 s of speech below the exit
+    /// level against 0.3 s above the entry level), so a speaker whose level swings across the
+    /// band does not flip Ear and Hand: 0.9 s soft, then a loud word, again and again, stays
+    /// Ear; a full second soft leaves it.
+    #[test]
+    fn leaving_the_ear_is_slower_than_entering() {
+        const { assert!(CLOSE_VOICE_EXIT_FRAMES >= 100) };
+        const { assert!(CLOSE_VOICE_EXIT_FRAMES > CLOSE_VOICE_FRAMES) };
+        let ear = state(Some(true), Some(Posture::Handheld));
+        let mut a = AutoProfile::new();
+        let mut now = 0;
+        talk(&mut a, &mut now, ear, CLOSE);
+        assert_eq!(run(&mut a, &mut now, 300, ear, 0.0, NAN).len(), 1);
+        assert_eq!(a.current(), ProfileId::Ear);
+        let soft = u64::from(CLOSE_VOICE_EXIT_FRAMES) - 10;
+        for _ in 0..20 {
+            assert!(run(&mut a, &mut now, soft, ear, TALKING, -38.0).is_empty());
+            assert!(run(&mut a, &mut now, 1, ear, TALKING, -30.0).is_empty());
+            assert!(run(&mut a, &mut now, 50, ear, 0.0, -38.0).is_empty());
+        }
+        assert_eq!(a.current(), ProfileId::Ear);
+        let start = now;
+        mumble(&mut a, &mut now, ear, -38.0);
+        assert_eq!(
+            run(&mut a, &mut now, 300, ear, 0.0, -38.0),
+            [(start + MUMBLED + HOLD_FRAMES, ProfileId::Hand)]
+        );
+    }
+
     /// Task 14 device run, D1: walking with the phone in a pocket (proximity near, held and
     /// moving by turns, the voice muffled at about -40 dBFS, and pauses) never reaches Ear,
     /// for minutes, from Hand or from Table.
@@ -444,7 +497,7 @@ mod tests {
         }
     }
 
-    /// Task 14 device run, D1: at the ear the voice arrives strong (about -25 dBFS): near, held
+    /// Task 14 device run, D1: at the ear the voice arrives strong (assumed -25 dBFS): near, held
     /// and a close voice is Ear. The close voice is kept through pauses and a moving spell, and
     /// a voice that turns muffled or quiet (below -36 dBFS) leaves Ear for Hand.
     #[test]
@@ -467,10 +520,10 @@ mod tests {
         assert!(run(&mut a, &mut now, 1_000, ear, 0.0, NAN).is_empty());
         // Talking muffled: Hand, 2 s after the close voice is lost.
         let start = now;
-        talk(&mut a, &mut now, ear, MUFFLED);
+        mumble(&mut a, &mut now, ear, MUFFLED);
         assert_eq!(
             run(&mut a, &mut now, 300, ear, 0.0, MUFFLED),
-            [(start + TALKED + HOLD_FRAMES, ProfileId::Hand)]
+            [(start + MUMBLED + HOLD_FRAMES, ProfileId::Hand)]
         );
         assert_eq!(a.last_reason(), Some(AutoReason::Handheld));
     }
@@ -507,10 +560,10 @@ mod tests {
         assert!(run(&mut a, &mut now, 1_000, ear, TALKING, CLOSE_VOICE_EXIT_DBFS).is_empty());
         assert!(run(&mut a, &mut now, 300, ear, 0.0, CLOSE_VOICE_EXIT_DBFS).is_empty());
         let start = now;
-        talk(&mut a, &mut now, ear, -36.5);
+        mumble(&mut a, &mut now, ear, -36.5);
         assert_eq!(
             run(&mut a, &mut now, 300, ear, 0.0, -36.5),
-            [(start + TALKED + HOLD_FRAMES, ProfileId::Hand)]
+            [(start + MUMBLED + HOLD_FRAMES, ProfileId::Hand)]
         );
     }
 
