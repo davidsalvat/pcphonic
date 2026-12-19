@@ -85,6 +85,28 @@
     "scan": "Scan this code with your phone",
     "code": "Code to connect your phone"
   },
+  "settings": {
+    "back": "Back",
+    "where": "Where your phone is",
+    "auto": "Automatic",
+    "chooseYourself": "Let me choose",
+    "denoise": "Remove background noise",
+    "height": "Your height",
+    "heightNote": "Kept on this computer only",
+    "heightValue": "{value} m",
+    "phones": "Your phones",
+    "remove": "Remove",
+    "removeNamed": "Remove {name}",
+    "removeAsk": "Remove this phone?",
+    "yes": "Yes",
+    "no": "No",
+    "connectAnother": "Connect another phone",
+    "experts": "Expert options",
+    "showNumbers": "Show numbers",
+    "compare": "Compare",
+    "compareNote": "Hold “Original” and Discord will hear your voice without cleaning",
+    "compareHold": "Original"
+  },
   "advanced": {
     "numbers": {
       "delay": "Delay",

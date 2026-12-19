@@ -23,7 +23,8 @@ export function translate(dict: Tree, key: string, vars?: Vars): string {
   return vars ? text.replace(/\{(\w+)\}/g, (m, name) => (name in vars ? String(vars[name]) : m)) : text;
 }
 
-const language = pickLanguage(typeof navigator === "undefined" ? undefined : navigator.language);
+/** The language the UI speaks (also for number formats). */
+export const language = pickLanguage(typeof navigator === "undefined" ? undefined : navigator.language);
 
 export function t(key: string, vars?: Vars): string {
   return translate(dictionaries[language], key, vars);

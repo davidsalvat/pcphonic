@@ -85,6 +85,28 @@
     "scan": "Escanea este código con tu móvil",
     "code": "Código para conectar tu móvil"
   },
+  "settings": {
+    "back": "Volver",
+    "where": "Dónde está el móvil",
+    "auto": "Automático",
+    "chooseYourself": "Elegir yo",
+    "denoise": "Quitar ruidos de fondo",
+    "height": "Tu altura",
+    "heightNote": "Solo se guarda en este ordenador",
+    "heightValue": "{value} m",
+    "phones": "Tus móviles",
+    "remove": "Quitar",
+    "removeNamed": "Quitar {name}",
+    "removeAsk": "¿Quitar este móvil?",
+    "yes": "Sí",
+    "no": "No",
+    "connectAnother": "Conectar otro móvil",
+    "experts": "Opciones para expertos",
+    "showNumbers": "Mostrar números",
+    "compare": "Comparar",
+    "compareNote": "Mantén pulsado «Original» y Discord oirá tu voz sin limpiar",
+    "compareHold": "Original"
+  },
   "advanced": {
     "numbers": {
       "delay": "Retraso",

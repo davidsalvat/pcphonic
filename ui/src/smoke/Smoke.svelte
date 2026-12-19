@@ -1,17 +1,40 @@
 <script lang="ts">
   /* Development smoke page: the main window in every state, driven by the fake bridge.
      /smoke.html?state=<id> shows one; add &bare for just the window (screenshots). */
+  import { DEFAULT_PREFS, createPrefs, withPrefs } from "../settings/prefs";
+  import Settings from "../settings/Settings.svelte";
   import Window from "../window/Window.svelte";
   import { STATES } from "./states";
 
   const params = new URLSearchParams(location.search);
   const bare = params.has("bare");
   const current = STATES.find((s) => s.id === params.get("state")) ?? STATES[0];
-  const bridge = current.make();
+  // Prefs in memory only: the smoke page never touches the app's saved settings.
+  const prefs = createPrefs(null);
+  prefs.set({ ...DEFAULT_PREFS, showNumbers: current.showNumbers ?? false, ...current.settings?.prefs });
+  const bridge = withPrefs(current.make(), prefs);
+
+  let screenEl = $state<HTMLElement>();
+  $effect(() => {
+    const act = current.settings?.act;
+    const el = screenEl;
+    if (!act || !el) return;
+    const timer = setTimeout(() => act(el), 50);
+    return () => clearTimeout(timer);
+  });
 </script>
 
+{#snippet screen()}
+  <div class="screen" bind:this={screenEl}>
+    <Window {bridge} showNumbers={$prefs.showNumbers} />
+    {#if current.settings}
+      <Settings {bridge} {prefs} />
+    {/if}
+  </div>
+{/snippet}
+
 {#if bare}
-  <Window {bridge} showNumbers={current.showNumbers ?? false} />
+  {@render screen()}
 {:else}
   <div class="page">
     <nav>
@@ -20,12 +43,17 @@
       {/each}
     </nav>
     <div class="frame">
-      <Window {bridge} showNumbers={current.showNumbers ?? false} />
+      {@render screen()}
     </div>
   </div>
 {/if}
 
 <style>
+  .screen {
+    position: relative;
+    height: 100%;
+  }
+
   .page {
     min-height: 100%;
     padding: 20px;

@@ -24,6 +24,8 @@ function sourceFiles(dir: string): string[] {
 /** Keys passed to `t("…")`, plus every quoted dotted literal such as `"position.ear"` (keys kept
     in maps, such as `POSITION_KEY`, and passed to `t` later). Source code has no other quoted
     dotted words; if one ever appears, exclude it here. */
+const NOT_KEYS = new Set(["pcphonic.prefs.v1" /* the localStorage key of settings/prefs.ts */]);
+
 function usedKeys(): Map<string, string> {
   const used = new Map<string, string>();
   const call = /\bt\(\s*["']([^"']+)["']/g;
@@ -31,7 +33,7 @@ function usedKeys(): Map<string, string> {
   for (const file of sourceFiles(join(__dirname, ".."))) {
     const text = readFileSync(file, "utf8");
     for (const m of text.matchAll(call)) used.set(m[1], file);
-    for (const m of text.matchAll(literal)) used.set(m[1], file);
+    for (const m of text.matchAll(literal)) if (!NOT_KEYS.has(m[1])) used.set(m[1], file);
   }
   return used;
 }

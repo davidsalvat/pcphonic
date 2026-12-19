@@ -1,8 +1,33 @@
 <script lang="ts">
+  import { get } from "svelte/store";
   import { getBridge } from "./bridge";
+  import Settings from "./settings/Settings.svelte";
+  import { prefs, pushPrefs, withPrefs } from "./settings/prefs";
   import Window from "./window/Window.svelte";
 
-  const bridge = getBridge();
+  const raw = getBridge();
+  // The PC side starts with its defaults: tell it what the user chose last time.
+  pushPrefs(raw, get(prefs));
+  const bridge = withPrefs(raw, prefs);
+
+  let settingsOpen = $state(false);
 </script>
 
-<Window {bridge} />
+<div class="app">
+  <!-- The window stays mounted under the settings page (its drawing keeps its state); inert
+       while covered, so the keyboard never reaches it. -->
+  <div class="under" inert={settingsOpen}>
+    <Window {bridge} showNumbers={$prefs.showNumbers} onOpenSettings={() => (settingsOpen = true)} />
+  </div>
+  {#if settingsOpen}
+    <Settings {bridge} {prefs} onBack={() => (settingsOpen = false)} />
+  {/if}
+</div>
+
+<style>
+  .app,
+  .under {
+    position: relative;
+    height: 100%;
+  }
+</style>

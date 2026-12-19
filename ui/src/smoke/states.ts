@@ -1,11 +1,15 @@
 // Every state the main window can be in, scripted with the fake bridge (dev smoke page only).
 import { fakeBridge, type FakeBridge, type Step } from "../bridge/fake";
 import type { UiSnapshot } from "../bridge/types";
+import type { Prefs } from "../settings/prefs";
 
 export interface SmokeState {
   id: string;
   showNumbers?: boolean;
   make(): FakeBridge;
+  /** Show the settings page over the window, starting from these prefs; `act` then clicks
+      through to the state (after the phone list has been read). */
+  settings?: { prefs?: Partial<Prefs>; act?: (page: HTMLElement) => void };
 }
 
 /** A made-up pairing link: the real one carries a fingerprint and a single-use token. */
@@ -74,4 +78,40 @@ export const STATES: SmokeState[] = [
         }),
       ),
   },
+  ...settingsStates(),
 ];
+
+function settingsStates(): SmokeState[] {
+  const one = [{ key: "a", label: "Xiaomi 14T Pro" }];
+  const two = [...one, { key: "b", label: "Pixel 8" }];
+  const click = (page: HTMLElement, selector: string) => page.querySelector<HTMLElement>(selector)?.click();
+  const experts = (page: HTMLElement) => {
+    click(page, ".experts");
+    // Bring the fold into view (the page scrolls at the window size).
+    setTimeout(() => page.querySelector(".scroll")?.scrollTo(0, 9999), 0);
+  };
+  return [
+    { id: "settings-auto", settings: {}, make: () => fakeBridge(at0(connected), { phones: one }) },
+    {
+      id: "settings-choose",
+      settings: { prefs: { position: "table" } },
+      make: () => fakeBridge(at0({ ...connected, position: "table", chosenByUser: true }), { phones: one }),
+    },
+    { id: "settings-two-phones", settings: {}, make: () => fakeBridge(at0(connected), { phones: two }) },
+    {
+      id: "settings-confirm",
+      settings: { act: (page) => click(page, "[data-remove=a]") },
+      make: () => fakeBridge(at0(connected), { phones: two }),
+    },
+    {
+      id: "settings-experts",
+      settings: { prefs: { showNumbers: true, heightCm: 185 }, act: experts },
+      make: () => fakeBridge(at0(connected), { phones: one }),
+    },
+    {
+      id: "settings-pairing",
+      settings: { act: (page) => click(page, ".connect") },
+      make: () => fakeBridge([{ atMs: 300, pairingUri: DEMO_URI }], { phones: one }),
+    },
+  ];
+}
