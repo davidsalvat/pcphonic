@@ -1,49 +1,34 @@
-//! `pcphonic-desktop`: headless PC side of PCphonic.
+//! `pcphonic-desktop`: the developer console of PCphonic, a thin client of the
+//! `pcphonic_desktop` library.
 //!
 //! Receives the phone's microphone, plays it into VB-CABLE ("CABLE Input") so Discord can use
 //! "CABLE Output" as its microphone, and measures the delay of every stage. Phase 2 adds the
 //! secure connection: identity, trusted phones, QR pairing, discovery and cable mode (spec phase 2
-//! §3–§8).
+//! §3–§8). `run` and `pair` start the receiver ([`pcphonic_desktop::start`]) with a
+//! [`ConsoleView`] and wait for Ctrl+C.
 //! See `docs/superpowers/specs/2026-12-18-phase1-latency-prototype-design.md` §5.4 and §6.
-
-mod cable;
-mod cli;
-mod clock;
-mod devices;
-mod health;
-mod identity_store;
-mod instance;
-mod listen;
-mod listeners;
-mod measure;
-mod net;
-mod netif;
-mod paths;
-mod phones;
-mod qr;
-mod report;
-mod run;
-mod secure_store;
-mod soak;
-mod voice;
-mod voice_file;
-mod wasapi_lowlat;
 
 use std::io::{BufRead as _, Write as _};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::thread;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use clap::Parser as _;
+use pcphonic_desktop::cli::{
+    CableCommand, Cli, Command, ForgetArgs, PhonesCommand, RunArgs, Transport,
+};
+use pcphonic_desktop::devices::SetupError;
+use pcphonic_desktop::instance::InstanceLock;
+use pcphonic_desktop::paths::DataDir;
+use pcphonic_desktop::phones::{self, Forget};
+use pcphonic_desktop::{
+    ConsoleView, OutputChoice, ReceiverConfig, cable, identity_store, listen, measure, qr, run,
+    soak, voice_file,
+};
 use tracing::warn;
 use tracing_subscriber::EnvFilter;
-
-use crate::cli::{CableCommand, Cli, Command, ForgetArgs, PhonesCommand, Transport};
-use crate::devices::SetupError;
-use crate::instance::InstanceLock;
-use crate::paths::DataDir;
-use crate::phones::Forget;
 
 /// Exit code for a problem the developer fixes in Windows settings (e.g. VB-CABLE missing).
 const EXIT_SETUP: u8 = 2;
@@ -72,7 +57,7 @@ fn main() -> ExitCode {
 
     let result = match &cli.command {
         Command::Run(args) => data_dir(&cli).and_then(|d| match args.transport {
-            Transport::Quic => net::run_quic(args, &d, false, &stop),
+            Transport::Quic => run_receiver(args, d, false, &stop),
             Transport::UdpLegacy => {
                 println!("{LEGACY_WARNING}");
                 run::run_legacy(args, &d, &stop)
@@ -80,7 +65,7 @@ fn main() -> ExitCode {
         }),
         Command::Measure { kind } => measure::measure(kind, &stop),
         Command::Pair(args) => match args.transport {
-            Transport::Quic => data_dir(&cli).and_then(|d| net::run_quic(args, &d, true, &stop)),
+            Transport::Quic => data_dir(&cli).and_then(|d| run_receiver(args, d, true, &stop)),
             Transport::UdpLegacy => Err(anyhow::anyhow!(
                 "pairing needs the secure connection: leave out --transport udp-legacy"
             )),
@@ -113,6 +98,32 @@ fn data_dir(cli: &Cli) -> anyhow::Result<DataDir> {
         Some(p) => Ok(DataDir::at(p.clone())),
         None => DataDir::default_dir(),
     }
+}
+
+/// `run` (`pairing` false) and `pair` (`pairing` true) over the secure connection: the receiver
+/// with the console's view and record, until Ctrl+C or until it stops by itself (the output
+/// died).
+fn run_receiver(
+    args: &RunArgs,
+    dir: DataDir,
+    pairing: bool,
+    stop: &AtomicBool,
+) -> anyhow::Result<()> {
+    let view = Arc::new(ConsoleView::new(dir.clone(), args.print_uri));
+    let handle = pcphonic_desktop::start(
+        ReceiverConfig {
+            data_dir: dir,
+            run: args.clone(),
+            pairing,
+            output: OutputChoice::Cable,
+            console: true,
+        },
+        view,
+    )?;
+    while !stop.load(Ordering::Relaxed) && !handle.is_stopped() {
+        thread::sleep(Duration::from_millis(20));
+    }
+    handle.shutdown()
 }
 
 fn unix_now() -> u64 {

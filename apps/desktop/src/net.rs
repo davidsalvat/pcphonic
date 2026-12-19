@@ -1,4 +1,6 @@
-//! `run` and `pair` over the phase-2 secure connection (spec §3, §4, §5, §6, §8).
+//! The phase-2 secure connection's pieces of the receiver (spec §3, §4, §5, §6, §8): the
+//! engine's network half behind the QUIC server ([`EngineSink`]) and the control thread
+//! ([`Control`]). [`crate::receiver::start`] puts them together.
 //!
 //! Threads:
 //! - **audio**: unchanged from phase 1 ([`crate::run::Renderer`]).
@@ -6,49 +8,47 @@
 //!   [`EngineSink`], i.e. the engine's `NetSide`), the discovery probe responder, and a task
 //!   that forwards server events to the control thread. Nothing on these workers blocks.
 //! - **control** (`pcphonic-control`, std thread): everything that does file or system I/O —
-//!   prints events and the pairing QR (terminal + `pair.png`), saves paired/seen phones in
-//!   `phones.json`, polls that file every second (a `phones forget` drops the phone within
-//!   ~1 s), polls the interfaces every 2 s (`Addresses`, mDNS, cable warning) and prints the
-//!   firewall hint.
+//!   shows the pairing code through the [`PairingView`], prints events on the console, saves
+//!   paired/seen phones in `phones.json`, polls that file every second (a `phones forget`
+//!   drops the phone within ~1 s), polls the interfaces every 2 s (`Addresses`, mDNS, cable
+//!   warning) and says the firewall hint. It keeps the Mic owner's route for the window and takes
+//!   the handle's requests ([`ControlMsg`]).
 //! - **voice** (`pcphonic-voice`, phase 3, unless `--voice off`): the engine's voice stage between
 //!   the network and the audio side ([`crate::voice`]), started and warmed up before the server.
-//! - **keys** (`pcphonic-keys`, only when stdin is a terminal): `c` then Enter compares the
-//!   original and the clean voice.
-//! - **main**: the per-second stats loop of phase 1 (with `quic_rtt_us` and the `voice_*`
-//!   columns), then shutdown.
+//! - **keys** (`pcphonic-keys`, console only, when stdin is a terminal): `c` then Enter compares
+//!   the original and the clean voice.
+//! - **stats** (`pcphonic-stats`): the per-second stats loop of phase 1 (with `quic_rtt_us` and
+//!   the `voice_*` columns), which also feeds the window's snapshot.
 //!
 //! Logging: never names, addresses, fingerprints, tokens, the pairing URI or quinn error text.
 //! Phone names appear on the console only (spec §4.3), made safe for the terminal.
 
 use std::collections::HashMap;
-use std::io::IsTerminal as _;
 use std::net::{IpAddr, Ipv4Addr};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
-use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
-use anyhow::Context as _;
 use pcphonic_engine::{NetEvent, NetSide};
 use pcphonic_proto::control::MAX_ADDRESSES;
-use pcphonic_proto::{
-    MAX_PAIRING_ADDRS, Majors, ModuleOpen, PairingInfo, PcId, QUIC_PORT, SUPPORTED_MAJORS,
-};
+use pcphonic_proto::{MAX_PAIRING_ADDRS, Majors, ModuleOpen, PairingInfo, PcId};
 use pcphonic_transport::mdns::Advertiser;
 use pcphonic_transport::{
-    Congestion, MIC_RESERVE_TIMEOUT, MicSink, Server, ServerEvent, ServerOptions, TrustState,
-    TrustedPhone, WindowClosed, WindowTiming, run_responder,
+    Congestion, MicSink, Server, ServerEvent, TrustState, TrustedPhone, WindowClosed,
+    run_responder_noting,
 };
 use tracing::{info, warn};
 
-use crate::cli::{self, Cc, RunArgs};
-use crate::instance::InstanceLock;
+use crate::cli::Cc;
 use crate::netif::{self, NetIf};
 use crate::paths::DataDir;
 use crate::phones::{self, SeenOnDisk, printable_name};
-use crate::run::{self, NetShared, Recording, SILENT_PHONE_US, end_phone_session};
-use crate::{identity_store, qr, voice};
+use crate::qr;
+use crate::route::{encode_route, route_of};
+use crate::run::{NetShared, SILENT_PHONE_US, end_phone_session};
+use crate::view::{Hint, PairingView};
 
 /// How often `phones.json` is checked for changes (spec §3.5: a forgotten phone drops ~1 s).
 const TRUST_POLL: Duration = Duration::from_secs(1);
@@ -56,21 +56,21 @@ const TRUST_POLL: Duration = Duration::from_secs(1);
 const ADDR_POLL: Duration = Duration::from_secs(2);
 /// A phone's `last_seen` is written at most this often.
 const LAST_SEEN_EVERY: Duration = Duration::from_secs(60);
-/// No phone reached the PC for this long while one was expected: print [`FIREWALL_HINT`].
+/// No phone reached the PC for this long while one was expected: say [`Hint::FirewallMaybe`].
 const FIREWALL_HINT_AFTER: Duration = Duration::from_secs(30);
 /// Granularity of the control loop.
 const CONTROL_TICK: Duration = Duration::from_millis(100);
 
-const FIREWALL_HINT: &str = "Windows may be blocking the connection: no phone has reached this PC \
-yet. Check that this network is set to Private (Settings > Network & internet) and that the \
-firewall allows pcphonic-desktop.";
 const CABLE_DATA_WARNING: &str = "This PC is using the phone's connection for its internet, which \
 may spend the phone's mobile data. Run `pcphonic-desktop cable protect` to stop that (it asks for \
 admin once).";
-const NO_NETWORK_FOR_CODE: &str = "Waiting for a network connection to show the code (wifi, \
-Ethernet or the phone's USB cable)…";
-const PAIR_HEADER: &str = "Scan this code with the PCphonic app on your phone. It changes every 2 \
-minutes; the same code is saved as pair.png in the PCphonic data folder.";
+
+/// What the control thread is told: a server event, or a request from the handle.
+pub enum ControlMsg {
+    Server(ServerEvent),
+    /// Open a pairing window (the window's "add a phone").
+    OpenPairing,
+}
 
 /// The engine's network half behind the QUIC server ([`MicSink`]): Mic frames and ClockPongs
 /// of the streaming phone go to `NetSide`, ClockPings come from it.
@@ -144,210 +144,39 @@ impl MicSink for EngineSink {
 }
 
 /// Removes `pair.png` when dropped: the code must not outlive the process, however it ends.
-struct PngGuard<'a>(&'a DataDir);
+pub struct PngGuard(pub DataDir);
 
-impl Drop for PngGuard<'_> {
+impl Drop for PngGuard {
     fn drop(&mut self) {
-        qr::remove_stale_png(self.0);
+        qr::remove_stale_png(&self.0);
     }
 }
 
 /// The Windows computer name, shown on the phone only (sent inside QUIC, never logged).
-fn pc_name() -> String {
+pub fn pc_name() -> String {
     std::env::var("COMPUTERNAME")
         .ok()
         .filter(|n| !n.trim().is_empty())
         .unwrap_or_else(|| "PC".to_owned())
 }
 
-fn congestion(cc: Cc) -> Congestion {
+pub fn congestion(cc: Cc) -> Congestion {
     match cc {
         Cc::Floor => Congestion::Floor,
         Cc::Default => Congestion::Default,
     }
 }
 
-/// `run` (`pairing` false) and `pair` (`pairing` true). `run` with no trusted phone opens a
-/// pairing window too.
-pub fn run_quic(
-    args: &RunArgs,
-    dir: &DataDir,
-    pairing: bool,
-    stop: &Arc<AtomicBool>,
-) -> anyhow::Result<()> {
-    // 1. Devices first: a setup problem exits with code 2 before anything is opened.
-    let devs = run::check_devices()?;
-    // 2. One instance, before any socket or stream.
-    let _instance = InstanceLock::acquire(dir)?;
-    // A code left by a crash is no longer valid; this one goes when we stop, however we stop.
-    qr::remove_stale_png(dir);
-    let _png = PngGuard(dir);
-    let identity = identity_store::load_or_create(dir)?;
-    let trusted = phones::load(dir)?;
-    let pairing = pairing || trusted.phones().is_empty();
-
-    // 3. Engine and VB-CABLE output (the server's clock is anchored to its stream).
-    let voice_cfg = cli::voice_config(args);
-    let run::Engine {
-        net,
-        audio,
-        stats,
-        voice: voice_parts,
-    } = run::engine(args, voice_cfg)?;
-    let output = run::start_output(&devs, audio, args)?;
-    let shared = Arc::new(NetShared::new());
-
-    // 3b. The voice thread, warmed up before any phone can connect, and the compare key.
-    // The guard stops and joins the thread on every way out of this function, errors included.
-    let voice_thread = match voice_parts {
-        Some(v) => {
-            let handle = voice::VoiceThread::new(
-                voice::spawn_voice_thread(v.stage, v.waker, output.clock, Arc::clone(stop))?,
-                Arc::clone(stop),
-            );
-            if std::io::stdin().is_terminal() {
-                voice::spawn_console_keys(v.commands)?;
-                println!("Press c then Enter to switch between the original and the clean voice.");
-            }
-            Some(handle)
-        }
-        None => {
-            if args.less_delay {
-                println!("--less-delay does nothing with --voice off (there is no processing)");
-            }
-            None
-        }
-    };
-
-    // 4. Secure server, discovery and the control thread.
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .thread_name("pcphonic-net")
-        .enable_all()
-        .build()
-        .context("cannot start the network threads")?;
-    let majors = Majors::new(SUPPORTED_MAJORS).context("no connection version is supported")?;
-    let pc_id = PcId::from_fingerprint(&identity.fingerprint());
-    let trust = Arc::new(TrustState::new(trusted.clone()));
-    let pc_clock = output.clock;
-    let opts = ServerOptions {
-        identity,
-        trust: Arc::clone(&trust),
-        port: QUIC_PORT,
-        pc_name: pc_name(),
-        app_version: env!("CARGO_PKG_VERSION").to_owned(),
-        congestion: congestion(args.cc),
-        clock: Arc::new(move || pc_clock.now_us()),
-        majors,
-        window_timing: WindowTiming::DEFAULT,
-        mic_reserve_timeout: MIC_RESERVE_TIMEOUT,
-    };
-    let sink = EngineSink::new(net, Arc::clone(&shared));
-    let (server, events) = {
-        let _rt = rt.enter();
-        Server::start(opts, Box::new(sink)).context("cannot start the secure connection")?
-    };
-    let port = server.local_port();
-    if port != QUIC_PORT {
-        warn!("the usual port is busy; using another one (phones learn it by themselves)");
-    }
-    start_responder(&rt, args.port, pc_id, port, majors);
-    let server = Arc::new(server);
-
-    let (ev_tx, ev_rx) = mpsc::channel();
-    rt.spawn(async move {
-        let mut events = events;
-        while let Some(e) = events.recv().await {
-            if ev_tx.send(e).is_err() {
-                break;
-            }
-        }
-    });
-    let control = {
-        let ctl = Control {
-            dir: dir.clone(),
-            server: Arc::clone(&server),
-            trust,
-            shared: Arc::clone(&shared),
-            pairing_wanted: pairing,
-            print_uri: args.print_uri,
-            pairing_open: false,
-            qr_addrs: Vec::new(),
-            no_network_said: false,
-            seen: {
-                let mut s = SeenOnDisk::default();
-                s.note(&trusted);
-                s
-            },
-            phones_mtime: phones_mtime(dir),
-            load_error_said: false,
-            addrs: None,
-            advertiser: None,
-            mdns_error_said: false,
-            pc_id,
-            port,
-            majors,
-            tether_default: false,
-            last_seen_written: HashMap::new(),
-            expecting_since: Instant::now(),
-            heard: false,
-            firewall_said: false,
-        };
-        let stop = Arc::clone(stop);
-        let handle = rt.handle().clone();
-        thread::Builder::new()
-            .name("pcphonic-control".into())
-            .spawn(move || {
-                // `open_pairing` starts its rotation task on the runtime.
-                let _rt = handle.enter();
-                ctl.run(&ev_rx, &stop);
-            })
-            .context("cannot start the control thread")?
-    };
-    if !pairing {
-        let n = trusted.phones().len();
-        println!(
-            "Waiting for your phone ({n} paired). Run `pcphonic-desktop pair` to add another one."
-        );
-    }
-
-    // 5. Stats loop on this thread until Ctrl+C.
-    let mut rec = Recording::start(&args.out_dir, voice_cfg, args.voice.is_auto())?;
-    let rows = rec.record(&stats, &shared, &output, stop);
-    stop.store(true, Ordering::Relaxed);
-
-    // 6. Shutdown: phones are told the PC is stopping (they keep searching quietly).
-    if control.join().is_err() {
-        warn!("the control thread panicked");
-    }
-    // Joined here, before the server goes: it sees `stop` within one park (5 ms).
-    drop(voice_thread);
-    match Arc::try_unwrap(server) {
-        Ok(server) => rt.block_on(server.shutdown()),
-        Err(_) => warn!("the secure connection could not be closed cleanly"),
-    }
-    rt.shutdown_timeout(Duration::from_secs(1));
-    let rows = rows?;
-    rec.finish(
-        args,
-        &devs,
-        output,
-        &rows,
-        serde_json::json!({
-            "kind": "quic",
-            "cc": format!("{:?}", args.cc).to_lowercase(),
-        }),
-    )
-}
-
-/// The discovery responder on UDP `probe_port` (47800): answers probes carrying our id. If the
+/// The discovery responder on UDP `probe_port` (47800): answers probes carrying our id (and sets
+/// `probed` when it does: a phone reached this PC). If the
 /// port is taken, phones still find the PC by mDNS and remembered addresses.
-fn start_responder(
+pub fn start_responder(
     rt: &tokio::runtime::Runtime,
     probe_port: u16,
     pc_id: PcId,
     quic_port: u16,
     majors: Majors,
+    probed: Arc<AtomicBool>,
 ) {
     let socket = std::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, probe_port))
         .and_then(|s| s.set_nonblocking(true).map(|()| s))
@@ -357,11 +186,12 @@ fn start_responder(
         });
     match socket {
         Ok(socket) => {
-            rt.spawn(run_responder(
+            rt.spawn(run_responder_noting(
                 socket,
                 pc_id,
                 Arc::new(AtomicU16::new(quic_port)),
                 majors,
+                probed,
             ));
         }
         Err(e) => warn!(
@@ -379,10 +209,67 @@ fn phones_mtime(dir: &DataDir) -> Option<SystemTime> {
         .ok()
 }
 
-/// Whether the firewall hint is due: a phone was expected (pairing window open, or phones
-/// trusted), none reached the PC, for [`FIREWALL_HINT_AFTER`].
-fn firewall_hint_due(expected: bool, heard: bool, waited: Duration) -> bool {
-    expected && !heard && waited >= FIREWALL_HINT_AFTER
+/// What to do with the firewall hint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HintStep {
+    Say,
+    /// Take it back: a phone got through after all.
+    Unsay,
+}
+
+/// Whether a phone is expected to reach the PC now: only while a pairing code is on screen. A
+/// phone paired earlier stays silent until the user presses "Empezar", so an idle one cannot be
+/// told from a blocked one: the PC does not guess (the phone reports its own trouble). Even
+/// with a code on screen the user may still be installing the phone app, so the hint's copy
+/// asks first ("¿Has escaneado el código y no conecta?…").
+fn phone_expected(pairing_open: bool) -> bool {
+    pairing_open
+}
+
+/// The firewall hint's rule: said once, when a phone has been expected ([`phone_expected`]) for
+/// [`FIREWALL_HINT_AFTER`] and nothing from any phone reached the PC in this run (no pairing, no
+/// connection, no discovery probe). Once anything did, it is never said, and
+/// taken back if it was (Task 14 device run: it stayed on screen after the phone paired).
+#[derive(Debug)]
+struct FirewallHint {
+    /// Since when a phone has been expected without one arriving.
+    expecting_since: Instant,
+    heard: bool,
+    said: bool,
+}
+
+impl FirewallHint {
+    fn new(now: Instant) -> Self {
+        Self {
+            expecting_since: now,
+            heard: false,
+            said: false,
+        }
+    }
+
+    /// The wait starts again (a new pairing code is on screen).
+    fn restart(&mut self, now: Instant) {
+        self.expecting_since = now;
+    }
+
+    /// Something from a phone reached the PC. `Unsay` when the hint is on screen.
+    fn heard(&mut self) -> Option<HintStep> {
+        self.heard = true;
+        std::mem::take(&mut self.said).then_some(HintStep::Unsay)
+    }
+
+    /// Every second: `Say` when the hint is due.
+    fn tick(&mut self, expected: bool, now: Instant) -> Option<HintStep> {
+        if !expected {
+            self.expecting_since = now;
+            return None;
+        }
+        let due = !self.heard
+            && !self.said
+            && now.saturating_duration_since(self.expecting_since) >= FIREWALL_HINT_AFTER;
+        self.said |= due;
+        due.then_some(HintStep::Say)
+    }
 }
 
 /// Whether a phone's `last_seen` should be written now.
@@ -390,17 +277,40 @@ fn last_seen_due(last: Option<Instant>, now: Instant) -> bool {
     last.is_none_or(|t| now.duration_since(t) >= LAST_SEEN_EVERY)
 }
 
+/// What the control thread starts with.
+pub struct ControlSetup {
+    pub dir: DataDir,
+    pub server: Arc<Server>,
+    pub trust: Arc<TrustState>,
+    pub shared: Arc<NetShared>,
+    pub view: Arc<dyn PairingView>,
+    /// The developer console: event lines are printed.
+    pub console: bool,
+    /// Open a pairing window at once (`pair`, or no phone trusted yet).
+    pub pairing: bool,
+    /// The trusted phones on disk at start.
+    pub trusted: pcphonic_transport::TrustList,
+    pub pc_id: PcId,
+    pub port: u16,
+    pub majors: Majors,
+    /// Set by the discovery responder when it answers a phone.
+    pub probed: Arc<AtomicBool>,
+}
+
 /// The control thread's state.
-struct Control {
+pub struct Control {
     dir: DataDir,
     server: Arc<Server>,
     trust: Arc<TrustState>,
     shared: Arc<NetShared>,
-    /// A pairing window should be open (`pair`, or `run` with no phone) until it closes.
+    view: Arc<dyn PairingView>,
+    console: bool,
+    /// A pairing window should be open (`pair`, `run` with no phone, or the window asked)
+    /// until it closes.
     pairing_wanted: bool,
-    /// `--print-uri`: print the pairing link under the code (development clients).
-    print_uri: bool,
     pairing_open: bool,
+    /// A code is on the view (it must be hidden when the window closes).
+    code_shown: bool,
     /// The addresses in the QR on screen.
     qr_addrs: Vec<IpAddr>,
     no_network_said: bool,
@@ -416,23 +326,57 @@ struct Control {
     majors: Majors,
     tether_default: bool,
     last_seen_written: HashMap<[u8; 32], Instant>,
-    /// Since when a phone has been expected without one arriving.
-    expecting_since: Instant,
-    heard: bool,
-    firewall_said: bool,
+    firewall: FirewallHint,
+    /// The discovery responder answered a phone (set by its task).
+    probed: Arc<AtomicBool>,
+    /// The interfaces last listed (every 2 s), for the route.
+    ifs: Vec<NetIf>,
 }
 
 impl Control {
-    fn run(mut self, events: &Receiver<ServerEvent>, stop: &AtomicBool) {
+    pub fn new(s: ControlSetup) -> Self {
+        let mut seen = SeenOnDisk::default();
+        seen.note(&s.trusted);
+        Self {
+            phones_mtime: phones_mtime(&s.dir),
+            dir: s.dir,
+            server: s.server,
+            trust: s.trust,
+            shared: s.shared,
+            view: s.view,
+            console: s.console,
+            pairing_wanted: s.pairing,
+            pairing_open: false,
+            code_shown: false,
+            qr_addrs: Vec::new(),
+            no_network_said: false,
+            seen,
+            load_error_said: false,
+            addrs: None,
+            advertiser: None,
+            mdns_error_said: false,
+            pc_id: s.pc_id,
+            port: s.port,
+            majors: s.majors,
+            tether_default: false,
+            last_seen_written: HashMap::new(),
+            firewall: FirewallHint::new(Instant::now()),
+            probed: s.probed,
+            ifs: Vec::new(),
+        }
+    }
+
+    /// The control loop, until `stop`.
+    pub fn run(mut self, msgs: &Receiver<ControlMsg>, stop: &AtomicBool) {
         // Addresses at start-up, before any phone connects (and before the QR is drawn).
         self.poll_addresses();
         let mut next_trust = Instant::now() + TRUST_POLL;
         let mut next_addrs = Instant::now() + ADDR_POLL;
         while !stop.load(Ordering::Relaxed) {
-            match events.recv_timeout(CONTROL_TICK) {
-                Ok(e) => self.on_event(e),
+            match msgs.recv_timeout(CONTROL_TICK) {
+                Ok(m) => self.on_msg(m),
                 Err(RecvTimeoutError::Timeout) => {}
-                // The server is gone (shutting down): keep polling until `stop`.
+                // Every sender is gone (shutting down): keep polling until `stop`.
                 Err(RecvTimeoutError::Disconnected) => thread::sleep(CONTROL_TICK),
             }
             let now = Instant::now();
@@ -440,13 +384,14 @@ impl Control {
                 next_trust = now + TRUST_POLL;
                 self.poll_trust();
                 self.publish_quic_rtt();
+                self.publish_route();
                 self.maybe_firewall_hint();
             }
             if now >= next_addrs {
                 // Handle a pending `PairingClosed` first, so a window that just closed by
                 // itself (e.g. too many wrong codes) is never re-opened by an address change.
-                while let Ok(e) = events.try_recv() {
-                    self.on_event(e);
+                while let Ok(m) = msgs.try_recv() {
+                    self.on_msg(m);
                 }
                 next_addrs = now + ADDR_POLL;
                 self.poll_addresses();
@@ -455,9 +400,32 @@ impl Control {
         if self.pairing_open {
             self.server.close_pairing();
         }
+        if self.code_shown {
+            self.code_shown = false;
+            self.view.hide();
+        }
         qr::remove_stale_png(&self.dir);
         if let Some(adv) = self.advertiser.take() {
             adv.stop();
+        }
+    }
+
+    fn on_msg(&mut self, m: ControlMsg) {
+        match m {
+            ControlMsg::Server(e) => self.on_event(e),
+            ControlMsg::OpenPairing => {
+                self.pairing_wanted = true;
+                self.no_network_said = false;
+                let ifs = netif::list();
+                self.update_pairing(&ifs);
+            }
+        }
+    }
+
+    /// Prints a line on the developer console (nothing in the desktop app).
+    fn print(&self, line: &str) {
+        if self.console {
+            println!("{line}");
         }
     }
 
@@ -469,31 +437,40 @@ impl Control {
                 self.pairing_wanted = false;
                 self.shared.quiet.store(false, Ordering::Relaxed);
                 qr::remove_stale_png(&self.dir);
+                if self.code_shown {
+                    self.code_shown = false;
+                    self.view.hide();
+                }
                 if why == WindowClosed::TooManyFailures {
-                    println!("Too many wrong codes — run `pair` again");
+                    self.print("Too many wrong codes — run `pair` again");
                 }
             }
             ServerEvent::Paired(phone) => {
-                self.heard = true;
-                println!("Paired: {}", printable_name(&phone.name));
+                self.phone_heard();
+                self.print(&format!("Paired: {}", printable_name(&phone.name)));
                 self.save_paired(phone);
             }
             ServerEvent::Connected { fp, name } => {
-                self.heard = true;
-                println!("Phone connected: {}", printable_name(&name));
+                self.phone_heard();
+                self.print(&format!("Phone connected: {}", printable_name(&name)));
                 self.save_seen(&fp);
             }
             ServerEvent::Disconnected { fp, name } => {
-                println!("Phone disconnected: {}", printable_name(&name));
+                self.print(&format!("Phone disconnected: {}", printable_name(&name)));
                 self.save_seen(&fp);
             }
-            ServerEvent::MicStarted { .. } => println!("The phone's microphone is on"),
-            ServerEvent::MicStopped { .. } => println!("The phone's microphone is off"),
+            ServerEvent::MicStarted { .. } => {
+                self.print("The phone's microphone is on");
+                self.publish_route();
+            }
+            ServerEvent::MicStopped { .. } => {
+                self.print("The phone's microphone is off");
+                self.publish_route();
+            }
         }
     }
 
-    /// Clears the console, draws the code and writes `pair.png`. The URI (it holds the token)
-    /// is never logged.
+    /// Hands the code to the view. The URI (it holds the token) is never logged.
     fn show_code(&mut self, info: &PairingInfo) {
         self.pairing_open = true;
         let Ok(uri) = info.to_uri() else {
@@ -501,18 +478,8 @@ impl Control {
             return;
         };
         self.shared.quiet.store(true, Ordering::Relaxed);
-        match qr::terminal(&uri) {
-            // Clear the screen and go home (Windows Terminal and Windows 10+ consoles).
-            Ok(art) => println!("\x1b[2J\x1b[H{PAIR_HEADER}\n{art}"),
-            Err(e) => warn!("the pairing code could not be drawn: {e:#}"),
-        }
-        if self.print_uri {
-            // Console only (stdout), like the code itself; never through `tracing`.
-            println!("Pairing link: {uri}");
-        }
-        if let Err(e) = qr::write_png(&uri, &self.dir.pair_png()) {
-            warn!("{e:#}");
-        }
+        self.code_shown = true;
+        self.view.show(&uri);
     }
 
     fn save_paired(&mut self, phone: TrustedPhone) {
@@ -581,17 +548,32 @@ impl Control {
         self.shared.quic_rtt_us.store(rtt, Ordering::Relaxed);
     }
 
+    /// The route of the Mic owner's connection (none without one): the cable when it arrived
+    /// on a phone's USB tethering adapter. The address itself is never logged.
+    fn publish_route(&self) {
+        let route = self
+            .server
+            .mic_local_ip()
+            .map(|local| route_of(local, &self.ifs));
+        self.shared
+            .route
+            .store(encode_route(route), Ordering::Relaxed);
+    }
+
     fn maybe_firewall_hint(&mut self) {
-        let expected = self.pairing_open || !self.trust.with_list(|l| l.phones().is_empty());
-        if !expected {
-            self.expecting_since = Instant::now();
-            return;
+        if self.probed.load(Ordering::Relaxed) {
+            self.phone_heard();
         }
-        if !self.firewall_said
-            && firewall_hint_due(expected, self.heard, self.expecting_since.elapsed())
-        {
-            self.firewall_said = true;
-            println!("{FIREWALL_HINT}");
+        let expected = phone_expected(self.pairing_open);
+        if self.firewall.tick(expected, Instant::now()) == Some(HintStep::Say) {
+            self.view.say(Hint::FirewallMaybe);
+        }
+    }
+
+    /// Something from a phone reached the PC: the firewall hint no longer applies.
+    fn phone_heard(&mut self) {
+        if self.firewall.heard() == Some(HintStep::Unsay) {
+            self.view.unsay(Hint::FirewallMaybe);
         }
     }
 
@@ -604,9 +586,10 @@ impl Control {
         self.update_pairing(&ifs);
         let tether_default = netif::tether_carries_default_route(&ifs);
         if tether_default && !self.tether_default {
-            println!("{CABLE_DATA_WARNING}");
+            self.print(CABLE_DATA_WARNING);
         }
         self.tether_default = tether_default;
+        self.ifs = ifs;
     }
 
     fn update_addresses(&mut self, ifs: &[NetIf]) {
@@ -646,13 +629,13 @@ impl Control {
         if qr_addrs.is_empty() {
             if !self.pairing_open && !self.no_network_said {
                 self.no_network_said = true;
-                println!("{NO_NETWORK_FOR_CODE}");
+                self.view.say(Hint::NoNetwork);
             }
             return;
         }
         if !self.pairing_open || qr_addrs != self.qr_addrs {
             self.qr_addrs = qr_addrs.clone();
-            self.expecting_since = Instant::now();
+            self.firewall.restart(Instant::now());
             info!("pairing window open");
             // Draws through `ServerEvent::PairingCode`.
             let _ = self.server.open_pairing(qr_addrs);
@@ -668,6 +651,7 @@ mod tests {
     use pcphonic_proto::{CODEC_PCM_I16LE, Datagram, ModuleId};
 
     use super::*;
+    use crate::run;
 
     fn sink() -> (EngineSink, Arc<NetShared>, Arc<pcphonic_engine::Stats>) {
         let (net, _audio, stats) = receiver(ReceiverConfig {
@@ -771,11 +755,66 @@ mod tests {
 
     #[test]
     fn firewall_hint_needs_an_expected_phone_and_30_s() {
-        let s30 = Duration::from_secs(30);
-        assert!(firewall_hint_due(true, false, s30));
-        assert!(!firewall_hint_due(true, false, Duration::from_secs(29)));
-        assert!(!firewall_hint_due(false, false, s30), "nobody expected");
-        assert!(!firewall_hint_due(true, true, s30), "a phone got through");
+        let t = Instant::now();
+        let mut h = FirewallHint::new(t);
+        assert_eq!(h.tick(true, t + Duration::from_secs(29)), None);
+        assert_eq!(
+            h.tick(true, t + Duration::from_secs(30)),
+            Some(HintStep::Say)
+        );
+        // Said once.
+        assert_eq!(h.tick(true, t + Duration::from_secs(90)), None);
+
+        let mut h = FirewallHint::new(t);
+        assert_eq!(
+            h.tick(false, t + Duration::from_secs(60)),
+            None,
+            "nobody expected"
+        );
+        // The wait starts when a phone becomes expected.
+        assert_eq!(h.tick(true, t + Duration::from_secs(61)), None);
+        assert_eq!(
+            h.tick(true, t + Duration::from_secs(91)),
+            Some(HintStep::Say)
+        );
+    }
+
+    /// Task 15 review: a phone paired in an earlier run only probes after "Empezar", so an idle
+    /// one looks exactly like a blocked one. Trusted phones alone never make the PC expect one:
+    /// only an open pairing window does.
+    #[test]
+    fn firewall_hint_expects_a_phone_only_while_pairing() {
+        let t = Instant::now();
+        let mut h = FirewallHint::new(t);
+        for s in 0..=60 {
+            let said = h.tick(phone_expected(false), t + Duration::from_secs(s));
+            assert_eq!(said, None, "no code on screen, {s} s");
+        }
+        let mut h = FirewallHint::new(t);
+        assert_eq!(
+            h.tick(phone_expected(true), t + Duration::from_secs(30)),
+            Some(HintStep::Say)
+        );
+    }
+
+    /// Task 14 device run: the hint stayed on screen after the phone paired (it was said while
+    /// the code waited to be scanned). Once anything from a phone reached the PC in this run
+    /// (paired, connected, or a discovery probe answered) it is never said, and one already
+    /// said is taken back.
+    #[test]
+    fn firewall_hint_never_after_a_phone_got_through() {
+        let t = Instant::now();
+        let s30 = t + Duration::from_secs(30);
+
+        let mut h = FirewallHint::new(t);
+        assert_eq!(h.heard(), None, "nothing said yet: nothing to take back");
+        assert_eq!(h.tick(true, s30), None);
+
+        let mut h = FirewallHint::new(t);
+        assert_eq!(h.tick(true, s30), Some(HintStep::Say));
+        assert_eq!(h.heard(), Some(HintStep::Unsay));
+        assert_eq!(h.heard(), None, "taken back once");
+        assert_eq!(h.tick(true, s30 + Duration::from_secs(60)), None);
     }
 
     #[test]

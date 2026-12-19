@@ -44,3 +44,10 @@ path = "fuzz_targets/probe_decode.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "game_datagram_decode"
+path = "fuzz_targets/game_datagram_decode.rs"
+test = false
+doc = false
+bench = false
