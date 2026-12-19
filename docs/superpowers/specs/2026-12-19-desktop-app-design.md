@@ -19,20 +19,24 @@ in the window uses jargon (CLAUDE.md principle 1).
 
 1. A Tauri 2 desktop app (Svelte + TypeScript frontend in `ui/`) that runs the same receiver the
    console program runs today (QUIC, voice stage, VB-CABLE output), in one process.
-2. A window with:
-   - **Status card**: one coloured dot and one sentence ("Conectado · Discord te escucha",
-     "Buscando tu móvil…", "Tu móvil está en silencio"…).
-   - **Live figure**: a continuous-line drawing of a person. Its pose is the detected position;
-     the phone in the drawing rotates and tilts like the real phone, in real time (§5).
-   - **Position as state**: a short line under the figure: "En la oreja", "En la mano",
-     "En la mesa", "En el bolsillo", "Lejos". If the user chose a position by hand it reads
-     "En la mano (elegido por ti)" and a small "Volver a automático" link appears.
-   - **Big mute button** (orange): silences what goes to Discord, on the PC, instantly.
-   - **Two voice meters**: "Tu voz original" (grey) and "Tu voz limpia" (green), and the
-     "Comparar" button (hold to hear the original; same as today's `c`).
-   - **Connect a phone**: shows the pairing QR in the window (today it is a terminal/PNG).
-   - **Advanced** toggle: the numbers the console prints (delay, loss, jitter, drift), and the
-     manual position picker.
+2. A window (settled in mockups v5-v8 with the user; the drawing fills it, text sits over it):
+   - **Position title**, large, bottom left: "En la oreja", "En la mano", "En la mesa",
+     "En el bolsillo", "Lejos de ti". Under it, a short line **only when something needs the
+     user** ("Tu voz puede cortarse", "Buscando tu móvil…") with at most one action button
+     ("Ver qué pasa"). When all is well there is no sentence: the drawing and the bars say it.
+     If the user chose the position by hand, the title stays and a small "Volver a automático"
+     link appears under it.
+   - **Live figure** (§7). Its scene is the detected position; the phone moves like the real one.
+   - **Top right, one row**: the active connection route as an icon (wifi or cable) with four
+     signal bars, a hairline divider, and the settings icon. Clicking the route opens a folded
+     list of the routes available now, the active one marked. No words next to the bars.
+   - **Microphone button**, round, bottom right (§8): mutes what goes to Discord, on the PC,
+     instantly.
+   - **Ajustes** (a plain page, back arrow top left): "Dónde está el móvil" (Automático / Elegir
+     yo, which reveals the five positions), "Quitar ruidos de fondo" (on/off), "Tu altura",
+     "Tus móviles" (each with "Quitar") and "Conectar otro móvil" (shows the pairing QR in the
+     window). Collapsed under "Opciones para expertos": "Mostrar números" (delay, loss, jitter,
+     drift over the drawing) and "Comparar" (hold to hear the original voice; today's `c`).
 3. A **tray icon**: green (connected), amber (searching / unstable), red (problem). Closing the
    window hides it to the tray; "Salir" in the tray menu quits.
 4. A new **Pose module**: the phone streams its orientation and motion to the PC about 30 times a
@@ -41,6 +45,9 @@ in the window uses jargon (CLAUDE.md principle 1).
 ## 3. Non-goals (later phases)
 
 - Installer, signing, start with Windows (phase 5). Light theme (v2; dark only now).
+- Settings seen in the mockups but not backed by the receiver yet: noise-removal strength levels
+  (the chain has on/off only), voice volume, the anti-dropout margin, forcing a route, Bluetooth,
+  the support report. They appear when their feature exists, not as dead controls.
 - Diagnostic assistants UI, settings sync with the phone, speaker mode (phase 4).
 - Changing how the voice chain decides the profile (the Pose stream is display-only in this
   version; using it to improve detection is a later, separate change).
@@ -82,13 +89,20 @@ remain in `pcphonic-desktop`. The receiver code moves into a library both binari
   A phone with no usable motion sensor answers `ModuleState{Pose, Unsupported}` once; the PC
   then shows the figure without live tilt. No other reply: arriving samples are the ack.
   Nothing is sent for Pose unless wanted (battery, principle 6).
-- Datagram `module 5, kind 0` (PoseSample), little-endian, 24 bytes:
+- Datagram `module 5, kind 0` (PoseSample), little-endian, `POSE_SAMPLE_LEN = 22` bytes with
+  the header:
   `seq u16, capture_time_us u64, quat_w i16, quat_x i16, quat_y i16, quat_z i16, motion u8,
-  flags u8` (+ the 2-byte module/kind header). Quaternion components scaled by 16384
+  flags u8` (2-byte module/kind header + 20 bytes of fields). Quaternion components scaled by 16384
   (unit quaternion, game rotation vector frame). `motion`: 0–255 linear-acceleration energy over
   the last ~100 ms (0 = still). `flags` bit0 = proximity near; other bits reserved (0). Longer
   datagrams decode (extra bytes ignored) so a later minor can append fields.
 - No personal data; nothing about location, networks or the user. Never logged per sample.
+- **PhoneShape** (new TLV, phone → PC, reliable, once after `Hello`, minor ≥ 2): `model`
+  (Android `MANUFACTURER + " " + MODEL`, UTF-8, at most 48 bytes) and the screen's physical
+  size in tenths of a millimetre (`screen_w u16, screen_h u16`, from the display metrics; 0 when
+  unknown). The PC looks the model up in a table of real body sizes; unknown models get the
+  screen plus typical bezels (width + 4 mm, height + 12 mm, depth 8.5 mm). The model is never
+  logged (`Debug` redacts it like names).
 
 ### 5.2 Phone
 
@@ -196,7 +210,7 @@ draft is replaced.
 | Token | Value | Use |
 |---|---|---|
 | `--bg` | `#1B2532` | Window background (muted modern blue) |
-| `--bg-raised` | `#223042` | Cards |
+| `--bg-raised` | `#223042` | Raised surfaces: the route list, menus |
 | `--bg-sunken` | `#16202B` | Title bar, meter tracks |
 | `--line` | `#33455B` | Borders |
 | `--text` | `#E6ECF2` | Primary text |
@@ -237,11 +251,15 @@ before commit. No numbers outside Advanced. Position names as in §2.
 
 - proto: PoseSample round-trip, truncated/oversized/garbage input never panics, minor gating,
   ModuleId value 5 fixed.
-- Android: JVM tests for quaternion scaling, 30 Hz decimation, "no yaw" fallback, open/close.
+- Phone engine (host Rust tests): quaternion scaling, 30 Hz decimation, "no yaw" fallback,
+  PoseWanted on/off, nothing sent while the mic is stopped.
 - desktop lib: Pose slot (latest wins, no tearing), mute fade has no step > the signal's own,
   snapshot mapping.
-- UI: Vitest for the IK solver, quaternion→2D projection, pose morph timing, i18n key coverage,
-  contrast check; a Playwright-free smoke run of the built frontend with a fake bridge.
+- UI: Vitest for the sensor-to-scene orientation, prediction and shake, phone sizes, body
+  capsules and collision, the arm solver (limits never exceeded, no jump between frames, the
+  desk-to-ear reach stays within limits), the window state mapping (no redundant text), i18n key
+  coverage and contrast; a smoke run of the built frontend with a fake bridge, checked by
+  screenshots of every scene.
 - End to end: e2e test with a fake phone sending PoseSamples over a real QUIC pair; the PC
   forwards the latest one.
 - Device: the user moves the phone; the drawing follows; measure that Pose does not change voice
