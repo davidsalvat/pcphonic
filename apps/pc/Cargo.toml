@@ -29,7 +29,8 @@ anyhow = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
-[dev-dependencies]
+# Only the receiver tests use them, and starting a receiver needs Windows (DPAPI).
+[target.'cfg(windows)'.dev-dependencies]
 tempfile = "3"
 pcphonic-proto = { path = "../../crates/proto" }
 
