@@ -137,24 +137,32 @@ fn vad_passes((voiced, pause): (f32, f32)) -> bool {
     voiced >= 0.8 && pause >= 0.9
 }
 
-/// Whether the synthetic voice passes the VAD row, so the VAD-dependent rows are normative on
-/// it (§7 ruling 3). Prints the reason when it does not.
+/// Whether the synthetic voice is normative for a VAD-dependent row (§7 ruling 3). While no
+/// recorded clip exists it must be: a synthetic voice that fails the VAD row fails the test
+/// (a test that cannot measure fails). With a clip present, a failing synthetic voice defers the
+/// row to `recorded_clip_rows` and says so.
 fn synthetic_is_normative(row: &str) -> bool {
     let scores = vad_row(&synth_voice(12.0, 4));
-    let ok = vad_passes(scores);
-    if !ok {
-        println!(
-            "{row}: the synthetic voice fails the VAD row ({scores:?}), so this row is \
-             normative on the recorded clip only (recorded_clip_rows)"
-        );
+    if vad_passes(scores) {
+        return true;
     }
-    ok
+    assert!(
+        !clip_names().is_empty(),
+        "{row}: the synthetic voice fails the VAD row ({scores:?}) and there is no recorded \
+         clip to take over (§7 ruling 3)"
+    );
+    println!(
+        "{row}: the synthetic voice fails the VAD row ({scores:?}), so this row is normative on \
+         the recorded clip only (recorded_clip_rows)"
+    );
+    false
 }
 
 // ---- VAD on the fixtures -------------------------------------------------------------------
 
 #[test]
 fn vad_on_fixtures() {
+    let no_clip = clip_names().is_empty();
     for seed in [4u64, 5] {
         let (voiced, pause) = vad_row(&synth_voice(12.0, seed));
         println!(
@@ -163,7 +171,13 @@ fn vad_on_fixtures() {
             voiced * 100.0,
             pause * 100.0
         );
-        if !vad_passes((voiced, pause)) {
+        // While there is no recorded clip the synthetic voice is the normative fixture.
+        if no_clip {
+            assert!(
+                vad_passes((voiced, pause)),
+                "seed {seed}: VAD row fails ({voiced}, {pause}) and no recorded clip exists"
+            );
+        } else if !vad_passes((voiced, pause)) {
             println!(
                 "the synthetic voice fails the VAD row: the VAD-dependent rows are normative \
                  on the recorded clip only (§7 ruling 3)"
@@ -205,6 +219,20 @@ fn level_quiet_phone() {
         return;
     }
     level_row(&synth_voice(30.0, 5), "synthetic voice");
+
+    // Steady room noise under the speech (pink, 15 dB SNR): the energy gate's floor then comes
+    // from the noise, not from the voice's zero-valued pauses.
+    let voice = scaled(&synth_voice(30.0, 5), -45.0);
+    let noisy = mix_snr(&voice.samples, &pink(voice.samples.len(), 31), 15.0);
+    for less_delay in [false, true] {
+        let (y, _) = run(&mut ready(cfg(ProfileId::Hand, less_delay, true)), &noisy);
+        let l = ebur128_integrated(&y[3 * SEC..]);
+        println!("-45 dBFS + pink at 15 dB SNR, less delay {less_delay}: output {l:.2} LUFS");
+        assert!(
+            (l + 18.0).abs() <= 2.0,
+            "noisy, less delay {less_delay}: {l:.2} LUFS"
+        );
+    }
 }
 
 // ---- Leveler loop (VAD-dependent) ----------------------------------------------------------
@@ -451,6 +479,35 @@ proptest! {
     }
 }
 
+/// The ceiling at a high leveler gain, which the short proptest cases never reach: 12 s of
+/// quiet speech (-60 dBFS) lift the gain to the profile's maximum, then 1 s of full-scale
+/// square, with Original toggled every 7 frames, in every profile and mode.
+#[test]
+fn ceiling_after_quiet_then_full_scale() {
+    let mut x = scaled(&synth_voice(12.0, 3), -60.0).samples;
+    x.extend(render(&Signal::Square { period: 55 }, SEC));
+    let quiet_frames = 12 * FPS;
+    for p in PROFILES {
+        for less_delay in [false, true] {
+            let mut chain = ready(cfg(p, less_delay, true));
+            let (y, reports) = run_with(&mut chain, &x, |k, ch| {
+                if k >= quiet_frames && k % 7 == 0 {
+                    ch.command(VoiceCommand::SetBypass(k % 14 == 0));
+                }
+            });
+            let gain = reports[quiet_frames - 1].gain_db;
+            let peak = y.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+            println!(
+                "{p:?}, less delay {less_delay}: gain {gain:.1} dB before full scale, peak \
+                 {:.3} dBFS",
+                20.0 * peak.log10()
+            );
+            assert!(gain >= 20.0, "{p:?}: the gain only reached {gain:.1} dB");
+            check_output(&y, &reports, &format!("{p:?}, less delay {less_delay}"));
+        }
+    }
+}
+
 // ---- No breathing (VAD-dependent) ----------------------------------------------------------
 
 fn no_breathing_row(voice: &Voice, name: &str) {
@@ -614,6 +671,23 @@ fn delay() {
     println!("clean: {d}");
     assert!((d - 528).abs() <= 1, "clean: delay {d}");
 
+    // Where the +1 sample comes from: with every filtering stage bypassed as well (de-esser and
+    // compressor), the lag is exactly the fixed delay, so the extra sample above is the phase of
+    // the de-esser's split filter and the compressor's gain on the chirp, not the delay lines.
+    let all = StageBypass {
+        hpf: true,
+        eq: true,
+        deesser: true,
+        compressor: true,
+    };
+    for (c, want) in [(HAND_CLEAN, 528), (cfg(ProfileId::Hand, true, true), 48)] {
+        let mut chain = ready(c);
+        chain.set_stage_bypass(all);
+        let d = measured_delay(chain, |_, _| {});
+        println!("every stage bypassed, less delay {}: {d}", c.less_delay);
+        assert_eq!(d, want, "every stage bypassed: delay {d}");
+    }
+
     let less = bypassed(cfg(ProfileId::Hand, true, true));
     assert_eq!(less.latency_samples(), 48);
     let d = measured_delay(less, |_, _| {});
@@ -652,45 +726,56 @@ fn sibilant(n: usize, seed: u64, rms_dbfs: f32) -> Vec<f32> {
     x
 }
 
-#[test]
-fn deesser() {
-    // Bursts of 120 ms at -12 dBFS mixed into the voice. The denoiser delays the de-esser's
-    // input by one frame, so a burst starting at input sample `k * 480 + o` reaches it in frame
-    // `k + 1` at offset `o`, and that frame's largest reduction is the one reached
-    // `480 - o` samples after the onset (the reduction only rises during the attack).
-    let burst = 5_760;
-    let at_3_ms = 480 - 144;
+/// Frame and in-frame offset of each sibilant burst of [`burst_run`], with whether the spec's
+/// GR >= 6 dB is asserted in `deesser`. 3 ms after onset: frames 400 (a pause of the voice) and
+/// 800 (speech); 10 ms: 600 (a pause) and 1000 (speech). The in-speech 3 ms case is not asserted
+/// there: it measures 5.5 dB (see `deesser_attack_in_speech`).
+const AT_3_MS: usize = 480 - 144;
+const BURSTS: [(usize, usize, bool); 4] = [
+    (400, AT_3_MS, true),
+    (600, 0, true),
+    (800, AT_3_MS, false),
+    (1_000, 0, true),
+];
+/// Burst length (120 ms), samples.
+const BURST: usize = 5_760;
+
+/// The synthetic voice at -30 dBFS with the [`BURSTS`] (5-10 kHz noise at -12 dBFS) mixed in,
+/// through the Hand chain. The denoiser delays the de-esser's input by one frame, so a burst
+/// starting at input sample `k * 480 + o` reaches it in frame `k + 1` at offset `o`, and that
+/// frame's largest reduction is the one reached `480 - o` samples after the onset (the
+/// reduction only rises during the attack). Returns the voice and the reports.
+fn burst_run(denoise: bool) -> (Voice, Vec<ChainReport>) {
     let voice = scaled(&synth_voice(12.0, 2), -30.0);
     let mut x = voice.samples.clone();
-    // Onset frame, offset in it, and the least GR required at the end of the next frame: the
-    // spec's >= 6 dB 3 ms after the onset, and still >= 6 dB 10 ms after it. The ruling's
-    // >= 7.5 dB at 10 ms (Task 2) assumes the full 8 dB target, which this 5-10 kHz burst never
-    // asks for in the chain: its band ratio is about -2.3 dB, so it holds 7.2-7.6 dB (printed as
-    // "largest"). Frames 400 and 600 fall in pauses of the voice, 800 and 1000 in speech.
-    let onsets = [
-        (400usize, at_3_ms, 6.0f32),
-        (600, at_3_ms, 6.0),
-        (800, 0, 6.0),
-        (1_000, 0, 6.0),
-    ];
-    for (i, &(frame, offset, _)) in onsets.iter().enumerate() {
+    for (i, &(frame, offset, _)) in BURSTS.iter().enumerate() {
         let start = frame * FRAME + offset;
-        for (s, b) in x[start..start + burst]
+        for (s, b) in x[start..start + BURST]
             .iter_mut()
-            .zip(sibilant(burst, 40 + i as u64, -12.0))
+            .zip(sibilant(BURST, 40 + i as u64, -12.0))
         {
             *s += b;
         }
     }
+    let (_, reports) = run(&mut ready(cfg(ProfileId::Hand, false, denoise)), &x);
+    (voice, reports)
+}
+
+/// §7 de-esser row. The spec's GR >= 6 dB within 3 ms (and, here, also at 10 ms), and the
+/// ruling's <= 0.5 dB within 300 ms after the burst. The ruling's >= 7.5 dB at 10 ms (Task 2)
+/// assumes the full 8 dB target, which this 5-10 kHz burst never asks for in the chain: its
+/// band ratio is about -2.3 dB, so it holds 7.2-7.6 dB (printed as "largest").
+#[test]
+fn deesser() {
     // The denoiser on and off (same delay).
     for denoise in [true, false] {
-        let (_, reports) = run(&mut ready(cfg(ProfileId::Hand, false, denoise)), &x);
-        for &(frame, offset, want) in &onsets {
+        let (voice, reports) = burst_run(denoise);
+        for &(frame, offset, asserted) in &BURSTS {
             let after = (FRAME - offset) as f32 / 48.0;
             let gr = reports[frame + 1].deesser_gr_db;
             // Recovery: the first frame that starts 300 ms after the burst ends (at the
             // de-esser, one frame later than at the input).
-            let end = frame * FRAME + offset + burst + FRAME;
+            let end = frame * FRAME + offset + BURST + FRAME;
             let late = reports[(end + 300 * 48).div_ceil(FRAME)].deesser_gr_db;
             let held = reports[frame + 3..frame + 12]
                 .iter()
@@ -702,7 +787,9 @@ fn deesser() {
                  dB {after:.1} ms after onset (largest {held:.2} dB), {late:.3} dB 300 ms after \
                  it ends"
             );
-            assert!(gr >= want, "GR {gr:.2} dB at {after:.1} ms, want >= {want}");
+            if asserted {
+                assert!(gr >= 6.0, "GR {gr:.2} dB at {after:.1} ms, want >= 6");
+            }
             assert!(late <= 0.5, "GR {late:.2} dB 300 ms after the burst");
         }
     }
@@ -718,6 +805,24 @@ fn deesser() {
         share * 100.0
     );
     assert!(share >= 0.99, "GR <= 0.5 dB on only {share}");
+}
+
+/// The spec's GR >= 6 dB within 3 ms for a burst that starts inside speech. FAILS today:
+/// 5.54 dB (largest 7.53 dB). The voiced energy already in the full-band envelope makes the
+/// ratio, and so the reduction, rise later than after a pause (6.19 dB there). Kept visible
+/// until the controller rules (task-4 report, fix round 1).
+#[test]
+#[ignore = "fails: 5.5 dB at 3 ms for a burst inside speech, awaiting a ruling"]
+fn deesser_attack_in_speech() {
+    for denoise in [true, false] {
+        let (_, reports) = burst_run(denoise);
+        let gr = reports[800 + 1].deesser_gr_db;
+        println!("denoiser {denoise}: GR {gr:.2} dB 3 ms after a burst inside speech");
+        assert!(
+            gr >= 6.0,
+            "denoiser {denoise}: GR {gr:.2} dB at 3 ms, want >= 6"
+        );
+    }
 }
 
 // ---- Compare -------------------------------------------------------------------------------

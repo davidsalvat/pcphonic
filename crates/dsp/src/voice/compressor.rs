@@ -1,7 +1,9 @@
 //! The compressor (§5 step 8): feed-forward, log-domain peak detector, attack 5 ms,
-//! release 80 ms, threshold -22 dBFS, ratio 2.5:1, soft knee 6 dB, make-up +8.5 dB, no lookahead.
-//! The spec's +2 dB make-up is "the knob" (§5, "cost if wrong"): +8.5 dB puts the synthetic
-//! voice at about -19 LUFS after the leveler.
+//! release 80 ms, threshold -14 dBFS, ratio 2.5:1, soft knee 6 dB, make-up +4.5 dB, no lookahead.
+//! The spec's -22 dBFS / +2 dB left -18 LUFS speech 7 dB short; make-up is "the knob" (§5,
+//! "cost if wrong"). Controller ruling (Task 4 review): -14 dBFS / +4.5 dB gives the same
+//! loudness as -22 / +8.5 with a quarter of the compression on normal speech, so 4 dB more
+//! speech-to-floor in less-delay and denoiser-off. To be amended in §5 and DESIGN (Task 9).
 //!
 //! Per sample: the level `x_dB = 20 log10 |x|` goes through the soft-knee static curve, and the
 //! resulting gain reduction goes through a smooth decoupled peak detector in the log domain
@@ -12,11 +14,11 @@
 use super::one_pole;
 use super::{db_to_lin, lin_to_db};
 
-const THRESHOLD_DB: f32 = -22.0;
+const THRESHOLD_DB: f32 = -14.0;
 const RATIO: f32 = 2.5;
 const KNEE_DB: f32 = 6.0;
 /// Make-up gain, dB (§5 step 8; the knob that sets the output loudness, §5 "cost if wrong").
-pub const MAKEUP_DB: f32 = 8.5;
+pub const MAKEUP_DB: f32 = 4.5;
 const ATTACK_S: f64 = 0.005;
 const RELEASE_S: f64 = 0.080;
 /// Reductions below this are snapped to exactly 0 dB.
@@ -114,20 +116,21 @@ mod tests {
 
     #[test]
     fn static_curve_shape() {
-        assert_eq!(static_gr(-40.0), 0.0);
-        assert_eq!(static_gr(-25.0), 0.0);
+        let t = THRESHOLD_DB;
+        assert_eq!(static_gr(t - 18.0), 0.0);
+        assert_eq!(static_gr(t - 3.0), 0.0);
         // Above the knee: 1 - 1/2.5 = 0.6 dB per dB over the threshold.
-        assert!((static_gr(-10.0) - 7.2).abs() < 1e-5);
+        assert!((static_gr(t + 12.0) - 7.2).abs() < 1e-5);
         // At the threshold, the knee gives (1 - 1/R) (W/2)^2 / (2W) = 0.45 dB.
-        assert!((static_gr(-22.0) - 0.45).abs() < 1e-5);
+        assert!((static_gr(t) - 0.45).abs() < 1e-5);
         // Continuous at both knee edges.
-        assert!(static_gr(-24.999).abs() < 1e-3);
-        assert!((static_gr(-18.999) - static_gr(-19.001)).abs() < 2e-3);
+        assert!(static_gr(t - 2.999).abs() < 1e-3);
+        assert!((static_gr(t + 2.999) - static_gr(t + 3.001)).abs() < 2e-3);
     }
 
     #[test]
     fn static_curve_matches_spec() {
-        for in_db in [-40.0f32, -22.0, -10.0] {
+        for in_db in [-40.0f32, THRESHOLD_DB, -2.0] {
             let mut c = Compressor::new();
             let mut x = sine(48_000, in_db);
             let orig = x.clone();

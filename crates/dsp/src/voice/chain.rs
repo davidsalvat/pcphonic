@@ -414,6 +414,9 @@ impl<D: Denoiser> VoiceChain<D> {
             .map(|&s| f64::from(s) * f64::from(s))
             .sum::<f64>()
             / FRAME as f64;
+        // In clean mode the post-denoiser frame is one frame old, so it is referred with a gain one
+        // frame newer: off by at most one frame of slew (<= 0.12 dB, 1 dB after a guard drop),
+        // negligible against the 12 dB margin.
         let above_floor = self.floor.push(ms / f64::from(applied * applied));
         self.leveler
             .measure(buf, if above_floor { vad } else { 0.0 });
