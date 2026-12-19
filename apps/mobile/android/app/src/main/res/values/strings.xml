@@ -2,76 +2,67 @@
 <!-- Default (English) strings, so other locales never crash. Spanish is the primary locale: values-es. -->
 <resources>
     <string name="app_name" translatable="false">PCphonic</string>
-    <string name="start">Start</string>
-    <string name="stop">Stop</string>
+    <!-- The word mark at the foot of Ajustes: "pc" in text colour, the rest in accent. -->
+    <string name="word_mark" translatable="false">pcphonic</string>
     <string name="retry">Try again</string>
     <string name="continue_">Continue</string>
-    <string name="stopped">Ready to start</string>
     <string name="searching">Looking for your computer…</string>
-    <string name="connected">Connected to the computer</string>
-    <string name="failed">Something didn\'t work. Tap Start to try again.</string>
-    <string name="mic_reason">To send your voice to the computer.</string>
-    <string name="mic_denied">Without microphone access we can\'t send your voice.</string>
-    <string name="notif_reason">So you can see and stop the connection from the top bar.</string>
-    <string name="local_network_reason">To find your computer on your wifi.</string>
-    <string name="local_network_denied">Without this permission we can\'t find your computer.</string>
+    <string name="failed">Something didn\'t work.</string>
     <string name="notif_channel">Connection to the computer</string>
     <string name="notif_title">Sending your voice to the computer</string>
 
     <!-- Connecting to a computer (QR code), saved computers, cable and troubleshooting. -->
-    <string name="connect_to_pc">Connect to your computer</string>
-    <string name="connect_hint">Open PCphonic on your computer and scan the code it shows.</string>
+    <string name="connect_hint">Open PCphonic on your computer.</string>
     <string name="scanner_preparing">Getting the code reader ready…</string>
     <string name="scanner_unavailable">Open your phone\'s camera and point it at the code on the computer.</string>
     <string name="connecting">Connecting to your computer…</string>
-    <string name="paired">Done! Your phone now knows this computer.</string>
     <string name="pc_away">Waiting for your computer…</string>
-    <string name="pc_away_hint">It will connect by itself when you turn it on.</string>
     <string name="busy">Another phone is already sending its voice to this computer.</string>
     <string name="forgotten">This computer no longer recognises your phone.</string>
     <string name="reconnect">Connect again</string>
     <string name="update_pc">Update the computer app.</string>
     <string name="update_phone">Update this app.</string>
     <string name="update_needed">Update the phone app and the computer app.</string>
-    <string name="code_not_ours">That code isn\'t from PCphonic. Scan the one on your computer.</string>
+    <string name="code_not_ours">That code isn\'t from PCphonic.</string>
     <string name="code_expired">That code has expired. Scan the new one on your computer.</string>
     <string name="code_used">That code no longer works. Show it again on your computer and scan it.</string>
-    <string name="identity_damaged">Something went wrong on this phone. Scan your computer\'s code again.</string>
-    <string name="pc_not_found">We couldn\'t find your computer. Check PCphonic is open on it and scan the code again.</string>
+    <string name="identity_damaged">This phone needs to connect to your computer again.</string>
+    <string name="pc_not_found">We couldn\'t find your computer. Check PCphonic is open on it.</string>
     <string name="confirm_link_title">Connect this phone to your computer?</string>
     <string name="confirm_link_button">Connect</string>
     <string name="cancel">Cancel</string>
     <string name="cable_connect">Connect with a cable</string>
     <string name="cable_hint">Plug the cable into the computer and turn on “USB tethering”.</string>
     <string name="cable_open_settings">Open settings</string>
-    <string name="cable_mobile_data">If your phone is on mobile data, the computer could use it.</string>
-    <string name="cable_charge_only">This cable seems to only charge. Try another one.</string>
-    <string name="phone_no_wifi">Your phone isn\'t connected to any wifi.</string>
-    <string name="different_networks">Your phone and computer are on different networks.</string>
-    <string name="router_isolation">Your router doesn\'t let your devices talk to each other.</string>
+    <string name="cable_mobile_data">If your phone is on mobile data, the computer could use them up.</string>
     <string name="search_stopped_notif">Connection stopped: we couldn\'t find your computer.</string>
 
-    <!-- Debug builds only (BuildConfig.DEBUG): never shown in release. -->
-    <string name="mic_source_testing">Mic source (testing)</string>
-
-    <!-- Developer menu (long press on the status line). Technical text is allowed here: it is the
-         "Advanced" view, the only place where numbers appear. Same text in every language. -->
-    <string name="dev_title">Developer menu</string>
-    <string name="dev_input_preset">Microphone input preset (applies on the next Start)</string>
-    <string name="dev_preset_voice">VoiceCommunication (phone AEC, NS, AGC)</string>
-    <string name="dev_preset_raw">Unprocessed (raw microphone)</string>
-    <string name="dev_preset_recognition">VoiceRecognition (no AEC or NS; used when Unprocessed is unsupported)</string>
-    <string name="dev_frame">Frame: 10 ms (fixed in phase 1)</string>
-    <string name="dev_stats">State: %1$s\nFrames sent: %2$s\nOverruns: %3$s\nExclusive mic: %4$s\nBurst: %5$s samples\nTimestamp fallbacks: %6$s</string>
-    <string name="dev_net_stats">RTT: %1$s µs\nCable: %2$s\nDiagnostic: %3$s\nPC: port %4$s, %5$s</string>
-    <string name="dev_event_stats">Sensor event datagrams sent: %1$s\nSensor events not sent: %2$s</string>
-    <string name="dev_transport">Transport (applies on the next Start)</string>
-    <string name="dev_transport_quic">QUIC (paired, encrypted)</string>
-    <string name="dev_transport_legacy">Phase-1 UDP (no pairing, unencrypted, A/B only)</string>
-    <string name="dev_congestion">Mic congestion controller (applies on the next Start)</string>
-    <string name="dev_congestion_floor">Cubic with a 64 KiB floor</string>
-    <string name="dev_congestion_default">quinn default Cubic</string>
-    <string name="dev_close">Close</string>
-    <!-- Localized: the user may see it before the proper screen of phase 5. -->
-    <string name="forget_pc">Forget this computer</string>
+    <!-- Main screen components (accessibility labels of the mic button, route row and settings). -->
+    <string name="mic_turning_on">Turning the microphone on</string>
+    <string name="start_talking">Start</string>
+    <string name="route_menu">How your phone is connected</string>
+    <string name="settings">Settings</string>
+    <!-- Main screen state table (spec 6.3). -->
+    <string name="scan_code">Scan the code</string>
+    <string name="tap_to_talk">Tap the microphone so they can hear you.</string>
+    <string name="mute_failed">We couldn\'t mute. Try again.</string>
+    <string name="see_what_happens">See what\'s wrong</string>
+    <string name="look_at_pc">Look at your computer\'s screen.</string>
+    <string name="voice_may_cut">Your voice may cut out.</string>
+    <string name="open_settings">Open settings</string>
+    <!-- Main screen, route menu, settings and notification (spec 6, 8, 12.2). -->
+    <string name="back_to_auto">Back to automatic</string>
+    <string name="disconnect">Disconnect</string>
+    <string name="computers">Your computers</string>
+    <string name="connect_another">Connect another computer</string>
+    <string name="remove_computer_ask">Remove this computer?</string>
+    <string name="notif_muted">Muted</string>
+    <string name="notif_stop">Stop</string>
+    <!-- A long mute (spec 6.6). -->
+    <string name="mute_reminder_channel">Mute reminders</string>
+    <string name="mute_reminder">Your microphone is still muted. Turn it off?</string>
+    <string name="mute_reminder_off">Turn off</string>
+    <string name="mute_reminder_keep">Keep it on</string>
+    <string name="notif_mic_off">Microphone off</string>
+    <string name="notif_open_app">Open PCphonic to talk again.</string>
 </resources>

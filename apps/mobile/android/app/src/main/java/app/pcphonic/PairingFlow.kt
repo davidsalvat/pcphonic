@@ -1,6 +1,8 @@
 package app.pcphonic
 
 import android.content.Context
+import app.pcphonic.ui.Notice
+import app.pcphonic.ui.pairResultRes
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -82,6 +84,28 @@ fun afterLocalNetworkDenied(granted: Boolean, linkPending: Boolean): DeniedResum
     else -> DeniedResume.ClearNotice
 }
 
+/**
+ * Pure: the notice to keep when the screen is restored after the process died. The pairing code
+ * is deliberately not saved, so a local network notice of the Pair walk would offer a step that
+ * can no longer continue: it is dropped and the normal screen shows.
+ */
+fun restoredNotice(notice: Notice?, walk: PermissionWalk, linkPending: Boolean): Notice? = when {
+    walk == PermissionWalk.Pair && !linkPending &&
+        (notice == Notice.LocalNetworkReason || notice == Notice.LocalNetworkDenied) -> null
+    else -> notice
+}
+
+/**
+ * Pure: the screen state a finished pairing leaves. Paired is no state at all: the idle screen
+ * (row 8), where only a tap on the mic starts the voice (spec 6.4); nothing here starts a session.
+ */
+fun pairEndState(result: PairResult): PairState? = when (result) {
+    is PairResult.Paired -> null
+    is PairResult.Unreachable ->
+        PairState.Ended(pairResultRes(result) ?: R.string.pc_not_found, diagnostic = result.diagnostic)
+    else -> PairState.Ended(pairResultRes(result) ?: R.string.pc_not_found)
+}
+
 /** Pure: whether an opened link is a PCphonic pairing link (spec §7.2) by its parts. */
 fun isPairingLink(action: String?, scheme: String?, host: String?, path: String?): Boolean =
     action == "android.intent.action.VIEW" && scheme == "https" && host == "pcphonic.app" &&
@@ -132,11 +156,7 @@ object PairingFlow {
                 }
                 r
             }
-            state = when (result) {
-                is PairResult.Paired -> PairState.Ended(R.string.paired, paired = true)
-                is PairResult.Unreachable -> PairState.Ended(pairResultRes(result), diagnostic = result.diagnostic)
-                else -> PairState.Ended(pairResultRes(result))
-            }
+            state = pairEndState(result)
         }
     }
 

@@ -21,6 +21,8 @@ use std::thread::Thread;
 use pcphonic_engine::CaptureSide;
 use pcphonic_proto::wire::SAMPLE_RATE;
 
+use crate::mute::MicGate;
+
 #[cfg(target_os = "android")]
 pub use android::{CaptureHandle, open};
 #[cfg(not(target_os = "android"))]
@@ -59,6 +61,8 @@ pub struct CallbackState {
     next_frame: i64,
     send_thread: Thread,
     counters: Arc<CaptureCounters>,
+    /// Phone-side mute and voice level, applied before the samples reach the ring.
+    gate: MicGate<'static>,
 }
 
 impl CallbackState {
@@ -75,6 +79,7 @@ impl CallbackState {
             next_frame: 0,
             send_thread,
             counters,
+            gate: MicGate::global(),
         }
     }
 
@@ -117,7 +122,10 @@ impl CallbackState {
                 now_us.saturating_sub(samples_to_us(samples.len()))
             }
         };
-        self.capture.push_samples(samples, first_us);
+        let capture = &mut self.capture;
+        self.gate.process(samples, |chunk, offset| {
+            capture.push_samples(chunk, first_us + samples_to_us(offset));
+        });
         // Stay in AAudio's position domain for the fallback path.
         self.next_frame = first_frame.saturating_add(burst);
         let total = self.pending + samples.len();
@@ -446,6 +454,40 @@ mod tests {
         assert!(s.on_burst(&[0; 480], Some(960), Some((480, 5_013_000_000)), 5_010_000));
         assert_eq!(capture_times(&mut send), vec![5_000_000, 5_000_000]);
         assert_eq!(counters.timestamp_fallbacks.load(Ordering::Relaxed), 1);
+    }
+
+    /// Muted, the stream keeps flowing: same frames and capture times, silent after the ramp.
+    #[test]
+    fn muted_capture_keeps_sending_silence() {
+        use crate::mute::{LevelMeter, LocalMute};
+        let mute: &'static LocalMute = Box::leak(Box::new(LocalMute::new()));
+        let level: &'static LevelMeter = Box::leak(Box::new(LevelMeter::new()));
+        let (mut s, mut send, _) = state(480);
+        s.gate = MicGate::new(mute, level);
+        mute.set(true);
+        assert!(s.on_burst(&[9_000; 480], None, None, 1_000_000));
+        assert!(s.on_burst(&[9_000; 480], None, None, 1_010_000));
+        let mut out = [0u8; 1500];
+        let mut frames = Vec::new();
+        while let Some(n) = send.next_datagram(0, &mut out) {
+            if let Ok(Packet::Audio { header, pcm_le }) = decode(&out[..n]) {
+                let pcm: Vec<i16> = pcm_le
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|b| i16::from_le_bytes(*b))
+                    .collect();
+                frames.push((header.capture_time_us, pcm));
+            }
+        }
+        assert_eq!(frames.len(), 2);
+        assert_eq!(frames[0].0, 1_000_000 - 10_000);
+        assert_eq!(frames[1].0, 1_010_000 - 10_000);
+        assert!(frames[0].1[0] > 8_000, "the ramp starts near full gain");
+        assert!(frames[1].1.iter().all(|&x| x == 0));
+        // The level is what was sent: only the start of the ramp shows.
+        let peak = level.take();
+        assert!(peak > 0.0 && peak < 9_000.0 / 32_768.0, "{peak}");
     }
 
     #[test]

@@ -493,6 +493,8 @@ fn start_with(
     if let Some(failed) = failed {
         failed.shutdown();
     }
+    // A started session starts unmuted (spec §6.4); reconnections within it keep the mute.
+    crate::mute::MUTE.set(false);
     let running = match (config.dev_transport, &config.pc) {
         (DevTransport::Quic, Some(pc)) => {
             let preset = config.input_preset;
@@ -509,7 +511,10 @@ fn start_with(
                 frame_len,
             };
             Running::Quic(QuicEngine::start(params, |w| {
-                Box::new(CaptureMic::new(preset, w))
+                Box::new(crate::micoff::SwitchedMic::new(
+                    Box::new(CaptureMic::new(preset, w)),
+                    &crate::micoff::CAPTURE,
+                ))
             })?)
         }
         (DevTransport::Quic, None) => return Err(EngineError::InvalidConfig),
@@ -585,6 +590,20 @@ pub fn sensor_event(kind: u8, value: i16, time_us: u64) {
         // A full queue is counted in `events_unsent`; Kotlin has nothing to do about it.
         let _ = e.sensor_event(kind, value, time_us);
     }
+}
+
+/// Mutes or unmutes the microphone on the phone (10 ms ramp; silence keeps flowing to the PC).
+/// Cheap, never blocks; kept across reconnections, reset to unmuted by `start`.
+#[uniffi::export]
+pub fn set_muted(muted: bool) {
+    crate::mute::MUTE.set(muted);
+}
+
+/// The voice level since the last call, 0..1 (peak of what is sent; 0 while muted or stopped).
+/// Cheap, lock-free; the UI polls it at 15 Hz.
+#[uniffi::export]
+pub fn voice_level() -> f32 {
+    crate::mute::LEVEL.take()
 }
 
 /// Makes `engine` the running engine, as `start` would (host tests).
@@ -773,6 +792,29 @@ mod tests {
         stopper.join().unwrap();
         assert_eq!(stats().state, EngineState::Stopped);
         drop(silent);
+    }
+
+    #[test]
+    fn start_unmutes_and_a_second_start_does_not() {
+        let silent = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let target = silent.local_addr().unwrap();
+        let c = config(10, DevTransport::UdpLegacy);
+        set_muted(true);
+        start_with(c.clone(), target, Timing::PRODUCTION).unwrap();
+        assert!(
+            !crate::mute::MUTE.is_muted(),
+            "a started session is unmuted"
+        );
+        set_muted(true);
+        assert!(start_with(c, target, Timing::PRODUCTION).is_err());
+        assert!(
+            crate::mute::MUTE.is_muted(),
+            "a refused start keeps the mute"
+        );
+        // The host microphone produces no audio: no voice.
+        assert_eq!(voice_level(), 0.0);
+        stop();
+        set_muted(false);
     }
 
     #[test]

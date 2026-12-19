@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "apps/desktop", "apps/mobile/rust"]
+members = ["crates/*", "apps/desktop", "apps/mobile/rust", "tools/design-tokens"]
 # cargo-fuzz crate: nightly only, built on its own (`cargo +nightly fuzz run <target>`).
 exclude = ["fuzz"]
 

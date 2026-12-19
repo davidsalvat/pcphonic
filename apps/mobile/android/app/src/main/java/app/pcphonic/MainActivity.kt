@@ -1,124 +1,134 @@
 package app.pcphonic
 
 import android.Manifest
-import android.annotation.SuppressLint
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.media.AudioManager
+import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.provider.Settings
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawingPadding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.RadioButton
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.dynamicDarkColorScheme
-import androidx.compose.material3.dynamicLightColorScheme
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.liveRegion
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.core.content.edit
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import app.pcphonic.ui.ActionKind
+import app.pcphonic.ui.Inputs
+import app.pcphonic.ui.MainCallbacks
+import app.pcphonic.ui.MainScreen
+import app.pcphonic.ui.MicTap
+import app.pcphonic.ui.Notice
+import app.pcphonic.ui.Page
+import app.pcphonic.ui.PageSaver
+import app.pcphonic.ui.PcphonicTheme
+import app.pcphonic.ui.ProblemIds
+import app.pcphonic.ui.ProblemPage
+import app.pcphonic.ui.RouteMenuModel
+import app.pcphonic.ui.Session
+import app.pcphonic.ui.SettingsPage
+import app.pcphonic.ui.SettingsActions
+import app.pcphonic.ui.SettingsState
+import app.pcphonic.ui.Wish
+import app.pcphonic.ui.localNumbersOf
+import app.pcphonic.ui.components.MicLook
+import app.pcphonic.ui.components.Route
+import app.pcphonic.ui.parentOf
+import app.pcphonic.ui.perceivedLevel
+import app.pcphonic.ui.problemPageOf
+import app.pcphonic.ui.shownDiagnostic
+import app.pcphonic.ui.suggestsCable
+import app.pcphonic.ui.viewOf
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import uniffi.pcphonic_mobile.DevCongestion
 import uniffi.pcphonic_mobile.DevTransport
-import uniffi.pcphonic_mobile.Diagnostic
 import uniffi.pcphonic_mobile.EngineState
 import uniffi.pcphonic_mobile.EngineStats
-import uniffi.pcphonic_mobile.InputPreset
+
+/** What the user is on the way to when the permissions are walked. */
+enum class PermissionWalk {
+    /** A tap on the idle mic: microphone, notifications, local network, then the session. */
+    Start,
+
+    /** A code to connect with: local network, then the pairing. */
+    Pair,
+}
+
+/** Android 17: the local network needs a permission for apps targeting it. */
+const val ANDROID_17 = 37
 
 /**
- * The only screen: one big button and one status line (plus, when useful, a hint line and the
- * cable guidance).
+ * Pure: the permission moment that must open before [walk] can happen, or null when nothing is
+ * missing. Microphone first (Start only), then notifications (Android 13+, asked once; a "no"
+ * never comes back here), then the local network (Android 17+, before any connection or search).
+ */
+fun nextPermissionMoment(
+    walk: PermissionWalk,
+    sdk: Int,
+    notificationsAsked: Boolean,
+    granted: (String) -> Boolean,
+): Notice? = when {
+    walk == PermissionWalk.Start && !granted(Manifest.permission.RECORD_AUDIO) -> Notice.MicReason
+    walk == PermissionWalk.Start && sdk >= Build.VERSION_CODES.TIRAMISU &&
+        !granted(Manifest.permission.POST_NOTIFICATIONS) && !notificationsAsked -> Notice.NotifReason
+    sdk >= ANDROID_17 && !granted(Manifest.permission.ACCESS_LOCAL_NETWORK) -> Notice.LocalNetworkReason
+    else -> null
+}
+
+/**
+ * The only activity: the main screen ([MainScreen], one pure [viewOf] of what is known) and the
+ * plain pages over it (Ajustes, "Ver qué pasa", the developer page in debug builds), Back
+ * returning to the main screen.
  *
- * First open, no computer saved: "Connect to your computer" opens the Google Play services code
- * scanner (no camera permission); the computer's code can also arrive as an App Link (the system
- * camera, or any app): a link first asks "Connect this phone to your computer?" and waits for the
- * tap (the scanner is already the user's choice). Then: "Connecting…" → local network permission if
- * needed → pairing (in [PairingFlow], so a rotation loses nothing) → "Done!" with Start. The voice
- * never starts by itself: Start is always a tap with the screen in front.
+ * First open, no computer saved: "Escanear el código" opens the Google Play services code scanner
+ * (no camera permission); the computer's code can also arrive as an App Link (the system camera,
+ * or any app): a link first asks "Connect this phone to your computer?" and waits for the tap (the
+ * scanner is already the user's choice). Then: "Connecting…" → local network permission if
+ * needed → pairing (in [PairingFlow], so a rotation loses nothing) → the idle screen. The voice
+ * never starts by itself: a tap on the mic button starts it, always with the screen in front; a
+ * session started that way starts unmuted. Then the button mutes and unmutes (phone-side, the
+ * same [MuteState] as the notification's actions); stopping is in the route menu and the
+ * notification.
  *
  * Permissions are asked only after the user taps, one at a time, and always in two steps: first
- * the one-line reason on the status line with a "Continue" button, then (on that tap) the system
+ * the one-line reason as the title block's line with "Seguir", then (on that tap) the system
  * dialog. Microphone (required), notifications (Android 13+, first session only, a "no" does not
  * block) and local network (Android 17+, right before the first connection or search). Nothing is
- * asked when the app opens.
- *
- * Long press on the status line opens the developer menu.
+ * asked when the app opens. An open moment (and the step it leads to) is kept in the saved state,
+ * so a rotation or the system rebuilding the screen never leaves it without its "Seguir".
  */
 class MainActivity : ComponentActivity() {
-
-    /** A permission sentence shown on the status line instead of the connection state. */
-    @SuppressLint("InlinedApi") // Constant strings; each is only requested on the Android version that has it.
-    private enum class Notice(val permission: String?) {
-        MicReason(Manifest.permission.RECORD_AUDIO),
-        MicDenied(null),
-
-        NotifReason(Manifest.permission.POST_NOTIFICATIONS),
-
-        LocalNetworkReason(Manifest.permission.ACCESS_LOCAL_NETWORK),
-        LocalNetworkDenied(null),
-    }
-
-    /** What to do once the local network permission is settled. */
-    private enum class Next { Start, Pair }
 
     private var notice by mutableStateOf<Notice?>(null)
 
     /** The system refused to start the voice service (app not in front): say so, never crash. */
     private var startFailed by mutableStateOf(false)
-    private var afterLocalNetwork = Next.Start
+
+    /** A session was started once: the idle screen no longer says "tap the microphone". */
+    private var firstSessionDone by mutableStateOf(false)
+    private var afterLocalNetwork = PermissionWalk.Start
     private var scanJob: Job? = null
 
     private val prefs by lazy { getSharedPreferences("pcphonic", MODE_PRIVATE) }
@@ -131,7 +141,7 @@ class MainActivity : ComponentActivity() {
 
     private val askMic = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         recordResult(Manifest.permission.RECORD_AUDIO, granted)
-        if (granted) continueWithNotifications() else notice = Notice.MicDenied
+        if (granted) walk(PermissionWalk.Start) else notice = Notice.MicDenied
     }
 
     private val askNotifications =
@@ -140,7 +150,7 @@ class MainActivity : ComponentActivity() {
                 recordResult(Manifest.permission.POST_NOTIFICATIONS, granted)
             }
             // Either way: without notifications the voice still works, only the top-bar entry is lost.
-            continueWithLocalNetwork(Next.Start)
+            walk(PermissionWalk.Start)
         }
 
     private val askLocalNetwork =
@@ -152,26 +162,43 @@ class MainActivity : ComponentActivity() {
         }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        // Before super.onCreate: swaps the launch theme (logo on the app background) for Theme.PCphonic.
+        installSplashScreen()
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        firstSessionDone = prefs.getBoolean(FIRST_SESSION, false)
+        savedInstanceState?.let(::restoreMoment)
+        // Dark only: transparent bars with light icons whatever the system theme.
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+        )
         setContent {
-            PcphonicTheme {
-                Screen(
-                    notice = notice,
-                    pairing = PairingFlow.state,
-                    startFailed = startFailed,
-                    onStart = ::onStartTapped,
-                    onConnect = ::onConnectTapped,
-                    onConfirmLink = ::onPairConfirmed,
-                    onCancelLink = ::onPairCancelled,
-                    onContinue = ::onContinueTapped,
-                    onRetry = ::onRetryTapped,
-                    onStop = { MicService.stop(this) },
-                )
-            }
+            PcphonicTheme { App() }
         }
         // A recreated screen (rotation) already handled its link.
         if (savedInstanceState == null) handleLink(intent)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(KEY_NOTICE, notice?.name)
+        outState.putString(KEY_AFTER_LOCAL_NETWORK, afterLocalNetwork.name)
+        outState.putString(KEY_PENDING_PERMISSION, pendingPermission)
+        outState.putLong(KEY_LAUNCHED_AT, launchedAt)
+    }
+
+    /** The permission moment that was open when the screen was rebuilt (rotation, process death). */
+    private fun restoreMoment(state: Bundle) {
+        afterLocalNetwork = state.getString(KEY_AFTER_LOCAL_NETWORK)
+            ?.let { name -> PermissionWalk.entries.firstOrNull { it.name == name } }
+            ?: PermissionWalk.Start
+        notice = restoredNotice(
+            state.getString(KEY_NOTICE)?.let { name -> Notice.entries.firstOrNull { it.name == name } },
+            afterLocalNetwork,
+            linkPending = PairingFlow.pendingLink != null,
+        )
+        pendingPermission = state.getString(KEY_PENDING_PERMISSION)
+        launchedAt = state.getLong(KEY_LAUNCHED_AT, 0L)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -237,7 +264,7 @@ class MainActivity : ComponentActivity() {
      */
     private fun onPairConfirmed() {
         if (PairingFlow.pendingLink == null) return
-        continueWithLocalNetwork(Next.Pair)
+        walk(PermissionWalk.Pair)
     }
 
     /** "Cancel" under a link: forget it. */
@@ -259,53 +286,49 @@ class MainActivity : ComponentActivity() {
         startFailed = false
         PairingFlow.clear()
         MicService.clearProblems()
-        if (isGranted(Manifest.permission.RECORD_AUDIO)) {
-            continueWithNotifications()
-        } else {
-            notice = Notice.MicReason
-        }
+        walk(PermissionWalk.Start)
     }
 
     /** "Try again" after a denied permission: back to what the user was doing. */
     private fun onRetryTapped() {
         if (notice == Notice.LocalNetworkDenied && PairingFlow.pendingLink != null) {
             notice = null
-            continueWithLocalNetwork(Next.Pair)
+            walk(PermissionWalk.Pair)
         } else {
             onStartTapped()
         }
     }
 
-    private fun continueWithNotifications() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            !isGranted(Manifest.permission.POST_NOTIFICATIONS) &&
-            !prefs.getBoolean(NOTIF_ASKED, false)
-        ) {
-            notice = Notice.NotifReason
-        } else {
-            continueWithLocalNetwork(Next.Start)
-        }
-    }
-
-    private fun continueWithLocalNetwork(next: Next) {
+    /** The next missing permission of [next] shows its reason; with none missing, [next] happens. */
+    private fun walk(next: PermissionWalk) {
         afterLocalNetwork = next
-        // Android 17 (API 37) blocks the local network for apps targeting it until this is granted.
-        if (Build.VERSION.SDK_INT >= ANDROID_17 && !isGranted(Notice.LocalNetworkReason.permission!!)) {
-            notice = Notice.LocalNetworkReason
-        } else {
-            proceed(next)
-        }
+        val moment = nextPermissionMoment(
+            next,
+            Build.VERSION.SDK_INT,
+            notificationsAsked = prefs.getBoolean(NOTIF_ASKED, false),
+            granted = ::isGranted,
+        )
+        if (moment != null) notice = moment else proceed(next)
     }
 
-    private fun proceed(next: Next) = when (next) {
-        Next.Start -> startService()
-        Next.Pair -> pair()
+    private fun proceed(next: PermissionWalk) = when (next) {
+        PermissionWalk.Start -> startService()
+        PermissionWalk.Pair ->
+            // The read code lives in memory only: after process death it is gone, so the screen goes
+            // back to where a new scan starts instead of a "Seguir" that leads nowhere.
+            if (PairingFlow.pendingLink != null) pair() else notice = null
     }
 
     private fun startService() {
         notice = null
+        // The user tapped to talk: this session starts unmuted (spec 6.4).
+        MuteState.sessionStarted()
         // Always from a tap with the screen in front; if the system still refuses, say so.
         startFailed = !MicService.start(this)
+        if (!startFailed && !firstSessionDone) {
+            firstSessionDone = true
+            prefs.edit { putBoolean(FIRST_SESSION, true) }
+        }
     }
 
     override fun onResume() {
@@ -319,7 +342,7 @@ class MainActivity : ComponentActivity() {
                 when (afterLocalNetworkDenied(isGranted(Notice.LocalNetworkReason.permission!!), PairingFlow.pendingLink != null)) {
                     DeniedResume.KeepNotice -> Unit
                     DeniedResume.ClearNotice -> notice = null
-                    DeniedResume.ResumePairing -> proceed(Next.Pair)
+                    DeniedResume.ResumePairing -> proceed(PermissionWalk.Pair)
                 }
             else -> {
                 val permission = current.permission ?: return
@@ -335,8 +358,7 @@ class MainActivity : ComponentActivity() {
             remove(denialsKey(permission))
         }
         when (current) {
-            Notice.MicReason -> continueWithNotifications()
-            Notice.NotifReason -> continueWithLocalNetwork(Next.Start)
+            Notice.MicReason, Notice.NotifReason -> walk(PermissionWalk.Start)
             Notice.LocalNetworkReason -> proceed(afterLocalNetwork)
             else -> notice = null
         }
@@ -360,7 +382,7 @@ class MainActivity : ComponentActivity() {
         if (prefs.getBoolean(blockedKey(permission), false)) {
             // The system would answer "no" without showing anything: send the user where it can be changed.
             if (current == Notice.NotifReason) {
-                continueWithLocalNetwork(Next.Start)
+                walk(PermissionWalk.Start)
             } else {
                 startActivity(
                     Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)),
@@ -399,32 +421,49 @@ class MainActivity : ComponentActivity() {
         ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
 
     private companion object {
-        const val ANDROID_17 = 37
         const val NOTIF_ASKED = "asked:notifications"
+
+        // The open permission moment in the saved state.
+        const val KEY_NOTICE = "notice"
+        const val KEY_AFTER_LOCAL_NETWORK = "after_local_network"
+        const val KEY_PENDING_PERMISSION = "pending_permission"
+        const val KEY_LAUNCHED_AT = "launched_at"
+        const val FIRST_SESSION = "first_session_done"
+        const val SHOW_NUMBERS = "show_numbers"
+
+        /** About 15 voice-level reads a second. */
+        const val LEVEL_MS = 66L
+
+        /** Stands for "a computer is known" with the developer phase-1 transport, which pairs nothing. */
+        val LEGACY_COMPUTER = SavedComputer("", "", "", 0, emptyList(), emptyList(), 0L, forgotten = false)
 
         /** An answer faster than this means the system said "no" without showing a dialog. */
         const val NO_DIALOG_MS = 600L
-
 
         fun blockedKey(permission: String) = "blocked:$permission"
         fun rationaleKey(permission: String) = "rationale:$permission"
         fun denialsKey(permission: String) = "denials:$permission"
     }
 
-    /** What the screen shows, derived from a notice, the pairing, the service and the engine. */
+    // ---- Rendering: everything below reads state and calls the steps above ----
+
+    /** Opens this app's page in the system settings (a blocked permission is changed there). */
+    private fun openAppSettings() {
+        startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
+    }
+
+    /** Whether the permission behind a refusal [n] will no longer show its dialog. */
+    private fun blockedFor(n: Notice?): Boolean = when (n) {
+        Notice.MicDenied -> prefs.getBoolean(blockedKey(Manifest.permission.RECORD_AUDIO), false)
+        Notice.LocalNetworkDenied ->
+            Notice.LocalNetworkReason.permission?.let { prefs.getBoolean(blockedKey(it), false) } ?: false
+        else -> false
+    }
+
+    /** The main screen and its pages, from the notice, the pairing, the service and the engine. */
     @Composable
-    private fun Screen(
-        notice: Notice?,
-        pairing: PairState?,
-        startFailed: Boolean,
-        onStart: () -> Unit,
-        onConnect: () -> Unit,
-        onConfirmLink: () -> Unit,
-        onCancelLink: () -> Unit,
-        onContinue: () -> Unit,
-        onRetry: () -> Unit,
-        onStop: () -> Unit,
-    ) {
+    private fun App() {
+        var page by rememberSaveable(stateSaver = PageSaver) { mutableStateOf<Page>(Page.Main) }
         var phase by remember { mutableStateOf(Engine.phase) }
         var serviceRunning by remember { mutableStateOf(MicService.running) }
         var outcome by remember { mutableStateOf(MicService.outcome) }
@@ -432,8 +471,18 @@ class MainActivity : ComponentActivity() {
         var cableWarning by remember { mutableStateOf(MicService.cableDataWarning) }
         var stats by remember { mutableStateOf<EngineStats?>(null) }
         var computer by remember { mutableStateOf<SavedComputer?>(null) }
-        var devMenu by remember { mutableStateOf(false) }
+        var computers by remember { mutableStateOf<List<SavedComputer>>(emptyList()) }
+        // Removed in Ajustes but maybe not yet written: kept off screen until the store agrees.
+        val removing = remember { Removals() }
+        var showNumbers by remember { mutableStateOf(prefs.getBoolean(SHOW_NUMBERS, false)) }
+        var menuOpen by remember { mutableStateOf(false) }
         var cableHelp by remember { mutableStateOf(false) }
+        // Written about 15 times a second while talking; read only inside the mic button (never here,
+        // which would compose the whole screen again each time).
+        val level = remember { mutableFloatStateOf(0f) }
+        val readLevel = remember(level) { { level.floatValue } }
+        val muted by MuteState.muted.collectAsState()
+        val micRestarting by MuteState.restarting.collectAsState()
         val context = LocalContext.current
 
         // Four times per second, only while the screen is in front.
@@ -447,350 +496,175 @@ class MainActivity : ComponentActivity() {
                     identityProblem = MicService.identityProblem
                     cableWarning = MicService.cableDataWarning
                     stats = withContext(Dispatchers.Default) { Engine.stats() }
-                    computer = withContext(Dispatchers.IO) { ComputerStore.mostRecent(context) }
+                    val saved = removing.hide(withContext(Dispatchers.IO) { ComputerStore.load(context) })
+                    computer = saved.mostRecent()
+                    computers = saved.items.sortedByDescending { it.lastUsed }
                     delay(250)
                 }
             }
         }
 
         val state = stats?.state ?: EngineState.STOPPED
-        // Stop stays available for as long as the service (and its notification) is alive.
+        // The session lasts as long as the service (and its notification) is alive.
         val active = serviceRunning || phase == Engine.Phase.Starting
-        val needsPc = computer == null && Engine.devTransport == DevTransport.QUIC
-        val forgotten = computer?.forgotten == true
-        // The connect button opens the scanner: first connection, or after the computer forgot us.
-        val connectLabel = if (forgotten) R.string.reconnect else R.string.connect_to_pc
-        val busyPairing = pairing == PairState.Preparing || pairing == PairState.Connecting
+        val engine = when {
+            active -> when (phase) {
+                Engine.Phase.Starting -> EngineState.SEARCHING
+                Engine.Phase.Failed -> EngineState.FAILED
+                else -> state
+            }
+            else -> outcome ?: if (startFailed || phase == Engine.Phase.Failed) EngineState.FAILED else EngineState.STOPPED
+        }
+        // The developer's phase-1 transport needs no saved computer.
+        val known = computer ?: LEGACY_COMPUTER.takeIf { Engine.devTransport == DevTransport.UDP_LEGACY }
+        val diagnostic = if (active) shownDiagnostic(state, stats?.diagnostic) else null
+        val base = viewOf(
+            Inputs(
+                notice = notice,
+                pairing = PairingFlow.state,
+                session = if (active) Session.On else Session.Off,
+                engine = engine,
+                diagnostic = diagnostic,
+                computer = known,
+                pc = null,
+                pendingMute = null,
+                firstSessionDone = firstSessionDone,
+                nowMs = SystemClock.elapsedRealtime(),
+                showNumbers = showNumbers,
+                localMuted = muted,
+                micRestarting = micRestarting,
+                permissionBlocked = blockedFor(notice),
+                cable = active && stats?.cable == true,
+                identityDamaged = identityProblem,
+                localNumbers = localNumbersOf(stats),
+                phoneProblems = if (active && cableWarning) listOf(ProblemIds.CABLE_MOBILE_DATA) else emptyList(),
+            ),
+        )
+        // The cable is offered when the wifi is the problem, or while searching for the computer
+        // (not while it is simply away: a turned-off computer is not helped by a cable).
+        val offerCable = diagnostic?.let(::suggestsCable) == true ||
+            (active && computer != null && state == EngineState.SEARCHING)
+        val route = base.route
+        // The cable guidance, asked for from the route menu, takes the line while the wifi is the route.
+        LaunchedEffect(route) {
+            if (route != Route.Wifi) cableHelp = false
+            if (route == null) menuOpen = false
+        }
+        val showCableHelp = cableHelp && route == Route.Wifi && notice == null
+        val view = if (showCableHelp) {
+            base.copy(line = R.string.cable_hint, action = ActionKind.OpenSettings, backToAuto = false, problem = null)
+        } else {
+            base
+        }
+        val menu = if (menuOpen && route != null) RouteMenuModel(computer?.name, route, offerCable) else null
 
-        var hint: Int? = null
-        var diagnostic: Diagnostic? = null
-        var pairDiagnostic: Diagnostic? = null
-        val status: Int
-        val label: Int
-        val onClick: () -> Unit
-        when {
-            notice != null -> {
-                status = when (notice) {
-                    Notice.MicReason -> R.string.mic_reason
-                    Notice.MicDenied -> R.string.mic_denied
-                    Notice.NotifReason -> R.string.notif_reason
-                    Notice.LocalNetworkReason -> R.string.local_network_reason
-                    Notice.LocalNetworkDenied -> R.string.local_network_denied
-                }
-                if (notice.permission != null) {
-                    label = R.string.continue_
-                    onClick = onContinue
-                } else {
-                    label = R.string.retry
-                    onClick = onRetry
-                }
-            }
-            pairing != null -> {
-                status = when (pairing) {
-                    PairState.Preparing -> R.string.scanner_preparing
-                    PairState.ConfirmLink -> R.string.confirm_link_title
-                    PairState.Connecting -> R.string.connecting
-                    is PairState.Ended -> pairing.text
-                }
-                // Already the status line: only used to offer the cable.
-                pairDiagnostic = (pairing as? PairState.Ended)?.diagnostic
-                when {
-                    pairing == PairState.ConfirmLink -> {
-                        label = R.string.confirm_link_button
-                        onClick = onConfirmLink
+        // The voice level, about 15 times a second, only while the live button is on screen.
+        val listening = page == Page.Main && view.mic == MicLook.Live
+        LaunchedEffect(listening, lifecycle) {
+            level.floatValue = 0f
+            if (!listening) return@LaunchedEffect
+            lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                try {
+                    while (true) {
+                        level.floatValue = perceivedLevel(Engine.voiceLevel())
+                        delay(LEVEL_MS)
                     }
-                    // Paired, or a failed rescan with a computer already saved: Start is next,
-                    // always the user's tap (the voice never starts by itself).
-                    (pairing as? PairState.Ended)?.paired == true || !(needsPc || forgotten || busyPairing) -> {
-                        label = R.string.start
-                        onClick = onStart
-                    }
-                    else -> {
-                        label = connectLabel
-                        onClick = onConnect
-                    }
+                } finally {
+                    level.floatValue = 0f
                 }
-            }
-            active -> {
-                status = when (phase) {
-                    Engine.Phase.Starting -> R.string.searching
-                    Engine.Phase.Failed -> R.string.failed
-                    else -> statusRes(state)
-                }
-                hint = hintRes(state)
-                diagnostic = shownDiagnostic(state, stats?.diagnostic)
-                label = R.string.stop
-                onClick = onStop
-            }
-            needsPc -> {
-                status = R.string.connect_hint
-                label = R.string.connect_to_pc
-                onClick = onConnect
-            }
-            forgotten || outcome == EngineState.FORGOTTEN -> {
-                status = R.string.forgotten
-                label = R.string.reconnect
-                onClick = onConnect
-            }
-            identityProblem -> {
-                status = R.string.identity_damaged
-                label = R.string.reconnect
-                onClick = onConnect
-            }
-            else -> {
-                status = when {
-                    startFailed -> R.string.failed
-                    outcome != null -> statusRes(outcome!!)
-                    phase == Engine.Phase.Failed -> R.string.failed
-                    else -> R.string.stopped
-                }
-                label = R.string.start
-                onClick = onStart
             }
         }
-        // The cable is offered when the wifi is the problem, or while searching for the computer
-        // (not while it is simply away: a turned-off computer is not helped by a cable, and no
-        // diagnostic is shown then, see `shownDiagnostic`).
-        val offerCable = (diagnostic ?: pairDiagnostic)?.let(::suggestsCable) == true ||
-            (active && computer != null && state == EngineState.SEARCHING)
 
-        Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .safeDrawingPadding()
-                    .verticalScroll(rememberScrollState())
-                    .padding(24.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
-            ) {
-                Button(
-                    onClick = onClick,
-                    enabled = notice != null || !busyPairing,
-                    modifier = Modifier.size(200.dp),
-                    shape = CircleShape,
-                ) {
-                    Text(stringResource(label), fontSize = 24.sp, textAlign = TextAlign.Center)
-                }
-                Spacer(Modifier.height(32.dp))
-                Text(
-                    text = stringResource(status),
-                    style = MaterialTheme.typography.titleLarge,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        // Announced by screen readers as soon as it changes (e.g. a permission reason).
-                        .semantics { liveRegion = LiveRegionMode.Polite }
-                        .pointerInput(Unit) { detectTapGestures(onLongPress = { devMenu = true }) },
-                )
-                val extra = listOfNotNull(
-                    hint,
-                    diagnostic?.let(::diagnosticRes),
-                    if (active && cableWarning) R.string.cable_mobile_data else null,
-                )
-                for (line in extra) {
-                    Spacer(Modifier.height(12.dp))
-                    Text(
-                        text = stringResource(line),
-                        style = MaterialTheme.typography.bodyLarge,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-                if (pairing == PairState.ConfirmLink) {
-                    Spacer(Modifier.height(12.dp))
-                    TextButton(onClick = onCancelLink) { Text(stringResource(R.string.cancel)) }
-                }
-                if (offerCable) {
-                    Spacer(Modifier.height(24.dp))
-                    if (!cableHelp) {
-                        OutlinedButton(onClick = { cableHelp = true }) { Text(stringResource(R.string.cable_connect)) }
-                    } else {
-                        Text(
-                            text = stringResource(R.string.cable_hint),
-                            style = MaterialTheme.typography.bodyLarge,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        Spacer(Modifier.height(12.dp))
-                        OutlinedButton(onClick = { openTetherSettings(context) }) {
-                            Text(stringResource(R.string.cable_open_settings))
+        BackHandler(enabled = page != Page.Main) { page = parentOf(page) }
+
+        when (val p = page) {
+            Page.Main -> MainScreen(
+                view = view,
+                level = readLevel,
+                menu = menu,
+                callbacks = MainCallbacks(
+                    onMic = { tap ->
+                        when (tap) {
+                            // Under a refusal (row 2) the idle mic is the same as "Intentar otra vez":
+                            // it must not drop a code waiting for the local network permission.
+                            MicTap.Start -> if (notice != null) onRetryTapped() else onStartTapped()
+                            MicTap.Mute -> MicService.setMuted(this, true)
+                            MicTap.Unmute -> MicService.setMuted(this, false)
+                            MicTap.None -> Unit
+                        }
+                    },
+                    onAction = { action ->
+                        when (action) {
+                            ActionKind.Continue -> onContinueTapped()
+                            ActionKind.TryAgain -> if (notice != null) onRetryTapped() else onStartTapped()
+                            ActionKind.OpenSettings -> if (showCableHelp) openTetherSettings(this) else openAppSettings()
+                            ActionKind.Scan, ActionKind.Reconnect -> onConnectTapped()
+                            ActionKind.ConfirmLink -> onPairConfirmed()
+                            ActionKind.SeeWhatHappens -> view.problem?.let(::problemPageOf)?.let { page = it }
+                        }
+                    },
+                    onCancelLink = ::onPairCancelled,
+                    // Only shown when the PC says the position was chosen by hand (sync, later).
+                    onBackToAuto = {},
+                    onRoute = { menuOpen = true },
+                    onSettings = { page = Page.Settings },
+                    onMenuDismiss = { menuOpen = false },
+                    onMenuRoute = { tapped ->
+                        menuOpen = false
+                        cableHelp = tapped == Route.Cable && route != Route.Cable
+                    },
+                    onDisconnect = {
+                        menuOpen = false
+                        MicService.stop(this)
+                    },
+                ),
+            )
+            Page.Settings -> SettingsPage(
+                SettingsState(
+                    computers = computers,
+                    // The PC's state arrives with the sync (later): until then its rows stay hidden.
+                    pc = null,
+                    showNumbers = showNumbers,
+                    connected = active && state == EngineState.STREAMING,
+                    version = BuildConfig.VERSION_NAME,
+                ),
+                object : SettingsActions {
+                    override fun forget(pc: SavedComputer) {
+                        // The session's computer is the most recent one: stop it before it goes.
+                        if (MicService.running && pc.fp == computer?.fp) MicService.stop(context)
+                        removing.add(pc.fp)
+                        computers = computers.filter { it.fp != pc.fp }
+                        if (pc.fp == computer?.fp) computer = null
+                        lifecycleScope.launch(Dispatchers.IO) {
+                            hexToBytes(pc.fp)?.let { ComputerStore.remove(context, it) }
                         }
                     }
-                }
-                if (BuildConfig.DEBUG) {
-                    // Debug builds only (spec §12.14): the listening test's source switch.
-                    Spacer(Modifier.height(24.dp))
-                    MicSourceSelector(refresh = devMenu)
-                }
-            }
-        }
 
-        if (devMenu) {
-            DeveloperMenu(
-                stats = stats,
-                computer = computer,
-                onForget = { pc ->
-                    if (MicService.running) MicService.stop(context)
-                    lifecycleScope.launch(Dispatchers.IO) {
-                        hexToBytes(pc.fp)?.let { ComputerStore.remove(context, it) }
+                    override fun connectAnother() {
+                        page = Page.Main
+                        onConnectTapped()
                     }
-                    devMenu = false
+
+                    override fun setShowNumbers(on: Boolean) {
+                        showNumbers = on
+                        prefs.edit { putBoolean(SHOW_NUMBERS, on) }
+                    }
+
+                    // The PC-owned rows that send wishes are hidden until the sync lands.
+                    override fun wish(w: Wish) = Unit
+
+                    override fun openDeveloper() {
+                        if (DEVELOPER_PAGE) page = Page.Developer
+                    }
+
+                    override fun back() {
+                        page = Page.Main
+                    }
                 },
-                onClose = { devMenu = false },
             )
+            is Page.Problem -> ProblemPage(p.id, onFix = { openFix(this, it) }, onBack = { page = Page.Main })
+            // Reached only from Ajustes in debug builds.
+            Page.Developer -> DeveloperPage(stats, onBack = { page = Page.Settings })
         }
     }
-
-    /**
-     * Debug builds only: which microphone source the next Start uses, for the listening test (the
-     * phone's own voice cleaning, or as little of it as the phone allows). [refresh] re-reads the
-     * choice when the developer menu, which can change it too, opens or closes.
-     */
-    @Composable
-    private fun MicSourceSelector(refresh: Boolean) {
-        val context = LocalContext.current
-        val unprocessed = remember {
-            context.getSystemService(AudioManager::class.java)
-                ?.getProperty(AudioManager.PROPERTY_SUPPORT_AUDIO_SOURCE_UNPROCESSED)
-        }
-        val raw = rawSourceFor(unprocessed)
-        var preset by remember(refresh) { mutableStateOf(presetFor(Engine.inputPreset, unprocessed)) }
-        Column(Modifier.fillMaxWidth()) {
-            Text(stringResource(R.string.mic_source_testing), style = MaterialTheme.typography.labelLarge)
-            RadioGroup(
-                listOf(
-                    raw to if (raw == InputPreset.UNPROCESSED) R.string.dev_preset_raw else R.string.dev_preset_recognition,
-                    InputPreset.VOICE_COMMUNICATION to R.string.dev_preset_voice,
-                ),
-                preset,
-            ) {
-                preset = it
-                Engine.inputPreset = it
-            }
-        }
-    }
-
-    /** The "Advanced" view: technical text and numbers are allowed only here. */
-    @Composable
-    private fun DeveloperMenu(
-        stats: EngineStats?,
-        computer: SavedComputer?,
-        onForget: (SavedComputer) -> Unit,
-        onClose: () -> Unit,
-    ) {
-        val context = LocalContext.current
-        val unprocessed = remember {
-            context.getSystemService(AudioManager::class.java)
-                ?.getProperty(AudioManager.PROPERTY_SUPPORT_AUDIO_SOURCE_UNPROCESSED)
-        }
-        var preset by remember { mutableStateOf(presetFor(Engine.inputPreset, unprocessed)) }
-        var transport by remember { mutableStateOf(Engine.devTransport) }
-        var congestion by remember { mutableStateOf(Engine.devCongestion) }
-        AlertDialog(
-            onDismissRequest = onClose,
-            confirmButton = { TextButton(onClick = onClose) { Text(stringResource(R.string.dev_close)) } },
-            title = { Text(stringResource(R.string.dev_title)) },
-            text = {
-                Column(Modifier.verticalScroll(rememberScrollState())) {
-                    Text(stringResource(R.string.dev_input_preset), style = MaterialTheme.typography.labelLarge)
-                    RadioGroup(
-                        listOf(
-                            InputPreset.VOICE_COMMUNICATION to R.string.dev_preset_voice,
-                            InputPreset.UNPROCESSED to R.string.dev_preset_raw,
-                            InputPreset.VOICE_RECOGNITION to R.string.dev_preset_recognition,
-                        ),
-                        preset,
-                    ) {
-                        preset = it
-                        Engine.inputPreset = it
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    Text(stringResource(R.string.dev_transport), style = MaterialTheme.typography.labelLarge)
-                    RadioGroup(
-                        listOf(
-                            DevTransport.QUIC to R.string.dev_transport_quic,
-                            DevTransport.UDP_LEGACY to R.string.dev_transport_legacy,
-                        ),
-                        transport,
-                    ) {
-                        transport = it
-                        Engine.devTransport = it
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    Text(stringResource(R.string.dev_congestion), style = MaterialTheme.typography.labelLarge)
-                    RadioGroup(
-                        listOf(
-                            DevCongestion.FLOOR to R.string.dev_congestion_floor,
-                            DevCongestion.DEFAULT to R.string.dev_congestion_default,
-                        ),
-                        congestion,
-                    ) {
-                        congestion = it
-                        Engine.devCongestion = it
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    Text(stringResource(R.string.dev_frame))
-                    Spacer(Modifier.height(8.dp))
-                    val s = stats
-                    if (s != null) {
-                        Text(
-                            stringResource(
-                                R.string.dev_stats,
-                                s.state.name,
-                                s.framesSent.toString(),
-                                s.overruns.toString(),
-                                s.exclusiveGranted.toString(),
-                                s.burstFrames.toString(),
-                                s.timestampFallbacks.toString(),
-                            ),
-                        )
-                        Text(
-                            stringResource(
-                                R.string.dev_net_stats,
-                                s.rttUs.toString(),
-                                s.cable.toString(),
-                                s.diagnostic?.name ?: "-",
-                                s.pcPort.toString(),
-                                s.pcAddresses.joinToString(", "),
-                            ),
-                        )
-                        Text(stringResource(R.string.dev_event_stats, *devEventStatsArgs(s)))
-                    }
-                    if (computer != null) {
-                        Spacer(Modifier.height(8.dp))
-                        OutlinedButton(onClick = { onForget(computer) }) { Text(stringResource(R.string.forget_pc)) }
-                    }
-                }
-            },
-        )
-    }
-
-    @Composable
-    private fun <T> RadioGroup(options: List<Pair<T, Int>>, selected: T, onSelect: (T) -> Unit) {
-        options.forEach { (value, label) ->
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .selectable(selected = selected == value, role = Role.RadioButton, onClick = { onSelect(value) }),
-            ) {
-                RadioButton(selected = selected == value, onClick = null)
-                Text(stringResource(label))
-            }
-        }
-    }
-}
-
-@Composable
-private fun PcphonicTheme(content: @Composable () -> Unit) {
-    val dark = isSystemInDarkTheme()
-    val context = LocalContext.current
-    val colors = when {
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ->
-            if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
-        dark -> darkColorScheme()
-        else -> lightColorScheme()
-    }
-    MaterialTheme(colorScheme = colors, content = content)
 }

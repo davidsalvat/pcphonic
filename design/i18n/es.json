@@ -1,0 +1,108 @@
+{
+  "position": {
+    "ear": "En la oreja",
+    "hand": "En la mano",
+    "table": "En la mesa",
+    "pocket": "En el bolsillo",
+    "far": "Lejos de ti"
+  },
+  "diagnostics": {
+    "phone_no_wifi": {
+      "message": "Tu móvil no está conectado a ningún wifi.",
+      "fix": "Abrir wifi",
+      "help": "Conéctalo al mismo wifi que tu ordenador."
+    },
+    "different_networks": {
+      "message": "Tu móvil y tu ordenador están en redes distintas.",
+      "fix": "Conectar con cable",
+      "help": "Suele pasar si en casa hay dos wifis."
+    },
+    "router_isolation": {
+      "message": "Tu router no deja que tus aparatos se hablen.",
+      "fix": "Conectar con cable",
+      "help": "Pasa en wifis de invitados u hoteles."
+    },
+    "charge_only_cable": {
+      "message": "Este cable parece que solo carga. Prueba con otro.",
+      "line": "Este cable parece que solo carga.",
+      "help": "Prueba con otro: el que venía con el móvil suele servir."
+    },
+    "vpn_active": {
+      "message": "Tienes una VPN activa y puede bloquear la conexión.",
+      "help": "Apágala mientras hablas o deja pasar a PCphonic en sus ajustes.",
+      "fix": "Abrir ajustes"
+    },
+    "virtual_mic_missing": {
+      "message": "Falta una pieza en el ordenador.",
+      "fix": "Instalar"
+    },
+    "voice_quiet": {
+      "message": "Tu voz llega muy baja. Acerca el móvil a la boca o quítale la funda si tapa el micrófono.",
+      "line": "Tu voz llega muy baja.",
+      "help": "Acerca el móvil a la boca o quítale la funda si tapa el micrófono."
+    },
+    "voice_clipping": {
+      "message": "Tu voz llega saturada. Aleja un poco el móvil o habla un poco más bajo.",
+      "line": "Tu voz llega saturada.",
+      "help": "Aleja un poco el móvil o habla un poco más bajo."
+    },
+    "battery_killed": {
+      "message": "El móvil corta la conexión para ahorrar batería cuando apagas la pantalla. Deja que PCphonic funcione sin límite de batería.",
+      "line": "El móvil corta la conexión para ahorrar batería.",
+      "help": "Quita el límite de batería: en «Batería», elige «Sin restricciones».",
+      "fix": "Abrir ajustes"
+    },
+    "unstable_wifi": {
+      "message": "Tu wifi va a tirones.",
+      "help": "Acércate al router.",
+      "fix": "Conectar con cable"
+    }
+  },
+  "permissions": {
+    "microphone": {
+      "reason": "Para enviar tu voz al ordenador.",
+      "denied": "Sin permiso del micrófono no podemos enviar tu voz."
+    },
+    "notifications": { "reason": "Para que puedas ver y parar la conexión desde la barra de arriba." },
+    "battery": { "reason": "Para que no se corte cuando apagues la pantalla." },
+    "local_network": {
+      "reason": "Para encontrar tu ordenador en tu wifi.",
+      "denied": "Sin este permiso no podemos encontrar tu ordenador."
+    },
+    "bluetooth": { "reason": "Para saber si tienes auriculares conectados." }
+  },
+  "route": { "wifi": "Wifi", "cable": "Cable" },
+  "window": {
+    "mute": "Silenciar",
+    "unmute": "Volver a hablar"
+  },
+  "settings": {
+    "back": "Volver",
+    "where": "Dónde está el móvil",
+    "auto": "Automático",
+    "chooseYourself": "Elegir yo",
+    "whichPosition": "Elige dónde está",
+    "denoise": "Quitar ruidos de fondo",
+    "remove": "Quitar",
+    "removeAsk": "¿Quitar este móvil?",
+    "yes": "Sí",
+    "no": "No",
+    "experts": "Opciones para expertos",
+    "showNumbers": "Mostrar números",
+    "compare": "Comparar",
+    "compareNote": "Mantén pulsado «Original» y Discord oirá tu voz sin limpiar.",
+    "compareHold": "Original"
+  },
+  "advanced": {
+    "numbers": {
+      "delay": "Retraso",
+      "loss": "Pérdidas",
+      "jitter": "Variación",
+      "drift": "Desfase del reloj",
+      "ms": "{value} ms",
+      "pct": "{value} %",
+      "ppm": "{value} ppm",
+      "unknown": "—"
+    }
+  }
+}

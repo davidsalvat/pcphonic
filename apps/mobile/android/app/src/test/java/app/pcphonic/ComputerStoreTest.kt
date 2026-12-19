@@ -82,4 +82,22 @@ class ComputerStoreTest {
         assertEquals(list, list.updateAddresses(pc(2).fp, port = 1, addrs = listOf("10.0.0.1")))
         assertNull(list.remove(pc(1).fp).mostRecent())
     }
+
+    /** The removed row stays gone even when a read of the store lands before the removal does. */
+    @Test
+    fun a_removed_computer_does_not_come_back_from_a_stale_read() {
+        val both = Computers().upsert(pc(1), now = 10).upsert(pc(2), now = 20)
+        val removing = Removals()
+        removing.add(both.find(pc(1).fp)!!.fp)
+        // Two polls read the store before the removal reached it.
+        repeat(2) { assertEquals(listOf("PC 2"), removing.hide(both).items.map { it.name }) }
+        assertFalse(removing.isEmpty())
+        // The store confirms: the hold is released.
+        val after = both.remove(pc(1).fp)
+        assertEquals(after, removing.hide(after))
+        assertTrue(removing.isEmpty())
+        // Paired again later: it shows.
+        val again = after.upsert(pc(1), now = 30)
+        assertEquals(again, removing.hide(again))
+    }
 }

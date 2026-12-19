@@ -72,6 +72,8 @@ Rule: **no permission when the app opens**. Each one is requested at the moment 
 | Sensors (proximity, motion) | No permission required | — |
 | Location | **Never** | — |
 
+Install-time permissions (no dialog, granted with the app): `INTERNET`, `ACCESS_WIFI_STATE`, `ACCESS_NETWORK_STATE`, `WAKE_LOCK`, `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_MICROPHONE`, and `VIBRATE` (one short vibration for the long-mute question when the phone is on silent, the only way to vibrate there).
+
 On the PC there is only the Windows prompt during installation. Capturing the PC's audio (loopback) does not need the microphone permission.
 
 ---
@@ -208,12 +210,12 @@ phone only reduces its sensors to these classes at a low rate; picking the profi
 
 ### What is shown
 
-- **Phone:** large status ("Connected · Discord is listening to you"), mute button, voice meter, active profile (icon: ear, hand, table, far away), quick access to "Speaker" and "Quality".
+- **Phone:** the same composition as the desktop window, in portrait, on the grained background: the route row top right, the title block bottom left and the mic button bottom right. Settings and the problem page are separate pages. The full screens, states and copy are in `docs/superpowers/specs/2026-12-19-mobile-app-design.md` §6.
 - **PC:** tray icon (green, amber, red) + window with the same status, voice meters before and after cleanup, "original / clean" compare button, settings and trusted devices.
 
 ### Synchronization
 
-- **Single source of truth:** settings and state live in a shared model. Each change is a versioned message (hybrid logical clock) over the QUIC control channel. If both sides change something at the same time, the most recent wins, with no weird conflicts.
+- **One owner per value:** every setting and state has exactly one owner that applies it and broadcasts it. The other side sends a *wish*; its screen shows the wish at once and settles on the owner's answer, so there are no conflicts by construction. A wish that is never answered reverts after a short time and says so. The hybrid logical clock stays for clock synchronization and event time stamps only, not for settings. **Planned, not built yet:** the PC broadcasts `PcState`, the phone sends `PhoneWish` and `PhoneState` (protocol minor 3, gated on both sides' `Hello.minor`), with PC-owned mute and noise removal. Until those messages exist the phone applies its own mute, position and cleanup locally (see the mobile app spec §3 C and §13).
 - **Common clock:** we synchronize clocks over the connection itself, with an NTP/PTP-style method using several samples and a filter. On a local network the error is **below one millisecond**.
 - **Sample-exact audio changes:** mute, profile changes, etc. are scheduled "at instant T" and both sides apply them **on the same audio sample**, with a short fade so there is no click.
 - **Visuals:** the meters carry timestamps and the PC draws them aligned with the audio that is actually playing.
@@ -287,11 +289,18 @@ They launch **on their own** when something fails (and also from "Something not 
 │  └─ mobile/
 │     ├─ rust/      phone engine (cdylib): AAudio capture, UDP sender, clock-sync responder,
 │     │             UniFFI API (start / stop / stats); built with cargo-ndk (build-rust.ps1)
-│     └─ android/   Gradle project: Kotlin + Jetpack Compose shell. One activity (Start/Stop, status line,
-│                   permissions on demand) and one foreground service (type microphone) that owns the
-│                   Rust engine and the low-latency Wifi lock. Later: Google scanner, quick settings tile
+│     └─ android/   Gradle project: Kotlin + Jetpack Compose shell. One activity (main screen, settings
+│                   and problem pages, permissions on demand) and one foreground service
+│                   (type microphone) that owns the Rust engine and the low-latency Wifi lock; a debug-only
+│                   developer page; Roborazzi screenshot tests. Later: Google scanner, quick settings tile
 ├─ ui/              desktop frontend (Svelte + TypeScript) for the Tauri app
+├─ design/          the shared design source: tokens.json (colours, type, sizes, motion), icons.json,
+│                   logo.json and i18n/{es,en}.json (the strings both apps show)
 └─ tools/
+   ├─ design-tokens/ Rust generator: `cargo run -p design-tokens` writes the files derived from design/,
+   │                `-- --check` fails when they are stale (part of /tests). Today it writes the Android outputs
+   │                (Tokens.kt, colors.xml, drawables, launcher and notification icons, strings_shared.xml);
+   │                the CSS/TS/i18n outputs for `ui/` are planned
    ├─ netsim/       network simulator (loss, jitter, reordering) for tests
    └─ latency-rig/  automatic end-to-end delay measurement
 ```
@@ -301,7 +310,9 @@ capturing the microphone with the screen off needs a foreground service that own
 (service, permissions, Wifi lock, scanner, tiles) is Kotlin anyway. Kotlin + Compose draws the few screens; everything
 real-time is Rust in the `.so`. Only commands and low-rate state cross the Kotlin ↔ Rust boundary (UniFFI); audio never does.
 User-facing Android strings live in `app/src/main/res/values-es/strings.xml` (Spanish, primary) and `values/strings.xml`
-(English default).
+(English default); the strings both apps show are written once in `design/i18n/` and generated into `strings_shared.xml`.
+The phone UI is a pure `viewOf()` mapping rendered by a few Compose components that take their colours, type and sizes
+from the generated `Tokens.kt`.
 
 ---
 

@@ -3,7 +3,7 @@
 
     <!-- Requested when the user taps Start, after "To send your voice to the computer." -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
-    <!-- Requested on the first session (Android 13+), after the notif_reason line. Denial does not block. -->
+    <!-- Requested on the first session (Android 13+), after the permissions_notifications_reason line. Denial does not block. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Requested right before the first connection to the computer or search (Android 17+, targetSdk 37),
          after "To find your computer on your wifi." -->
@@ -16,18 +16,21 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <!-- Install-time (no dialog): the default-network callback that tells the engine the wifi changed (NetWatcher). -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Install-time (no dialog): one short vibration for the long-mute question when the phone is on silent (spec 6.6). -->
+    <uses-permission android:name="android.permission.VIBRATE" />
     <!-- No CAMERA: the QR code is read by the Google Play services scanner, in its own screen. -->
 
     <application
         android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
-        android:icon="@drawable/ic_launcher"
+        android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:supportsRtl="true"
-        android:theme="@android:style/Theme.Material.Light.NoActionBar">
+        android:theme="@style/Theme.PCphonic">
 
         <activity
             android:name=".MainActivity"
+            android:theme="@style/Theme.PCphonic.Starting"
             android:exported="true"
             android:launchMode="singleTop">
             <intent-filter>

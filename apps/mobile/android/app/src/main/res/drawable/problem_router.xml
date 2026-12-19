@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- "Ver qué pasa" drawing (spec §10), router isolation: the router does not pass between the devices.
+     Line art: light strokes with round caps, the accent only for the phone. Generated once from a script;
+     edit by hand. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="316dp"
+    android:height="140dp"
+    android:viewportWidth="316"
+    android:viewportHeight="140">
+    <!-- Computer: screen, neck and the table under it. -->
+    <path
+        android:pathData="M47 46H101A3 3 0 0 1 104 49V89A3 3 0 0 1 101 92H47A3 3 0 0 1 44 89V49A3 3 0 0 1 47 46Z"
+        android:strokeColor="@color/drawing"
+        android:strokeWidth="2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:fillColor="@color/drawing_screen" />
+    <path
+        android:pathData="M74 92V102M30 102H118"
+        android:strokeColor="@color/drawing"
+        android:strokeWidth="2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <!-- The phone, the only accent. -->
+    <path
+        android:pathData="M243 52H259A5 5 0 0 1 264 57V95A5 5 0 0 1 259 100H243A5 5 0 0 1 238 95V57A5 5 0 0 1 243 52Z"
+        android:strokeColor="@color/accent"
+        android:strokeWidth="2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <path
+        android:pathData="M214 102H290"
+        android:strokeColor="@color/drawing"
+        android:strokeWidth="2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <!-- Router with its wifi; blocked on both sides. -->
+    <path
+        android:pathData="M149 86H183A3 3 0 0 1 186 89V99A3 3 0 0 1 183 102H149A3 3 0 0 1 146 99V89A3 3 0 0 1 149 86ZM154 86V76"
+        android:strokeColor="@color/drawing"
+        android:strokeWidth="2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <path
+        android:pathData="M161.1 63.1A7 7 0 0 1 170.9 63.1M156.8 58.8A13 13 0 0 1 175.2 58.8M152.6 54.6A19 19 0 0 1 179.4 54.6M166 68V68.1"
+        android:strokeColor="@color/drawing"
+        android:strokeWidth="2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <path
+        android:pathData="M121 75L131 85M131 75L121 85M201 75L211 85M211 75L201 85"
+        android:strokeColor="@color/drawing"
+        android:strokeWidth="2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+</vector>

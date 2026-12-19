@@ -24,9 +24,12 @@ import uniffi.pcphonic_mobile.pairOnce as enginePairOnce
 import uniffi.pcphonic_mobile.parsePairingLink as engineParsePairingLink
 import uniffi.pcphonic_mobile.screenOn as engineScreenOn
 import uniffi.pcphonic_mobile.sensorEvent as engineSensorEvent
+import uniffi.pcphonic_mobile.setCapture as engineSetCapture
+import uniffi.pcphonic_mobile.setMuted as engineSetMuted
 import uniffi.pcphonic_mobile.start as engineStart
 import uniffi.pcphonic_mobile.stats as engineStats
 import uniffi.pcphonic_mobile.stop as engineStop
+import uniffi.pcphonic_mobile.voiceLevel as engineVoiceLevel
 
 /**
  * The Kotlin side of the Rust engine (libpcphonic_mobile.so, through UniFFI).
@@ -189,6 +192,52 @@ object Engine {
     fun sensorEvent(kind: Int, value: Int, timeUs: Long) =
         quietly("sensor event") { engineSensorEvent(kind.toUByte(), value.toShort(), timeUs.toULong()) }
 
+    /** Every engine mute goes through here, so a restart's late unmute cannot undo a newer mute. */
+    private val muteGate = MuteGate { on -> quietly("mute") { engineSetMuted(on) } }
+
+    /** Mutes or unmutes the microphone on the phone (a short fade; the computer keeps receiving silence). */
+    fun setMuted(on: Boolean) = muteGate.set(on)
+
+    /**
+     * Turns the microphone off after a long mute (spec §6.6): the stream stops and the session stays.
+     * On the engine thread, in order with start and stop.
+     */
+    fun captureOff() {
+        worker.execute { quietly("capture off") { engineSetCapture(false) } }
+    }
+
+    /**
+     * Turns the microphone back on and unmutes once its first frame has gone out (so the voice never
+     * fades in onto a stream that is not there yet), on the engine thread; then [onDone] there with
+     * false if the phone refused to restart it (it stays off and muted). The unmute happens only if
+     * [stillUnmute] still says so at that moment: a mute tapped meanwhile wins. [onDone] always runs.
+     */
+    fun captureOnAndUnmute(stillUnmute: () -> Boolean, onDone: (Boolean) -> Unit) {
+        worker.execute {
+            var ok = false
+            try {
+                ok = unmuteAfterRestart(
+                    framesSent = { stats().framesSent.toLong() },
+                    setCapture = { engineSetCapture(it) },
+                    setMuted = { muteGate.unmuteIf(stillUnmute) },
+                )
+                if (!ok) {
+                    Log.w(TAG, "capture restart refused")
+                    quietly("capture off") { engineSetCapture(false) }
+                }
+            } finally {
+                onDone(ok)
+            }
+        }
+    }
+
+    /** The voice level since the last call, 0..1; 0 if the native library is not usable. Cheap: poll it at 15 Hz. */
+    fun voiceLevel(): Float = try {
+        engineVoiceLevel()
+    } catch (t: Throwable) {
+        0f
+    }
+
     /** A new identity for this phone, or null if the engine cannot make one. */
     fun generateIdentity(): Identity? = try {
         engineGenerateIdentity()
@@ -228,6 +277,52 @@ object Engine {
         } catch (t: Throwable) {
             Log.w(TAG, "engine $what failed: ${t.javaClass.simpleName}")
         }
+    }
+}
+
+/** How long an unmute waits for the restarted microphone's first frame, and how often it looks. */
+internal const val FIRST_FRAME_WAIT_MS = 1_000L
+internal const val FIRST_FRAME_POLL_MS = 5L
+
+/**
+ * Restarts the capture, waits until a frame has gone out after it (at most [FIRST_FRAME_WAIT_MS]:
+ * with the computer away nothing is sent, and the unmute must not be lost), then lifts the mute.
+ * False, and still muted, if the restart was refused or the engine could not be read. Blocking:
+ * the engine thread only.
+ */
+internal fun unmuteAfterRestart(
+    framesSent: () -> Long,
+    setCapture: (Boolean) -> Unit,
+    setMuted: (Boolean) -> Unit,
+    sleep: (Long) -> Unit = Thread::sleep,
+): Boolean {
+    return try {
+        val before = framesSent()
+        setCapture(true)
+        var waited = 0L
+        while (framesSent() <= before && waited < FIRST_FRAME_WAIT_MS) {
+            sleep(FIRST_FRAME_POLL_MS)
+            waited += FIRST_FRAME_POLL_MS
+        }
+        setMuted(false)
+        true
+    } catch (e: Throwable) {
+        // Logged by the caller (only the kind): this stays free of Android calls.
+        false
+    }
+}
+
+/**
+ * The engine mute, applied under one lock: [set] for the user's taps, [unmuteIf] for the unmute
+ * that ends a restart, which applies only if the user still wants it when it runs.
+ */
+internal class MuteGate(private val apply: (Boolean) -> Unit) {
+    @Synchronized
+    fun set(on: Boolean) = apply(on)
+
+    @Synchronized
+    fun unmuteIf(wanted: () -> Boolean) {
+        if (wanted()) apply(false)
     }
 }
 

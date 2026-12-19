@@ -212,3 +212,26 @@ fun hexToBytes(hex: String): ByteArray? {
     }
     return out
 }
+
+/**
+ * Computers the user removed whose removal has not reached the store yet (it is written off the
+ * main thread). A read of the store that lands first would bring the row back for a moment; each
+ * one stays hidden until a read no longer has it. Main thread only.
+ */
+class Removals {
+    private val pending = mutableSetOf<String>()
+
+    /** [fp]: lowercase hex, as [SavedComputer.fp]. */
+    fun add(fp: String) {
+        pending += fp
+    }
+
+    /** [stored] without the computers being removed; those already gone from it are released. */
+    fun hide(stored: Computers): Computers {
+        if (pending.isEmpty()) return stored
+        pending.retainAll(stored.items.map { it.fp }.toSet())
+        return Computers(stored.items.filter { it.fp !in pending })
+    }
+
+    fun isEmpty(): Boolean = pending.isEmpty()
+}
