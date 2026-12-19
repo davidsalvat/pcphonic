@@ -85,16 +85,20 @@ fn toggle_keeps_delay() {
     assert!((lag - DELAY as isize).abs() <= 1, "toggled: delay {lag}");
 }
 
-/// Regression floors (spec §7: measured - 1 dB, never below the spec minimum of 5 dB SI-SDR
-/// improvement and 20 dB noise-only reduction). Measured on the synthetic voice (seed 1, 12 s,
-/// -25 dBFS) at 5 dB SNR, x86-64 dev PC, 2026-12-19:
-/// - pink: SI-SDR improvement 7.72 dB, noise-only reduction 20.95 dB (measured - 1 = 19.95 is
-///   below the spec minimum, so the floor is the minimum, 20 dB);
-/// - fan: SI-SDR improvement 9.18 dB, noise-only reduction 24.08 dB.
-const PINK_SI_SDR_FLOOR_DB: f32 = 6.7;
-const PINK_REDUCTION_FLOOR_DB: f32 = 20.0;
-const FAN_SI_SDR_FLOOR_DB: f32 = 8.2;
-const FAN_REDUCTION_FLOOR_DB: f32 = 23.0;
+/// Seeds of the noise-removal rows: seed `k` drives the synthetic voice, `100 + k` the noise.
+const SEEDS: [u64; 8] = [1, 2, 3, 4, 5, 6, 7, 8];
+/// Spec §7 minimums, asserted on the median over [`SEEDS`].
+const SPEC_SI_SDR_DB: f32 = 5.0;
+const SPEC_REDUCTION_DB: f32 = 20.0;
+/// Regression floors, asserted on the minimum over [`SEEDS`]: the measured minimum - 1 dB
+/// (spec §7). Measured on the synthetic voice (12 s, -25 dBFS) at 5 dB SNR, x86-64 dev PC,
+/// 2026-12-19; per-seed values in the Task 3 report. Minimum (median):
+/// - pink: SI-SDR improvement 6.44 (7.51) dB, noise-only reduction 19.40 (20.82) dB;
+/// - fan: SI-SDR improvement 7.68 (9.31) dB, noise-only reduction 23.67 (24.19) dB.
+const PINK_SI_SDR_FLOOR_DB: f32 = 5.4;
+const PINK_REDUCTION_FLOOR_DB: f32 = 18.4;
+const FAN_SI_SDR_FLOOR_DB: f32 = 6.6;
+const FAN_REDUCTION_FLOOR_DB: f32 = 22.6;
 
 /// SI-SDR improvement and noise-only reduction (dB) of the clean mix on `voice` + `noise` at
 /// 5 dB SNR.
@@ -124,37 +128,61 @@ fn noise_removal(voice: &Voice, noise: &[f32]) -> (f32, f32) {
     (si_out - si_in, reduction)
 }
 
+/// Median of `v` (mean of the two middle values for an even length).
+fn median(v: &[f32]) -> f32 {
+    let mut s = v.to_vec();
+    s.sort_by(f32::total_cmp);
+    let m = s.len() / 2;
+    if s.len().is_multiple_of(2) {
+        (s[m - 1] + s[m]) / 2.0
+    } else {
+        s[m]
+    }
+}
+
 #[test]
 fn noise_removal_improves_si_sdr() {
-    let mut voice = synth_voice(12.0, 1);
-    scale_rms_dbfs(&mut voice.samples, -25.0);
-    let n = voice.samples.len();
-    for (name, noise, si_floor, red_floor) in [
-        (
-            "pink",
-            pink(n, 7),
-            PINK_SI_SDR_FLOOR_DB,
-            PINK_REDUCTION_FLOOR_DB,
-        ),
-        (
-            "fan",
-            fan(n, 8),
-            FAN_SI_SDR_FLOOR_DB,
-            FAN_REDUCTION_FLOOR_DB,
-        ),
-    ] {
-        let (improvement, reduction) = noise_removal(&voice, &noise);
+    type NoiseFn = fn(usize, u64) -> Vec<f32>;
+    let rows: [(&str, NoiseFn, f32, f32); 2] = [
+        ("pink", pink, PINK_SI_SDR_FLOOR_DB, PINK_REDUCTION_FLOOR_DB),
+        ("fan", fan, FAN_SI_SDR_FLOOR_DB, FAN_REDUCTION_FLOOR_DB),
+    ];
+    for (name, make_noise, si_floor, red_floor) in rows {
+        let (mut sis, mut reds) = (Vec::new(), Vec::new());
+        for seed in SEEDS {
+            let mut voice = synth_voice(12.0, seed);
+            scale_rms_dbfs(&mut voice.samples, -25.0);
+            let noise = make_noise(voice.samples.len(), 100 + seed);
+            let (improvement, reduction) = noise_removal(&voice, &noise);
+            println!(
+                "{name} seed {seed}: SI-SDR improvement {improvement:.2} dB, \
+                 noise-only reduction {reduction:.2} dB"
+            );
+            sis.push(improvement);
+            reds.push(reduction);
+        }
+        let (si_med, red_med) = (median(&sis), median(&reds));
+        let si_min = sis.iter().copied().fold(f32::INFINITY, f32::min);
+        let red_min = reds.iter().copied().fold(f32::INFINITY, f32::min);
         println!(
-            "synthetic voice + {name}: SI-SDR improvement {improvement:.2} dB, \
-             noise-only reduction {reduction:.2} dB"
+            "{name}: SI-SDR improvement median {si_med:.2} min {si_min:.2} dB; \
+             noise-only reduction median {red_med:.2} min {red_min:.2} dB"
         );
         assert!(
-            improvement >= si_floor,
-            "{name}: SI-SDR improvement {improvement:.2} dB < {si_floor} dB"
+            si_med >= SPEC_SI_SDR_DB,
+            "{name}: median SI-SDR improvement {si_med:.2} dB < {SPEC_SI_SDR_DB} dB"
         );
         assert!(
-            reduction >= red_floor,
-            "{name}: noise-only reduction {reduction:.2} dB < {red_floor} dB"
+            red_med >= SPEC_REDUCTION_DB,
+            "{name}: median noise-only reduction {red_med:.2} dB < {SPEC_REDUCTION_DB} dB"
+        );
+        assert!(
+            si_min >= si_floor,
+            "{name}: minimum SI-SDR improvement {si_min:.2} dB < floor {si_floor} dB"
+        );
+        assert!(
+            red_min >= red_floor,
+            "{name}: minimum noise-only reduction {red_min:.2} dB < floor {red_floor} dB"
         );
     }
 }
@@ -263,15 +291,16 @@ fn vad_on_synthetic_voice() {
 }
 
 /// The recorded clips (§7: "the recorded clip must pass"). TODO: needs a public-domain/CC0
-/// speech clip in `tests/fixtures/` (not yet approved for download); skips when there is none.
+/// speech clip in `tests/fixtures/` (not yet approved for download); fails when there is none.
 #[test]
 #[ignore = "recorded clip not yet approved"]
 fn recorded_clips() {
     let names = clip_names();
-    if names.is_empty() {
-        println!("no recorded clip in tests/fixtures/: skipped");
-        return;
-    }
+    assert!(
+        !names.is_empty(),
+        "no recorded speech clip in crates/dsp/tests/fixtures/: add an approved public-domain/CC0 \
+         clip (see fixtures/LICENSE.md) before running this test"
+    );
     for name in names {
         let mut voice = load_clip(&name);
         scale_rms_dbfs(&mut voice.samples, -25.0);

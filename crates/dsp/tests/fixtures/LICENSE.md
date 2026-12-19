@@ -6,8 +6,8 @@ in code (`crates/dsp/tests/support/mod.rs`); they need no file and no licence no
 ## Recorded speech clips
 
 None yet: downloading a recorded clip has not been approved. The tests that need one
-(`recorded_clips` in `tests/denoise.rs`) are `#[ignore]`d and skip when this folder holds no
-`.wav` file.
+(`recorded_clips` in `tests/denoise.rs`) are `#[ignore]`d, and fail with a clear message when this folder
+holds no `.wav` file.
 
 A clip added here must be:
 
