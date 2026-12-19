@@ -439,8 +439,7 @@ does not: game streaming is foreground only). `/review-permissions` checks it.
 | **TV1 TV as the screen** (parallel to G3) | An app for **the user's own TV platform first** (D6); TV pairing by QR (§14.5); phone becomes the controller; minimal post-processing (ALLM); launch from the phone where the platform allows | G2 | §8 TV row met on the user's TV; no step beyond install + one scan |
 | **ANY1 Best path, automatically** (with TV1) | Devices of the home trust each other after one introduction; each flow (video, sound, controller) picks and re-picks its path: same network, Wi‑Fi Direct, PC hotspot, through the phone (§18) | TV1 | PC → TV goes direct when possible; a path switch shows no visible gap; the phone carries no video when a direct path exists |
 | **ANY2 Any screen to any screen** | Phone → TV, TV → phone, TV → PC, PC → TV, phone → PC (§18.4) | ANY1 | each direction works with one tap and its system consent |
-| **CAR-P Passenger play** | The passenger's own phone/tablet as the receiver, away from home through the relay (§18.5) | G3, away-from-home connection | playable on mobile data with honest copy about data use |
-| **CAR1 Parked play on Android Auto** (after G3) | The phone app declared in the Games parked category; stops and goes silent when the car moves | G3, D9; phone on Android 15+ | Play review passes; image and touch work parked; blocked on moving, audio stops |
+| **CAR1 Parked play on Android Auto** (after G3; chosen by the user, D9) | The phone app declared in the Games parked category; stops and goes silent when the car moves | G3; phone on Android 15+ | Play review passes; image and touch work parked; blocked on moving, audio stops |
 | **TV2 Web TVs** (after G5, only if D6 says so) | Samsung (Tizen WASM player) and/or LG (webOS) packaged apps | TV1, G0-style spike per platform | measured ≤ 120 ms on one model per brand |
 | **CAR2 Android Automotive** (with G6) | Same TV app as a Games/Video parked app on cars with Google built in | TV1, away-from-home relay if not on home wifi | parked play on one AAOS car or the emulator |
 | **G6 Later ideas** | Away from home (with D4), several controllers (local co-op), per-game controller layouts | relay work | — |
@@ -484,7 +483,10 @@ there.
   work **between any two screens at any time**: phone → TV, TV → phone, TV → PC, PC → TV. Designed in §18.
 - **D9 — answered "no", with a conflict still open:** the user rejects "never video while moving" because **the
   passenger (copilot) must be able to play while driving**. What the platforms allow is in §18.5; in short, the car's
-  own central screen cannot show it while moving, but the passenger's phone or tablet can. To confirm with the user.
+  own central screen cannot show it while moving, but the passenger's phone or tablet can.
+  **Settled (2026-12-19):** after §18.5, the user chose **the car's central screen while parked** (CAR1). The
+  central screen is never used while moving. A passenger's own phone or tablet keeps working as an ordinary receiver
+  (no car-specific work), so CAR-P is not a separate build stage.
 
 ## 13. Risks
 
