@@ -2,9 +2,10 @@
 //! sensor events and the speech level, and flags handling spans for extra noise removal.
 //!
 //! Rules, checked once per frame by [`AutoProfile::update`]:
-//! - near and still (held or lying, not moving) → Ear;
+//! - near and held → Ear;
 //! - handheld → Hand;
-//! - lying still and not near → Table;
+//! - lying flat and still → Table, also face down (near: a phone at the ear is held, not lying
+//!   flat; controller ruling in Task 11);
 //! - Table, and the speech level below -45 dBFS for 5 s → Far.
 //!
 //! Moving, or no posture yet, keeps the current profile. A change to Ear, Hand or Table needs
@@ -43,6 +44,48 @@ pub struct SensorState {
     pub vibrating: bool,
 }
 
+/// Why the automatic profile switched (for the session record). The numeric values are stored
+/// in the stats and never reused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum AutoReason {
+    /// Near and held: at the ear (Ear).
+    NearAndHeld = 0,
+    /// Held, not near (Hand).
+    Handheld = 1,
+    /// Lying flat and still, nothing near (Table).
+    LyingStill = 2,
+    /// Lying flat and still with something near: face down (Table).
+    FaceDown = 3,
+    /// Lying flat with quiet speech for 5 s (Far).
+    QuietOnTable = 4,
+}
+
+impl AutoReason {
+    /// The reason with value `v`, if any.
+    pub fn from_u8(v: u8) -> Option<Self> {
+        match v {
+            0 => Some(Self::NearAndHeld),
+            1 => Some(Self::Handheld),
+            2 => Some(Self::LyingStill),
+            3 => Some(Self::FaceDown),
+            4 => Some(Self::QuietOnTable),
+            _ => None,
+        }
+    }
+
+    /// A short name for records (snake case).
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::NearAndHeld => "near_and_held",
+            Self::Handheld => "handheld",
+            Self::LyingStill => "lying_still",
+            Self::FaceDown => "face_down",
+            Self::QuietOnTable => "quiet_on_table",
+        }
+    }
+}
+
 /// Frames a new condition must hold before a change (2 s).
 pub const HOLD_FRAMES: u64 = 200;
 /// Frames of quiet speech on a table before Far (5 s).
@@ -71,6 +114,8 @@ pub struct AutoProfile {
     quiet_since: Option<u64>,
     /// Last frame of a handling or vibration span.
     span_last: Option<u64>,
+    /// Why the last automatic switch was made.
+    last_reason: Option<AutoReason>,
 }
 
 impl Default for AutoProfile {
@@ -89,6 +134,7 @@ impl AutoProfile {
             candidate: None,
             quiet_since: None,
             span_last: None,
+            last_reason: None,
         }
     }
 
@@ -145,7 +191,9 @@ impl AutoProfile {
         if s.handling || s.vibrating {
             self.span_last = Some(now_frames);
         }
-        let table = s.posture == Some(Posture::LyingStill) && s.near != Some(true);
+        // Lying flat and still is a table, face up or face down (near): a phone at the ear is
+        // held, not lying flat.
+        let table = s.posture == Some(Posture::LyingStill);
         if !table {
             self.quiet_since = None;
         } else if speech_rms_dbfs.is_finite() {
@@ -159,19 +207,21 @@ impl AutoProfile {
         let quiet_long = self
             .quiet_since
             .is_some_and(|t| now_frames.saturating_sub(t) >= FAR_QUIET_FRAMES);
-        let still = matches!(s.posture, Some(Posture::Handheld | Posture::LyingStill));
-        let desired = if s.near == Some(true) && still {
-            Some(ProfileId::Ear)
-        } else if s.posture == Some(Posture::Handheld) {
-            Some(ProfileId::Hand)
-        } else if table && quiet_long {
-            Some(ProfileId::Far)
-        } else if table {
-            Some(ProfileId::Table)
-        } else {
-            None
+        let desired = match s.posture {
+            Some(Posture::Handheld) if s.near == Some(true) => {
+                Some((ProfileId::Ear, AutoReason::NearAndHeld))
+            }
+            Some(Posture::Handheld) => Some((ProfileId::Hand, AutoReason::Handheld)),
+            Some(Posture::LyingStill) if quiet_long => {
+                Some((ProfileId::Far, AutoReason::QuietOnTable))
+            }
+            Some(Posture::LyingStill) if s.near == Some(true) => {
+                Some((ProfileId::Table, AutoReason::FaceDown))
+            }
+            Some(Posture::LyingStill) => Some((ProfileId::Table, AutoReason::LyingStill)),
+            Some(Posture::Moving) | None => None,
         };
-        let Some(d) = desired.filter(|&d| d != self.current) else {
+        let Some((d, reason)) = desired.filter(|&(d, _)| d != self.current) else {
             self.candidate = None;
             return None;
         };
@@ -188,9 +238,15 @@ impl AutoProfile {
         if self.is_active() && quiet_now && now_frames.saturating_sub(since) >= hold {
             self.current = d;
             self.candidate = None;
+            self.last_reason = Some(reason);
             return Some(d);
         }
         None
+    }
+
+    /// Why the last automatic switch was made; `None` before the first one.
+    pub fn last_reason(&self) -> Option<AutoReason> {
+        self.last_reason
     }
 
     /// Extra denoiser attenuation for frame `now_frames`, dB: [`HANDLING_EXTRA_DB`] from the
@@ -242,24 +298,62 @@ mod tests {
 
     #[test]
     fn near_and_still_is_ear() {
-        for posture in [Posture::Handheld, Posture::LyingStill] {
-            let mut a = AutoProfile::new();
-            let mut now = 0;
-            let s = state(Some(true), Some(posture));
-            assert_eq!(
-                run(&mut a, &mut now, 300, s, 0.0, NAN),
-                [(HOLD_FRAMES, ProfileId::Ear)],
-                "{posture:?}"
-            );
-            assert_eq!(a.current(), ProfileId::Ear);
-        }
+        let mut a = AutoProfile::new();
+        let mut now = 0;
+        let s = state(Some(true), Some(Posture::Handheld));
+        assert_eq!(
+            run(&mut a, &mut now, 300, s, 0.0, NAN),
+            [(HOLD_FRAMES, ProfileId::Ear)]
+        );
+        assert_eq!(a.current(), ProfileId::Ear);
+        assert_eq!(a.last_reason(), Some(AutoReason::NearAndHeld));
         // Near but moving, or near with no posture yet: no change.
         for posture in [Some(Posture::Moving), None] {
             let mut a = AutoProfile::new();
             let mut now = 0;
             let s = state(Some(true), posture);
             assert!(run(&mut a, &mut now, 500, s, 0.0, NAN).is_empty());
+            assert_eq!(a.last_reason(), None);
         }
+    }
+
+    /// Controller ruling (Task 11): near while lying flat and still is a phone face down on a
+    /// table, not one at the ear.
+    #[test]
+    fn face_down_is_table() {
+        let mut a = AutoProfile::new();
+        let mut now = 0;
+        let s = state(Some(true), Some(Posture::LyingStill));
+        assert_eq!(
+            run(&mut a, &mut now, 300, s, 0.0, -30.0),
+            [(HOLD_FRAMES, ProfileId::Table)]
+        );
+        assert_eq!(a.last_reason(), Some(AutoReason::FaceDown));
+        // Face down and quiet speech: Far, as on its back.
+        let start = now;
+        assert_eq!(
+            run(&mut a, &mut now, 600, s, 0.0, -50.0),
+            [(start + FAR_QUIET_FRAMES, ProfileId::Far)]
+        );
+        assert_eq!(a.last_reason(), Some(AutoReason::QuietOnTable));
+        // Picked up to the ear: Ear.
+        let start = now;
+        let held = state(Some(true), Some(Posture::Handheld));
+        assert_eq!(
+            run(&mut a, &mut now, 300, held, 0.0, NAN),
+            [(start + HOLD_FRAMES, ProfileId::Ear)]
+        );
+        // Wire values of the reasons are fixed.
+        for r in [
+            AutoReason::NearAndHeld,
+            AutoReason::Handheld,
+            AutoReason::LyingStill,
+            AutoReason::FaceDown,
+            AutoReason::QuietOnTable,
+        ] {
+            assert_eq!(AutoReason::from_u8(r as u8), Some(r));
+        }
+        assert_eq!(AutoReason::from_u8(5), None);
     }
 
     #[test]

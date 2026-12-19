@@ -16,7 +16,7 @@ pub mod limiter;
 pub mod meter;
 pub mod profiles;
 
-pub use auto::{AutoProfile, Posture, SensorState};
+pub use auto::{AutoProfile, AutoReason, Posture, SensorState};
 pub use biquad::{Biquad, Coeffs, Hpf4, k_weighting};
 pub use chain::{
     ChainReport, StageBypass, VoiceChain, VoiceCommand, VoiceConfig, from_i16, to_i16,
