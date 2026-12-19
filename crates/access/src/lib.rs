@@ -30,5 +30,5 @@ pub use proof::{
     PROOF_MESSAGE_LEN, ProofPurpose, proof_message,
 };
 pub use rights::{AppGrants, InputPolicy, InputRights, ViewPolicy};
-pub use session::{Session, SessionId};
+pub use session::{ReauthReason, Session, SessionId};
 pub use state::{AccessState, DeviceRecord, GrantRecord, Revocation, STATE_VERSION, SharedApp};

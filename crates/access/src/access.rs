@@ -147,6 +147,7 @@ impl Access {
         for record in self.state.grants.iter_mut().filter(|g| g.device == key) {
             record.grants.set_kinds(InputRights::ALL, InputPolicy::No);
         }
+        self.narrow_sessions(|s| s.device == key, InputRights::ALL);
         Ok(())
     }
 
@@ -178,6 +179,7 @@ impl Access {
         }
         self.state.grants.retain(|g| g.app != app);
         self.drop_pending_for_app(app);
+        self.runtime.sessions.retain(|s| s.app != app);
         Ok(())
     }
 
@@ -205,6 +207,9 @@ impl Access {
         }
         shared.identity = seen.clone();
         if check == AppCheck::AskAgain {
+            // A different executable may be a different program: no input until the PC grants it
+            // again, even for kinds granted "this time" by a prompt.
+            self.narrow_sessions(|s| s.app == app, InputRights::ALL);
             for record in self.state.grants.iter_mut().filter(|g| g.app == app) {
                 let g = &mut record.grants;
                 if g.view == ViewPolicy::Yes {
@@ -264,7 +269,8 @@ impl Access {
         Ok(record)
     }
 
-    /// Sets whether a phone may view an application.
+    /// Sets whether a phone may view an application. `No` also ends that phone's live sessions
+    /// of it.
     ///
     /// # Errors
     /// [`AccessError::UnknownDevice`], [`AccessError::WrongRole`] for a screen or car,
@@ -277,6 +283,11 @@ impl Access {
     ) -> Result<(), AccessError> {
         self.grantable(&device, app)?;
         self.grants_mut(device, app).view = policy;
+        if policy == ViewPolicy::No {
+            self.runtime
+                .sessions
+                .retain(|s| !(s.device == device && s.app == app));
+        }
         Ok(())
     }
 
@@ -297,6 +308,9 @@ impl Access {
             return Err(AccessError::NotAdministrator);
         }
         self.grants_mut(device, app).set_kinds(kinds, policy);
+        if policy == InputPolicy::No {
+            self.narrow_sessions(|s| s.device == device && s.app == app, kinds);
+        }
         Ok(())
     }
 }
