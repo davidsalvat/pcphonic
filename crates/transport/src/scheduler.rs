@@ -165,11 +165,6 @@ impl VideoQueue {
     pub(crate) fn len(&self) -> usize {
         self.q.len()
     }
-
-    /// Drops everything queued (the connection is gone).
-    pub(crate) fn clear(&mut self) {
-        self.q.clear();
-    }
 }
 
 /// `bits_per_second` clamped to [`MIN_VIDEO_RATE_BPS`]`..=`[`MAX_VIDEO_RATE_BPS`].
@@ -426,6 +421,9 @@ impl Scheduler {
     /// holds the queue lock for a bounded section (at most [`VIDEO_QUEUE_FRAGMENTS`] pops).
     /// `Ok(false)`: dropped by policy (late fragment, or its frame is over capacity).
     /// For the video producer only: it takes a mutex, so never call it from an audio callback.
+    /// Frame ids must keep increasing (wrapping) for the life of this `Scheduler`: fragments of a
+    /// frame older than the newest one seen are discarded, so an encoder that restarts its ids
+    /// needs a new `Scheduler`.
     pub fn send_video(&self, frame_id: u32, dg: Bytes) -> Result<bool, ScheduleError> {
         if dg.first() != Some(&(ModuleId::Video as u8)) {
             return Err(ScheduleError::ModuleMismatch);
@@ -433,10 +431,15 @@ impl Scheduler {
         if dg.len() > VIDEO_ALLOWANCE {
             return Err(ScheduleError::TooLarge);
         }
-        if self.shared.closed.load(Ordering::Acquire) {
-            return Err(ScheduleError::Closed);
-        }
-        let pushed = self.shared.queue().push(frame_id, dg);
+        let pushed = {
+            let mut q = self.shared.queue();
+            // Checked under the lock: the pacer sets `closed` and empties the queue under it, so
+            // nothing can be queued after the pacer is gone.
+            if self.shared.closed.load(Ordering::Acquire) {
+                return Err(ScheduleError::Closed);
+            }
+            q.push(frame_id, dg)
+        };
         let s = &self.shared;
         s.video_frames_dropped
             .fetch_add(u64::from(pushed.frames_dropped), Ordering::Relaxed);
@@ -539,8 +542,13 @@ async fn pacer(conn: Connection, shared: Arc<Shared>, clock: Clock) {
             }
         }
     }
-    shared.closed.store(true, Ordering::Release);
-    shared.queue().clear();
+    let left = {
+        let mut q = shared.queue();
+        shared.closed.store(true, Ordering::Release);
+        std::mem::replace(&mut *q, VideoQueue::new())
+    };
+    // Freed after the lock is released.
+    drop(left);
 }
 
 #[cfg(test)]
