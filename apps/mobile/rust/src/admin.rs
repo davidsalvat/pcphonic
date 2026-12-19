@@ -174,6 +174,44 @@ mod tests {
         );
     }
 
+    fn vector(field: &str) -> Vec<u8> {
+        let text = include_str!("../testdata/admin_proof_vector.txt");
+        let value = text
+            .lines()
+            .find_map(|l| l.strip_prefix(field)?.strip_prefix(' '))
+            .expect("field");
+        (0..value.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&value[i..i + 2], 16).expect("hex"))
+            .collect()
+    }
+
+    /// A proof made by Java's `SHA256withECDSA` (the JCA API Android Keystore implements), with
+    /// the message built by `testdata/AdminProofVector.java` on its own (purpose 3, admin action),
+    /// verifies with `pcphonic-access` end to end.
+    #[test]
+    fn jca_vector_verifies() {
+        let cert = vector("cert");
+        let m = admin_proof_message(
+            vector("pc"),
+            cert.clone(),
+            AdminPurpose::AdminAction,
+            vector("nonce"),
+        )
+        .expect("message");
+        assert_eq!(m, vector("message"));
+
+        let nonce: [u8; 32] = vector("nonce").try_into().expect("32");
+        let (mut a, phone) = home(&cert, &vector("spki"));
+        let c = a
+            .begin_admin_action(phone, T0, &mut Fixed(nonce))
+            .expect("challenge");
+        let proof = a
+            .finish_admin_action(phone, c.id, &vector("signature"), T0 + 1)
+            .expect("JCA signature verifies");
+        assert_eq!(proof.device(), phone);
+    }
+
     /// A key and signature in the form Android Keystore gives them (`getEncoded()` SPKI,
     /// `SHA256withECDSA` DER) verify with `pcphonic-access` over the message built here.
     #[test]
