@@ -5,6 +5,7 @@ import {
   ISLAND_BUMP_M,
   type Push,
   RETRY_FRAMES,
+  RETRY_MAX_FRAMES,
   SKIN_M,
   fitCapsules,
   phonePoints,
@@ -415,18 +416,34 @@ describe("pushOut", () => {
     expect(len(out.t)).toBeLessThanOrEqual(Math.max(len(fresh.t) + 0.02, len(fresh.t) / 0.7) + 1e-9);
   });
 
-  it("no_exit_search_is_retried_every_retry_frames", () => {
+  it("no_exit_search_backs_off", () => {
+    // A hopeless phone (no way out at all) searches again after 10 calls, then 20, 40, 80, and
+    // from then on every 120: the costly search fades out while it stays hopeless.
     const big = [cap("big", [0, 1.0, 0], [0, 1.4, 0], 0.7)];
     const pose = { p: [0.15, 1.2, 0] as Vec3, q: IDENTITY };
     let out = pushOut(pts, box, pose, big, new Set());
     expect(out).toMatchObject({ clear: false, retryIn: RETRY_FRAMES });
     const searched: number[] = [];
-    for (let call = 1; call <= 2 * (RETRY_FRAMES + 1); call++) {
+    for (let call = 1; call <= 400; call++) {
       const stats = { evaluations: 0 };
       out = pushOut(pts, box, pose, big, new Set(), out, stats);
       expect(out.clear).toBe(false);
       if (stats.evaluations > NO_EXIT_MAX) searched.push(call);
     }
-    expect(searched).toEqual([RETRY_FRAMES + 1, 2 * (RETRY_FRAMES + 1)]);
+    const gaps = searched.map((c, i) => c - (i ? searched[i - 1] : 0) - 1);
+    expect(gaps).toEqual([10, 20, 40, 80, RETRY_MAX_FRAMES, RETRY_MAX_FRAMES]);
+    expect(RETRY_MAX_FRAMES).toBe(120);
+  });
+
+  it("back_off_starts_over_once_clear", () => {
+    // Out of the hopeless spot and back in: the first retry is again 10 calls away.
+    const big = [cap("big", [0, 1.0, 0], [0, 1.4, 0], 0.7)];
+    const pose = { p: [0.15, 1.2, 0] as Vec3, q: IDENTITY };
+    let out = pushOut(pts, box, pose, big, new Set());
+    for (let call = 0; call < 40; call++) out = pushOut(pts, box, pose, big, new Set(), out);
+    out = pushOut(pts, box, { p: [3, 1.2, 0], q: IDENTITY }, big, new Set(), out);
+    expect(out.clear).toBe(true);
+    out = pushOut(pts, box, pose, big, new Set(), out);
+    expect(out).toMatchObject({ clear: false, retryIn: RETRY_FRAMES });
   });
 });

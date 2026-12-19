@@ -60,6 +60,11 @@ export interface Push {
    * before the full way-out search is tried again.
    */
   retryIn?: number;
+  /**
+   * Only when not clear: how many calls were waited before this search (the back-off): the
+   * next failed search waits twice as long, up to `RETRY_MAX_FRAMES`.
+   */
+  retryWait?: number;
 }
 
 /** Counts the work done by `pushOut` (contact evaluations), for tests and profiling. */
@@ -93,8 +98,12 @@ const WARM_REACH_M = 0.03;
 const WARM_TILT = (5 * Math.PI) / 180;
 /** Iterations of the one-dimensional searches along a capsule's segment. */
 const SEGMENT_ITERATIONS = 40;
-/** After a full search finds no way out, calls that reuse that result before trying again. */
+/**
+ * After a full search finds no way out, calls that reuse that result before trying again; each
+ * further failed search doubles the wait, up to `RETRY_MAX_FRAMES` (about 2 s at 60 Hz).
+ */
 export const RETRY_FRAMES = 10;
+export const RETRY_MAX_FRAMES = 120;
 
 const add = (a: Vec3, b: Vec3): Vec3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
 const sub = (a: Vec3, b: Vec3): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
@@ -403,7 +412,8 @@ function searchWayOut(ph: Phone, caps: Capsule[]): Vec3 | null {
  * the shortest straight way out is searched over directions fixed in the scene. When that
  * search found none, the result is not clear and carries `retryIn`: the next `RETRY_FRAMES`
  * calls given it back reuse it cheaply (unless it now leads out, or the natural push does),
- * then the search runs again, so an exit that opens far away is still found.
+ * then the search runs again, so an exit that opens far away is still found. Each search that
+ * fails again doubles the wait (10, 20, 40, 80, then every `RETRY_MAX_FRAMES`).
  *
  * With no contact at all the result is exactly zero. The push is capped at `MAX_PUSH_M`;
  * `clear` says whether the pushed phone is outside every capsule. A non-finite pose gives
@@ -465,12 +475,16 @@ export function pushOut(
     // No way out last time: reuse that result for a few calls before searching again, unless
     // it now leads out (the body moved), which calls for a fresh, short way out.
     const kept = capped(ph, live, last.t);
-    if (!kept.clear) return { ...kept, retryIn: (last.retryIn ?? 1) - 1 };
+    if (!kept.clear) return { ...kept, retryIn: (last.retryIn ?? 1) - 1, retryWait: last.retryWait ?? RETRY_FRAMES };
   }
   const out = searchWayOut(ph, live);
   if (out) return { t: out, clear: true };
   const failed = capped(ph, live, resolved);
-  return failed.clear ? failed : { ...failed, retryIn: RETRY_FRAMES };
+  if (failed.clear) return failed;
+  // Still hopeless after the wait ran out: wait twice as long before the next search.
+  const backOff = last && !last.clear && (last.retryIn ?? 0) <= 0 && last.retryWait !== undefined;
+  const wait = backOff ? Math.min(RETRY_MAX_FRAMES, 2 * (last.retryWait ?? RETRY_FRAMES)) : RETRY_FRAMES;
+  return { ...failed, retryIn: wait, retryWait: wait };
 }
 
 /** Up to `MAX_SWEEPS` Gauss-Seidel sweeps from no push: each moves out of one capsule. */
