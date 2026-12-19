@@ -605,10 +605,8 @@ their roles; `StatusText.kt` folds into `View.kt`.
    that work without unlocking, the microphone turns off when nobody answers in 30 s, and keeping
    it on restarts the wait → §6.6. (Reading of the answer; the 5-minute wait is the controller's
    call.)
-3. **Idle screen hint** (still open, asked again in plainer words): after the first session, the
-   screen where nothing is being sent yet shows only the grey microphone button; is that enough, or
-   should "Toca el micrófono para que te oigan." always be there? Until answered: only the first
-   time.
+3. **Idle screen hint**: "Toca el micrófono para que te oigan." only before the first session;
+   afterwards the grey button alone (§6.3 row 8).
 4. **"Tus ordenadores" in Ajustes even with one computer**: yes.
 
 ## 18. Left to the builder
