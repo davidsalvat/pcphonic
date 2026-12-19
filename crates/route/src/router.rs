@@ -260,18 +260,13 @@ impl Router {
                     out.push(RouterOutput::Probe { pair: *pair, path });
                     entry.last_probe_us = Some(now_us);
                 }
-                let path_stats = stats
-                    .get(pair)
-                    .and_then(|m| m.get(&path))
-                    .copied()
-                    .unwrap_or_default();
+                // Refreshed every period while some video flow may need the path, not only once the last result
+                // expired: a result is valid for two periods, so an alternative never turns non-viable for lack of one.
                 let video_flows = flows
                     .iter()
                     .filter(|f| f.flow().spec.kind == FlowKind::Video);
                 let carries_video = video_flows.clone().any(|f| f.carried().any(|c| c == path));
-                let wanted = video_flows
-                    .clone()
-                    .any(|f| f.wants_burst(path, &path_stats));
+                let wanted = video_flows.clone().any(|f| f.burst_candidate(path));
                 if !carries_video
                     && wanted
                     && entry
@@ -516,6 +511,16 @@ mod tests {
             let b = bursts(&out);
             if !b.is_empty() {
                 assert_eq!(b, vec![PathKind::WifiDirect]);
+                // Results are reported: the next burst still comes 30 s later, before this one expires.
+                r.on_burst(
+                    p,
+                    PathKind::WifiDirect,
+                    BurstSample {
+                        at_us: t,
+                        bytes: BURST_BYTES,
+                        duration_us: 50_000,
+                    },
+                );
                 assert!(
                     out.iter()
                         .all(|o| !matches!(o, RouterOutput::Burst { pair, .. } if *pair != p))

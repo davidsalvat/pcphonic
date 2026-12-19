@@ -168,14 +168,17 @@ impl PathSelector {
         }
     }
 
-    /// Whether this flow wants a throughput burst on `path`: a video flow, on a path it does not carry, with no recent
-    /// burst result.
-    pub fn wants_burst(&self, path: PathKind, stats: &PathStats) -> bool {
+    /// Whether this flow needs burst results on `path` at all: a video flow, on an allowed path it does not carry. The
+    /// router refreshes these every `BURST_PERIOD_US`, so a result (valid for two periods) never expires while the
+    /// path is an alternative.
+    pub fn burst_candidate(&self, path: PathKind) -> bool {
         let spec = &self.flow.spec;
-        spec.kind.min_kbps() > 0
-            && path_allowed(spec.kind, spec, path)
-            && !self.carries(path)
-            && stats.throughput_kbps.is_none()
+        spec.kind.min_kbps() > 0 && path_allowed(spec.kind, spec, path) && !self.carries(path)
+    }
+
+    /// Whether this flow wants a throughput burst on `path` now: a burst candidate with no recent burst result.
+    pub fn wants_burst(&self, path: PathKind, stats: &PathStats) -> bool {
+        self.burst_candidate(path) && stats.throughput_kbps.is_none()
     }
 
     /// Reports the first arrival on `path`: for video the first complete intra-refreshed frame decoded from it (§18.3),
@@ -200,6 +203,14 @@ impl PathSelector {
         if self.announce_initial {
             self.announce_initial = false;
             if let SelectorState::Active { path, .. } = self.state {
+                // The initial path left the candidates before it was ever carried: probe instead, never `Carry` it.
+                if !stats.contains_key(&path) {
+                    self.state = SelectorState::Probing {
+                        since_us: now_us,
+                        stalled: false,
+                    };
+                    return self.poll(now_us, stats, out);
+                }
                 out.push(SelectorOutput::Carry(path));
                 out.push(SelectorOutput::Switched {
                     from: None,
@@ -347,7 +358,17 @@ impl PathSelector {
         if !ready && !deadline && !stalled {
             return;
         }
-        match best(spec, stats.iter().map(|(p, s)| (*p, s)), |_| false) {
+        // After a stall, only a path that answered since counts: the one that just died still has old replies in its
+        // window and would otherwise be picked again, die again 250 ms later and stall again.
+        let answered_since = |p: PathKind| {
+            stats
+                .get(&p)
+                .and_then(|s| s.last_reply_us)
+                .is_some_and(|r| r >= since_us)
+        };
+        match best(spec, stats.iter().map(|(p, s)| (*p, s)), |p| {
+            stalled && !answered_since(p)
+        }) {
             Some(path) => {
                 out.push(SelectorOutput::Carry(path));
                 out.push(SelectorOutput::Switched {
@@ -646,7 +667,9 @@ mod tests {
         let k = Some(20_000);
         let relay = PathKind::ViaDevice(PHONE);
         let m = map(&[(relay, stats(10, 1, 0, 0, k)), (A, stats(10, 40, 0, 0, k))]);
-        poll(&mut s, 0, &m);
+        let mut with_c = m.clone();
+        with_c.insert(C, stats(10, 5, 0, 0, k));
+        assert_eq!(poll(&mut s, 0, &with_c), initial(C));
         let out = poll(&mut s, 0, &m);
         assert_eq!(out, failover(C, A));
     }
@@ -939,5 +962,33 @@ mod tests {
         assert!(!s.wants_burst(relay, &PathStats::default()));
         let t = T0 + SUSTAIN_US;
         assert_eq!(poll(&mut s, t, &m(t)), vec![SelectorOutput::Carry(A)]);
+    }
+
+    #[test]
+    fn stall_does_not_retry_the_dead_path() {
+        let mut s = PathSelector::new(flow(FlowKind::Audio), Some(A), 0);
+        let old = map(&[(A, stats(50, 5, 0, 0, None))]);
+        let mut stalls = 0;
+        for t in (0..=2_000_000).step_by(10_000) {
+            let out = poll(&mut s, t, &old);
+            assert!(
+                !out.contains(&SelectorOutput::Carry(A)) || t == 0,
+                "{t}: {out:?}"
+            );
+            stalls += out
+                .iter()
+                .filter(|o| **o == SelectorOutput::Stalled)
+                .count();
+        }
+        assert_eq!(stalls, 1);
+        let back = map(&[(A, stats(50, 5, 0, 2_100_000, None))]);
+        assert_eq!(poll(&mut s, 2_100_000, &back), initial(A));
+    }
+
+    #[test]
+    fn initial_path_gone_before_first_poll_is_never_carried() {
+        let mut s = PathSelector::new(flow(FlowKind::Audio), Some(A), 0);
+        let m = map(&[(B, stats(10, 5, 0, 0, None))]);
+        assert_eq!(poll(&mut s, 10_000, &m), initial(B));
     }
 }
