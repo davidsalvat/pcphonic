@@ -95,8 +95,7 @@ impl KeyTracker {
         // Releases first, in injection order.
         let injected = self.injected;
         for k in injected.iter() {
-            if !self.desired.contains(k) {
-                push(out, InjectAction::KeyUp(k));
+            if !self.desired.contains(k) && out.push(InjectAction::KeyUp(k)) {
                 self.injected.remove(k);
             }
         }
@@ -114,8 +113,7 @@ impl KeyTracker {
             } else if self.is_blocked_chord(k) {
                 self.suppressed.insert(k);
                 c.blocked_combos = c.blocked_combos.saturating_add(1);
-            } else {
-                push(out, InjectAction::KeyDown(k));
+            } else if out.push(InjectAction::KeyDown(k)) {
                 self.injected.insert(k);
             }
         }
@@ -150,17 +148,15 @@ impl KeyTracker {
         self.injected.len() > 0
     }
 
+    /// A refused release keeps its key injected, so the next release retries it.
     fn release_injected(&mut self, out: &mut Actions) {
-        for k in self.injected.iter() {
-            push(out, InjectAction::KeyUp(k));
+        let injected = self.injected;
+        for k in injected.iter() {
+            if out.push(InjectAction::KeyUp(k)) {
+                self.injected.remove(k);
+            }
         }
-        self.injected.clear();
     }
-}
-
-/// A refused push is counted by `Actions` itself; the gate adds it to `GateStats`.
-fn push(out: &mut Actions, a: InjectAction) {
-    let _ = out.push(a);
 }
 
 #[cfg(test)]
@@ -310,6 +306,36 @@ mod tests {
         assert_eq!(t.apply(&[w(), a()]), []);
         assert_eq!(t.apply(&[w()]), []);
         assert_eq!(t.apply(&[w(), a()]), [KeyDown(a())]);
+    }
+
+    #[test]
+    fn refused_release_is_retried() {
+        let mut t = T::new();
+        t.apply(&[w()]);
+        let mut full = Actions::new();
+        for _ in 0..crate::action::ACTIONS_CAP {
+            full.push(KeyDown(a()));
+        }
+        t.t.apply(&[], &mut full, &mut t.c);
+        assert!(t.t.any_held());
+        assert_eq!(t.apply(&[]), [KeyUp(w())]);
+        t.apply(&[w()]);
+        t.t.release_all(&mut full);
+        assert!(t.t.any_held());
+        assert_eq!(t.release_all(), [KeyUp(w())]);
+        assert!(!t.t.any_held());
+    }
+
+    #[test]
+    fn refused_press_is_not_recorded() {
+        let mut t = T::new();
+        let mut full = Actions::new();
+        for _ in 0..crate::action::ACTIONS_CAP {
+            full.push(KeyDown(a()));
+        }
+        t.t.apply(&[w()], &mut full, &mut t.c);
+        assert!(!t.t.any_held());
+        assert_eq!(t.apply(&[w()]), [KeyDown(w())]);
     }
 
     #[test]

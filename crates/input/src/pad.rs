@@ -39,8 +39,7 @@ impl PadTracker {
         }
 
         let report = PadReport { buttons, ..*pad };
-        if report != self.last {
-            let _ = out.push(InjectAction::Pad(report));
+        if report != self.last && out.push(InjectAction::Pad(report)) {
             self.last = report;
         }
     }
@@ -67,9 +66,9 @@ impl PadTracker {
         self.last != PadReport::NEUTRAL
     }
 
+    /// A refused neutral report keeps `last`, so the next release retries it.
     fn go_neutral(&mut self, out: &mut Actions) {
-        if self.last != PadReport::NEUTRAL {
-            let _ = out.push(InjectAction::Pad(PadReport::NEUTRAL));
+        if self.last != PadReport::NEUTRAL && out.push(InjectAction::Pad(PadReport::NEUTRAL)) {
             self.last = PadReport::NEUTRAL;
         }
     }
@@ -174,6 +173,20 @@ mod tests {
     #[test]
     fn release_all_when_neutral_emits_nothing() {
         assert_eq!(T::default().release_all(), []);
+    }
+
+    #[test]
+    fn refused_neutral_is_retried() {
+        let mut t = T::default();
+        t.apply(buttons(A));
+        let mut full = Actions::new();
+        for _ in 0..crate::action::ACTIONS_CAP {
+            full.push(InjectAction::Pad(PadReport::NEUTRAL));
+        }
+        t.t.release_all(&mut full);
+        assert!(t.t.any_held());
+        assert_eq!(t.release_all(), [InjectAction::Pad(PadReport::NEUTRAL)]);
+        assert!(!t.t.any_held());
     }
 
     #[test]

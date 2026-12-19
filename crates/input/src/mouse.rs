@@ -66,39 +66,31 @@ impl MouseTracker {
         self.desired = s.buttons & mouse_button::KNOWN;
         self.suppressed &= self.desired;
 
-        // (1) Absolute position.
+        // (1) Absolute position. `placed`: the cursor was just put inside the window.
         let abs = (s.abs_x, s.abs_y);
-        let moved = self.last_abs != Some(abs);
-        if moved {
+        let mut placed = false;
+        if self.last_abs != Some(abs) {
             let (x, y) = map_abs(abs.0, abs.1, client);
-            push(out, InjectAction::MouseMoveTo { x, y });
-            self.last_abs = Some(abs);
-        }
-
-        // (2) Relative motion since the baseline.
-        let prev = self.totals;
-        if let Some((px, py, _)) = prev {
-            let dx = s.rel_x_total.wrapping_sub(px);
-            let dy = s.rel_y_total.wrapping_sub(py);
-            if dx != 0 || dy != 0 {
-                if rights.relative {
-                    push(out, InjectAction::MouseMoveBy { dx, dy });
-                } else {
-                    c.dropped_not_granted = c.dropped_not_granted.saturating_add(1);
-                }
+            if out.push(InjectAction::MouseMoveTo { x, y }) {
+                self.last_abs = Some(abs);
+                placed = true;
             }
         }
+        // Where the cursor is now, before this state's relative motion: on the window.
+        let on_window = cursor_inside || placed;
 
-        // (3) Releases.
+        // (2) Releases.
         for b in MouseButton::ALL {
             let bit = b.bit();
-            if self.injected & bit != 0 && self.desired & bit == 0 {
-                push(out, InjectAction::MouseButtonUp(b));
+            if self.injected & bit != 0
+                && self.desired & bit == 0
+                && out.push(InjectAction::MouseButtonUp(b))
+            {
                 self.injected &= !bit;
             }
         }
 
-        // (4) Presses.
+        // (3) Presses, before the relative motion, so they land where the cursor is now.
         for b in MouseButton::ALL {
             let bit = b.bit();
             if self.desired & bit == 0 || (self.injected | self.suppressed) & bit != 0 {
@@ -107,20 +99,38 @@ impl MouseTracker {
             if rights.buttons & bit == 0 {
                 self.suppressed |= bit;
                 c.dropped_not_granted = c.dropped_not_granted.saturating_add(1);
-            } else if !(cursor_inside || moved) {
+            } else if !on_window {
                 self.suppressed |= bit;
                 c.dropped_outside = c.dropped_outside.saturating_add(1);
-            } else {
-                push(out, InjectAction::MouseButtonDown(b));
+            } else if out.push(InjectAction::MouseButtonDown(b)) {
                 self.injected |= bit;
             }
         }
 
-        // (5) Wheel since the baseline.
+        // (4) Relative motion since the baseline.
+        let prev = self.totals;
+        if let Some((px, py, _)) = prev {
+            let dx = s.rel_x_total.wrapping_sub(px);
+            let dy = s.rel_y_total.wrapping_sub(py);
+            if dx != 0 || dy != 0 {
+                if rights.relative {
+                    let _ = out.push(InjectAction::MouseMoveBy { dx, dy });
+                } else {
+                    c.dropped_not_granted = c.dropped_not_granted.saturating_add(1);
+                }
+            }
+        }
+
+        // (5) Wheel since the baseline, only over the window (it scrolls what is under the
+        // cursor).
         if let Some((_, _, pw)) = prev {
             let delta = s.wheel_total.wrapping_sub(pw);
             if delta != 0 {
-                push(out, InjectAction::MouseWheel { delta });
+                if on_window {
+                    let _ = out.push(InjectAction::MouseWheel { delta });
+                } else {
+                    c.dropped_outside = c.dropped_outside.saturating_add(1);
+                }
             }
         }
 
@@ -157,18 +167,14 @@ impl MouseTracker {
         self.injected != 0
     }
 
+    /// A refused release keeps its button pressed, so the next release retries it.
     fn release_injected(&mut self, out: &mut Actions) {
         for b in MouseButton::ALL {
-            if self.injected & b.bit() != 0 {
-                push(out, InjectAction::MouseButtonUp(b));
+            if self.injected & b.bit() != 0 && out.push(InjectAction::MouseButtonUp(b)) {
+                self.injected &= !b.bit();
             }
         }
-        self.injected = 0;
     }
-}
-
-fn push(out: &mut Actions, a: InjectAction) {
-    let _ = out.push(a);
 }
 
 #[cfg(test)]
@@ -378,6 +384,48 @@ mod tests {
                 MouseMoveBy { dx: 2, dy: 0 }
             ]
         );
+    }
+
+    #[test]
+    fn press_lands_before_relative_motion() {
+        let mut t = T::default();
+        t.apply(st((0, 0, 0), MID, 0));
+        assert_eq!(
+            t.apply_with(st((100_000, 0, 0), (100, 32768), LEFT), km(), false),
+            [
+                MouseMoveTo { x: 103, y: 590 },
+                MouseButtonDown(Left),
+                MouseMoveBy { dx: 100_000, dy: 0 }
+            ]
+        );
+    }
+
+    #[test]
+    fn wheel_outside_window_is_dropped() {
+        let mut t = T::default();
+        t.apply(st((0, 0, 0), MID, 0));
+        assert_eq!(t.apply_with(st((0, 0, 120), MID, 0), km(), false), []);
+        assert_eq!(t.c.dropped_outside, 1);
+        assert_eq!(
+            t.apply(st((0, 0, 240), MID, 0)),
+            [MouseWheel { delta: 120 }]
+        );
+    }
+
+    #[test]
+    fn refused_button_release_is_retried() {
+        let mut t = T::default();
+        t.apply(st((0, 0, 0), MID, LEFT));
+        let mut full = Actions::new();
+        for _ in 0..crate::action::ACTIONS_CAP {
+            full.push(MouseWheel { delta: 0 });
+        }
+        t.t.release_all(&mut full);
+        assert!(t.t.any_held());
+        let mut out = Actions::new();
+        t.t.release_all(&mut out);
+        assert_eq!(out.as_slice(), [MouseButtonUp(Left)]);
+        assert!(!t.t.any_held());
     }
 
     #[test]

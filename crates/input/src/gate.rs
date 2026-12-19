@@ -230,6 +230,10 @@ impl InputGate {
         };
         if !granted {
             self.stats.dropped_not_granted = self.stats.dropped_not_granted.saturating_add(1);
+            // Motion made while the mouse was not granted is consumed, never replayed.
+            if let Stream::Mouse(m) = s {
+                self.mouse.rebase(m);
+            }
             return false;
         }
         if let Stream::Pad(p) = s
@@ -749,6 +753,58 @@ mod tests {
         assert_eq!(out.len(), 38);
         assert_eq!(h.g.stats().actions_overflow, 0);
         assert_eq!(h.g.stats().deadman_releases, 1);
+    }
+
+    #[test]
+    fn ungranted_mouse_motion_is_not_replayed() {
+        let mut h = H::new(KM);
+        let base = MouseState {
+            abs_x: 32768,
+            abs_y: 32768,
+            ..MouseState::default()
+        };
+        h.mouse_at(MouseState { time_us: 0, ..base }, 0);
+        h.set_grant(InputMask::GAMEPAD);
+        let s = MouseState {
+            time_us: 10,
+            rel_x_total: 50_000,
+            wheel_total: 1200,
+            ..base
+        };
+        assert_eq!(h.mouse_at(s, 10), []);
+        h.set_grant(KM);
+        let s = MouseState {
+            time_us: 20,
+            rel_x_total: 50_003,
+            wheel_total: 1200,
+            ..base
+        };
+        // The narrowing released the mouse, so the position is sent again; the motion is not.
+        assert_eq!(
+            h.mouse_at(s, 20),
+            [
+                MouseMoveTo { x: 1060, y: 590 },
+                MouseMoveBy { dx: 3, dy: 0 }
+            ]
+        );
+    }
+
+    #[test]
+    fn caller_not_clearing_out_cannot_strand_keys() {
+        let mut h = H::new(KM);
+        let first: Vec<ScanCode> = (0x10..0x20).map(k).collect();
+        let second: Vec<ScanCode> = (0x40..0x50).map(k).collect();
+        let mut out = Actions::new();
+        for (i, keys) in [&first[..], &second[..], &[][..]].into_iter().enumerate() {
+            let s = KeyState::new(i as u32 + 1, 0, keys).unwrap();
+            h.g.on_keys(&s, 0, &mut h.fg, &mut out);
+        }
+        assert!(h.g.stats().actions_overflow > 0);
+        assert!(h.g.anything_held());
+        let mut out = Actions::new();
+        h.g.focus_lost(&mut out);
+        assert!(!h.g.anything_held());
+        assert!(!out.is_empty());
     }
 
     #[test]
