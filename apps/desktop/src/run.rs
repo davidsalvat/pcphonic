@@ -125,6 +125,59 @@ impl NetShared {
     }
 }
 
+/// The mute at the output: a linear gain ramp of 10 ms (`rate / 100` samples) toward 0 (muted)
+/// or 1, driven by an `AtomicBool` target the window flips. Integer ramp position, so both ends
+/// are exact: a muted output is exact zeros and an unmuted one is untouched. No allocation,
+/// lock or syscall in [`apply`](Self::apply).
+#[derive(Debug)]
+pub struct MuteGain {
+    target: Arc<AtomicBool>,
+    /// Ramp position, `0` (silent) to `len` (full).
+    pos: u32,
+    len: u32,
+}
+
+impl MuteGain {
+    /// Starts unmuted.
+    pub fn new(rate: u32) -> Self {
+        let len = (rate / 100).max(1);
+        Self {
+            target: Arc::new(AtomicBool::new(false)),
+            pos: len,
+            len,
+        }
+    }
+
+    /// The shared target: `true` mutes.
+    pub fn target(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.target)
+    }
+
+    /// Applies the gain in place. Each sample is scaled by the ramp position before it moves one
+    /// step toward the target, so the sample `len` after a mute is the first exact zero.
+    pub fn apply(&mut self, samples: &mut [i16]) {
+        let muted = self.target.load(Ordering::Relaxed);
+        let goal = if muted { 0 } else { self.len };
+        if self.pos == goal {
+            if muted {
+                samples.fill(0);
+            }
+            return;
+        }
+        let len = i64::from(self.len);
+        for s in samples {
+            // |s| <= 32768 and pos <= len: the product fits an i64 with room, and the quotient
+            // is never larger than |s|.
+            *s = (i64::from(*s) * i64::from(self.pos) / len) as i16;
+            if self.pos < goal {
+                self.pos += 1;
+            } else if self.pos > goal {
+                self.pos -= 1;
+            }
+        }
+    }
+}
+
 /// Audio-callback state: the engine's audio half plus a preallocated mono scratch buffer.
 pub struct Renderer {
     audio: AudioSide,
@@ -132,6 +185,7 @@ pub struct Renderer {
     channels: usize,
     rate: u32,
     health: Arc<StreamHealth>,
+    mute: MuteGain,
 }
 
 impl Renderer {
@@ -149,7 +203,13 @@ impl Renderer {
             channels: channels.max(1),
             rate,
             health,
+            mute: MuteGain::new(rate),
         }
+    }
+
+    /// The mute target: `true` fades what is rendered to silence in 10 ms, `false` back up.
+    pub fn mute_target(&self) -> Arc<AtomicBool> {
+        self.mute.target()
     }
 
     /// cpal entry point. Real-time safe: no allocation, lock, log or I/O.
@@ -181,6 +241,7 @@ impl Renderer {
             let mono = &mut self.mono[..frames];
             let device_us = callback_us + clock::frames_us(done, self.rate);
             self.audio.fill(mono, device_us, latency_us);
+            self.mute.apply(mono);
             for (frame, &s) in chunk.chunks_exact_mut(ch).zip(mono.iter()) {
                 let f = f32::from(s);
                 energy += f * f;
@@ -193,7 +254,7 @@ impl Renderer {
         }
         if done > 0 {
             self.health
-                .set_out_level((energy / done as f32).sqrt() / OUT_FULL_SCALE);
+                .raise_out_level((energy / done as f32).sqrt() / OUT_FULL_SCALE);
         }
     }
 }
@@ -297,6 +358,8 @@ pub struct Output {
     pub stream_cfg: cpal::StreamConfig,
     pub health: Arc<StreamHealth>,
     pub clock: PcClock,
+    /// The mute target the renderer follows (`true` mutes, with a 10 ms fade).
+    pub mute: Arc<AtomicBool>,
     /// For the session JSON: the device played into, and its sample format.
     pub device_name: String,
     pub format: String,
@@ -332,6 +395,7 @@ pub fn open_null(audio: AudioSide) -> anyhow::Result<Output> {
     let health = Arc::new(StreamHealth::default());
     let clock = PcClock::anchored(cpal::StreamInstant::new(1, 0));
     let mut renderer = Renderer::new(audio, 1, SAMPLE_RATE, NULL_FRAMES, Arc::clone(&health));
+    let mute = renderer.mute_target();
     let stop = Arc::new(AtomicBool::new(false));
     let thread = {
         let stop = Arc::clone(&stop);
@@ -370,6 +434,7 @@ pub fn open_null(audio: AudioSide) -> anyhow::Result<Output> {
         },
         health,
         clock,
+        mute,
         device_name: "none (null output)".to_owned(),
         format: "f32".to_owned(),
     })
@@ -416,6 +481,7 @@ pub fn open_output(
         devices::scratch_frames(&stream_cfg),
         Arc::clone(&health),
     );
+    let mute = renderer.mute_target();
     let stream = build_output(
         &devs.out_dev,
         &stream_cfg,
@@ -432,6 +498,7 @@ pub fn open_output(
         stream_cfg,
         health,
         clock,
+        mute,
         device_name: devs.out_name.clone(),
         format: devs.out_mix.sample_format().to_string(),
     })
@@ -1358,6 +1425,139 @@ mod tests {
         let played = out.iter().filter(|&&s| s == 1_000).count();
         assert!(played >= 480 * 2, "played {played}");
         assert!(out.as_chunks::<2>().0.iter().all(|f| f[0] == f[1]));
+    }
+
+    /// A full-scale 440 Hz sine at 48 kHz.
+    fn sine(n: usize) -> Vec<i16> {
+        (0..n)
+            .map(|i| {
+                let t = i as f32 / 48_000.0;
+                (f32::sin(2.0 * std::f32::consts::PI * 440.0 * t) * 32_767.0) as i16
+            })
+            .collect()
+    }
+
+    fn max_step(x: &[i16]) -> i32 {
+        x.windows(2)
+            .map(|w| (i32::from(w[1]) - i32::from(w[0])).abs())
+            .max()
+            .unwrap_or(0)
+    }
+
+    #[test]
+    fn mute_reaches_zero_in_10_ms() {
+        let mut g = MuteGain::new(48_000);
+        let target = g.target();
+        let input = sine(2_000);
+        let mut out = input.clone();
+        // Unmuted: untouched.
+        g.apply(&mut out[..500]);
+        assert_eq!(out[..500], input[..500]);
+        target.store(true, Ordering::Relaxed);
+        let mut ramp = input[500..].to_vec();
+        g.apply(&mut ramp);
+        for (k, (&o, &i)) in ramp.iter().zip(&input[500..]).enumerate() {
+            if k >= 480 {
+                assert_eq!(o, 0, "sample {k} after the mute call");
+            } else if i32::from(i).abs() * (480 - k as i32) >= 480 {
+                // The scaled value is at least 1: it must not have been cut to zero early.
+                assert_ne!(o, 0, "sample {k} of the fade");
+            }
+        }
+    }
+
+    #[test]
+    fn mute_fade_has_no_step_larger_than_signal() {
+        let mut g = MuteGain::new(48_000);
+        let target = g.target();
+        let input = sine(1_000);
+        let mut out = input.clone();
+        target.store(true, Ordering::Relaxed);
+        g.apply(&mut out);
+        assert!(
+            max_step(&out[..=480]) <= max_step(&input[..=480]) + 1,
+            "fade {} vs signal {}",
+            max_step(&out[..=480]),
+            max_step(&input[..=480])
+        );
+    }
+
+    #[test]
+    fn unmute_ramps_up_the_same_way() {
+        let mut g = MuteGain::new(48_000);
+        let target = g.target();
+        target.store(true, Ordering::Relaxed);
+        g.apply(&mut sine(1_000));
+        target.store(false, Ordering::Relaxed);
+        let input = sine(1_000);
+        let mut out = input.clone();
+        g.apply(&mut out);
+        for (k, (&o, &i)) in out.iter().zip(&input).enumerate() {
+            if k == 0 {
+                assert_eq!(o, 0, "starts from silence");
+            } else if k >= 480 {
+                assert_eq!(o, i, "sample {k} is back to full");
+            } else if i32::from(i).abs() * k as i32 >= 480 {
+                assert_ne!(o, 0, "sample {k} of the fade");
+            }
+        }
+        assert!(max_step(&out[..=480]) <= max_step(&input[..=480]) + 1);
+    }
+
+    #[test]
+    fn mute_flip_mid_fade_reverses_from_where_it_is() {
+        let mut g = MuteGain::new(48_000);
+        let target = g.target();
+        let ones = [1_000i16; 960];
+        target.store(true, Ordering::Relaxed);
+        let mut a = ones;
+        g.apply(&mut a[..240]);
+        target.store(false, Ordering::Relaxed);
+        g.apply(&mut a[240..]);
+        // Halfway down, then straight back up: no jump above one step of the ramp.
+        assert!(a.windows(2).all(|w| (w[1] - w[0]).abs() <= 3), "{a:?}");
+        assert_eq!(a[959], 1_000);
+    }
+
+    /// The renderer applies it after the ring read, and the meter sees the faded output.
+    #[test]
+    fn muted_renderer_outputs_exact_zeros() {
+        let (mut net, mut r) = renderer(1, 4096);
+        for seq in 0..16 {
+            feed(&mut net, seq, 10_000);
+        }
+        let mute = r.mute_target();
+        let mut out = vec![0.0f32; 480];
+        r.render(&mut out, 1_000_000, 0);
+        assert!(out.iter().any(|&x| x > 0.1), "audio plays unmuted");
+        mute.store(true, Ordering::Relaxed);
+        r.render(&mut out, 1_010_000, 0);
+        r.render(&mut out, 1_020_000, 0);
+        assert!(out.iter().all(|&x| x == 0.0), "exact zeros once faded");
+        mute.store(false, Ordering::Relaxed);
+        r.render(&mut out, 1_030_000, 0);
+        r.render(&mut out, 1_040_000, 0);
+        assert!(out.iter().all(|&x| x > 0.1), "back at full level");
+    }
+
+    #[test]
+    fn out_level_is_the_peak_between_reads() {
+        let (mut net, audio, _stats) = receiver(ReceiverConfig {
+            frame_len: FRAME_LEN,
+            target_frames: 1,
+            capacity_frames: 16,
+            correction_interval: CORRECTION_INTERVAL,
+        });
+        let health = Arc::new(StreamHealth::default());
+        let mut r = Renderer::new(audio, 1, SAMPLE_RATE, 4096, Arc::clone(&health));
+        feed(&mut net, 0, 16_384);
+        feed(&mut net, 1, 4_096);
+        let mut out = vec![0.0f32; 480];
+        r.render(&mut out, 1_000_000, 0);
+        r.render(&mut out, 1_010_000, 0);
+        let peak = health.take_out_level();
+        assert!((peak - 0.5).abs() < 0.01, "the loud callback wins: {peak}");
+        assert_eq!(health.take_out_level(), 0.0, "reading starts over");
     }
 
     #[test]

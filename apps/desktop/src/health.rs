@@ -101,15 +101,19 @@ impl StreamHealth {
         }
     }
 
-    /// From the output data callback: the RMS of what it wrote (linear, full scale 1.0).
-    /// Real-time safe: one atomic store.
-    pub fn set_out_level(&self, rms: f32) {
-        self.out_level.store(rms.to_bits(), Ordering::Relaxed);
+    /// From the output data callback: the RMS of what it wrote (linear, full scale 1.0). Keeps
+    /// the largest since the last [`take_out_level`](Self::take_out_level), so peaks between
+    /// stats ticks are not missed. Real-time safe: one atomic `fetch_max` (the bits of a
+    /// non-negative `f32` order like its values).
+    pub fn raise_out_level(&self, rms: f32) {
+        self.out_level
+            .fetch_max(rms.max(0.0).to_bits(), Ordering::Relaxed);
     }
 
-    /// The RMS of the last output callback (linear, full scale 1.0); 0 before the first one.
-    pub fn out_level(&self) -> f32 {
-        f32::from_bits(self.out_level.load(Ordering::Relaxed))
+    /// The largest callback RMS since the last call (linear, full scale 1.0), and starts over;
+    /// 0 when no callback ran.
+    pub fn take_out_level(&self) -> f32 {
+        f32::from_bits(self.out_level.swap(0, Ordering::Relaxed))
     }
 
     /// From the data callback with its size in frames. Real-time safe: atomics only.
@@ -258,6 +262,17 @@ mod tests {
         assert_eq!(i.long_at_us, vec![1_041_000], "when the late callback ran");
         assert_eq!(h.ring_frames(), Some(480));
         assert_eq!(h.take_intervals().count, 0, "take starts over");
+    }
+
+    #[test]
+    fn out_level_keeps_the_peak_until_taken() {
+        let h = StreamHealth::default();
+        assert_eq!(h.take_out_level(), 0.0);
+        h.raise_out_level(0.25);
+        h.raise_out_level(0.5);
+        h.raise_out_level(0.1);
+        assert_eq!(h.take_out_level(), 0.5);
+        assert_eq!(h.take_out_level(), 0.0, "take starts over");
     }
 
     #[test]

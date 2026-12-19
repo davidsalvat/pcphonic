@@ -298,7 +298,8 @@ impl Speaking {
 /// The window's state shared by the stats thread (writes) and the handle (reads).
 struct UiState {
     snap: Mutex<UiSnapshot>,
-    muted: AtomicBool,
+    /// The mute target the output's renderer follows (shared with it).
+    muted: Arc<AtomicBool>,
     chosen_by_user: AtomicBool,
     /// Times the stats thread wrote `snap`.
     snapshot_updates: AtomicU64,
@@ -343,7 +344,7 @@ impl StatsObserver for UiObserver {
             .map_or(0.0, |t| now_us.saturating_sub(t) as f32 / 1e6);
         self.last_tick_us = Some(now_us);
         let db = if live {
-            lin_to_db(health.out_level())
+            lin_to_db(health.take_out_level())
         } else {
             -100.0
         };
@@ -597,7 +598,7 @@ pub fn start(cfg: ReceiverConfig, view: Arc<dyn PairingView>) -> anyhow::Result<
 
     let ui = Arc::new(UiState {
         snap: Mutex::new(UiSnapshot::default()),
-        muted: AtomicBool::new(false),
+        muted: Arc::clone(&output.mute),
         chosen_by_user: AtomicBool::new(commands.is_some() && !args.voice.is_auto()),
         snapshot_updates: AtomicU64::new(0),
     });
@@ -724,8 +725,7 @@ impl ReceiverHandle {
         s
     }
 
-    /// Mutes or unmutes what goes to VB-CABLE (the fade at the output arrives with Task 3; for
-    /// now only the state is kept).
+    /// Mutes or unmutes what goes to VB-CABLE: the output fades to silence (or back) in 10 ms.
     pub fn set_mute(&self, on: bool) {
         self.ui.muted.store(on, Ordering::Relaxed);
     }
