@@ -77,6 +77,10 @@ pub struct VoiceSnapshot {
     pub delay_us: u64,
     /// The active profile at the end of the interval (`None`: not published yet).
     pub profile: Option<ProfileId>,
+    /// Phone sensor events that reached the stage, repeats removed.
+    pub events: u64,
+    /// Non-finite input samples replaced by 0 at the chain's entry.
+    pub non_finite: u64,
 }
 
 pub const CSV_HEADER: &str = "elapsed_s,connected,\
@@ -91,10 +95,10 @@ target_frames,frames_skipped_quiet,quic_rtt_us,\
 voice_in_peak_dbfs,voice_in_rms_dbfs,voice_in_clips,voice_vad,voice_gain_db,voice_deess_gr_db,\
 voice_comp_gr_db,voice_lim_gr_db,voice_out_lufs_s,voice_proc_p99_us,voice_proc_max_us,\
 voice_wake_p99_us,voice_bypassed,voice_short,voice_late,voice_concealed,voice_gap_resets,\
-voice_restarts,voice_ring_full,voice_saturated,voice_delay_us,voice_profile";
+voice_restarts,voice_ring_full,voice_saturated,voice_delay_us,voice_profile,voice_events,voice_non_finite";
 
 /// The `voice_*` columns at the end of [`CSV_HEADER`] (empty without the voice stage).
-const VOICE_COLUMN_COUNT: usize = 22;
+const VOICE_COLUMN_COUNT: usize = 24;
 
 /// The `voice_*` cells of one row, in [`CSV_HEADER`] order. A non-finite level is empty.
 fn voice_cells(v: &VoiceSnapshot) -> [String; VOICE_COLUMN_COUNT] {
@@ -129,6 +133,8 @@ fn voice_cells(v: &VoiceSnapshot) -> [String; VOICE_COLUMN_COUNT] {
         v.delay_us.to_string(),
         v.profile
             .map_or_else(String::new, |p| profile_name(p).to_owned()),
+        v.events.to_string(),
+        v.non_finite.to_string(),
     ]
 }
 
@@ -165,6 +171,17 @@ pub fn auto_timeline(log: &[AutoSwitch], total: u64, start_us: u64) -> AutoTimel
     AutoTimeline { switches, total }
 }
 
+/// The console line for one automatic switch: time from the session's start, from -> to, why.
+pub fn auto_switch_line(s: &TimedSwitch) -> String {
+    format!(
+        "[{:>6.1}s] voice profile: {} -> {} ({})",
+        s.t_s,
+        profile_name(s.from),
+        profile_name(s.to),
+        s.reason.name()
+    )
+}
+
 /// The session JSON's `voice` object: the chain's configuration (`profile` is the starting
 /// profile), its worst per-second timings, its counters over the session, and under the
 /// automatic profile (`auto`, `None` when off) its switches. `null` without the voice stage
@@ -193,6 +210,8 @@ pub fn voice_summary(
         "restarts": sum(|v| v.restarts),
         "ring_full": sum(|v| v.ring_full),
         "saturated": sum(|v| v.saturated),
+        "events": sum(|v| v.events),
+        "non_finite": sum(|v| v.non_finite),
         "auto": auto.is_some(),
         "auto_switches": auto.map_or_else(Vec::new, |a| a.switches.iter().map(|s| serde_json::json!({
             "t_s": s.t_s,
@@ -721,7 +740,7 @@ mod tests {
 voice_gain_db,voice_deess_gr_db,voice_comp_gr_db,voice_lim_gr_db,voice_out_lufs_s,\
 voice_proc_p99_us,voice_proc_max_us,voice_wake_p99_us,voice_bypassed,voice_short,voice_late,\
 voice_concealed,voice_gap_resets,voice_restarts,voice_ring_full,voice_saturated,voice_delay_us,\
-voice_profile";
+voice_profile,voice_events,voice_non_finite";
 
     fn voice_sample() -> VoiceSnapshot {
         VoiceSnapshot {
@@ -747,6 +766,8 @@ voice_profile";
             saturated: 0,
             delay_us: 11_000,
             profile: Some(ProfileId::Ear),
+            events: 12,
+            non_finite: 13,
         }
     }
 
@@ -790,13 +811,13 @@ voice_profile";
         s.voice = Some(voice_sample());
         let row = csv_row(&s);
         assert_eq!(row.split(',').count(), CSV_HEADER.split(',').count());
-        let tail: Vec<&str> = row.rsplit(',').take(22).collect::<Vec<_>>();
+        let tail: Vec<&str> = row.rsplit(',').take(24).collect::<Vec<_>>();
         let tail: Vec<&str> = tail.into_iter().rev().collect();
         assert_eq!(
             tail,
             [
                 "-6.50", "-38.25", "3", "0.875", "14.50", "1.25", "2.50", "0.50", "-18.50", "150",
-                "410", "300", "4", "5", "6", "7", "8", "9", "10", "0", "11000", "ear"
+                "410", "300", "4", "5", "6", "7", "8", "9", "10", "0", "11000", "ear", "12", "13"
             ]
         );
         // A profile not published yet is an empty cell.
@@ -811,7 +832,7 @@ voice_profile";
     fn voice_columns_empty_without_voice() {
         let row = csv_row(&sample());
         assert_eq!(row.split(',').count(), CSV_HEADER.split(',').count());
-        assert!(row.rsplit(',').take(22).all(str::is_empty), "{row}");
+        assert!(row.rsplit(',').take(24).all(str::is_empty), "{row}");
         assert_eq!(
             cell(&row, "quic_rtt_us"),
             "",
@@ -870,7 +891,9 @@ voice_profile";
         assert_eq!(v["ring_full"], 100);
         assert_eq!(v["saturated"], 0);
         let keys: Vec<&String> = v.as_object().unwrap().keys().collect();
-        assert_eq!(keys.len(), 15, "{keys:?}");
+        assert_eq!(v["events"], 120);
+        assert_eq!(v["non_finite"], 130);
+        assert_eq!(keys.len(), 17, "{keys:?}");
         assert_eq!(v["auto"], false);
         assert_eq!(v["auto_switches"], serde_json::json!([]));
         assert_eq!(v["auto_switches_total"], 0);
@@ -914,6 +937,21 @@ voice_profile";
         // A switch logged before the session's start (another clock) never goes negative.
         let early = auto_timeline(&log[..1], 1, 60_000_000);
         assert_eq!(early.switches[0].t_s, 0.0);
+    }
+
+    /// Final review I2: each automatic switch gets one console line (Task 14 watches them).
+    #[test]
+    fn auto_switch_line_says_when_from_to_and_why() {
+        let s = TimedSwitch {
+            t_s: 12.34,
+            from: ProfileId::Table,
+            to: ProfileId::Far,
+            reason: AutoReason::QuietOnTable,
+        };
+        assert_eq!(
+            auto_switch_line(&s),
+            "[  12.3s] voice profile: table -> far (quiet_on_table)"
+        );
     }
     #[test]
     fn summary_reports_the_adaptive_target() {

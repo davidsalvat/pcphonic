@@ -335,8 +335,8 @@ impl VoiceStats {
     }
 
     /// The last switches (at most [`AUTO_LOG`], oldest first) and how many there were in all.
-    /// For the stats thread (allocates). Read while the voice thread is idle (end of session):
-    /// a switch recorded during the read may replace the oldest entry.
+    /// For the stats thread (allocates). A switch recorded during the read may replace the
+    /// oldest entry, so a live read (the console lines) trusts only the newest ones.
     pub fn auto_switch_log(&self) -> (Vec<AutoSwitch>, u64) {
         let n = self.auto_switches.load(Ordering::Acquire);
         let kept = n.min(AUTO_LOG as u64);

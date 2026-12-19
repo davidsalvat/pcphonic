@@ -28,8 +28,8 @@ use cpal::traits::{DeviceTrait, StreamTrait};
 use cpal::{FromSample, OutputCallbackInfo, SampleFormat, SizedSample};
 use pcphonic_dsp::voice::{ProfileId, QUIET_SPEECH_DBFS, VoiceCommand, VoiceConfig, lin_to_db};
 use pcphonic_engine::{
-    AudioSide, NetEvent, NetSide, ReceiverConfig, Stats, VoiceStage, VoiceStats, VoiceWaker,
-    load_f32, receiver, receiver_with_voice,
+    AudioSide, AutoSwitch, NetEvent, NetSide, ReceiverConfig, Stats, VoiceStage, VoiceStats,
+    VoiceWaker, load_f32, receiver, receiver_with_voice,
 };
 use pcphonic_proto::wire::{
     DEFAULT_PORT, MAX_DATAGRAM, MAX_FRAME_SAMPLES, Packet, SAMPLE_RATE, encode,
@@ -397,8 +397,7 @@ impl Recording {
         self.voice_checks = voice_checks;
         if self.auto_on {
             // The session started `started.elapsed()` ago on the PC clock of the switch log.
-            let elapsed_us = u64::try_from(self.started.elapsed().as_micros()).unwrap_or(u64::MAX);
-            let start_us = output.clock.now_us().saturating_sub(elapsed_us);
+            let start_us = session_start_us(output.clock, self.started);
             let (log, total) = stats.voice.auto_switch_log();
             self.auto = Some(report::auto_timeline(&log, total, start_us));
         }
@@ -782,6 +781,8 @@ struct VoiceCounters {
     restarts: u64,
     ring_full: u64,
     saturated: u64,
+    events: u64,
+    non_finite: u64,
 }
 
 impl VoiceCounters {
@@ -797,6 +798,8 @@ impl VoiceCounters {
             restarts: r(&v.restarts),
             ring_full: r(&v.ring_full),
             saturated: r(&v.saturated),
+            events: r(&v.events),
+            non_finite: r(&v.non_finite),
         }
     }
 }
@@ -830,6 +833,8 @@ fn voice_snapshot(v: &VoiceStats, prev: &mut VoiceCounters) -> VoiceSnapshot {
         saturated: now.saturated - prev.saturated,
         delay_us: v.delay_us.load(Ordering::Relaxed),
         profile: v.profile(),
+        events: now.events - prev.events,
+        non_finite: now.non_finite - prev.non_finite,
     };
     *prev = now;
     snap
@@ -974,6 +979,20 @@ impl Estimators {
     }
 }
 
+/// The automatic switches of `log` (the stage's last ones, `total` in all) that came after the
+/// first `seen`: its tail, at most all of it.
+fn new_auto_switches(log: &[AutoSwitch], total: u64, seen: u64) -> &[AutoSwitch] {
+    let new = usize::try_from(total.saturating_sub(seen)).unwrap_or(usize::MAX);
+    &log[log.len().saturating_sub(new)..]
+}
+
+/// When the session that started `started.elapsed()` ago began, on `clock` (the switch log's
+/// clock), us.
+fn session_start_us(clock: PcClock, started: Instant) -> u64 {
+    let elapsed_us = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
+    clock.now_us().saturating_sub(elapsed_us)
+}
+
 fn stats_loop(
     stats: &Stats,
     shared: &NetShared,
@@ -987,6 +1006,9 @@ fn stats_loop(
     let mut checks = VoiceChecks::default();
     let mut prev = Counters::read(stats);
     let mut prev_voice = VoiceCounters::read(&stats.voice);
+    // Automatic switches already printed, and the session's start on the switch log's clock.
+    let mut switches_seen = stats.voice.auto_switches.load(Ordering::Acquire);
+    let start_us = session_start_us(clock, started);
     // The voice stage publishes its fixed delay (48 or 528 samples) when it is built; 0 without it.
     let voice = stats.voice.delay_us.load(Ordering::Relaxed) > 0;
     let mut est = Estimators::new(shared, prev);
@@ -1072,6 +1094,17 @@ fn stats_loop(
             });
             for id in checks.second(speech, v.profile()) {
                 println!("Voice check: {id}");
+            }
+            // One line per automatic switch (Task 14 watches them), printed here on the stats
+            // thread, never by the voice thread.
+            let total = v.auto_switches.load(Ordering::Acquire);
+            if total != switches_seen {
+                let (log, total) = v.auto_switch_log();
+                let new = new_auto_switches(&log, total, switches_seen);
+                for s in &report::auto_timeline(new, total, start_us).switches {
+                    println!("{}", report::auto_switch_line(s));
+                }
+                switches_seen = total;
             }
         }
 
@@ -1279,6 +1312,41 @@ mod tests {
         assert_eq!(s.in_peak_dbfs, -120.0);
         assert_eq!((s.proc_max_us, s.wake_p99_us), (0, 0));
         assert_eq!((s.gain_db, s.delay_us), (12.5, 11_000));
+    }
+
+    #[test]
+    fn voice_snapshot_reads_events_and_non_finite() {
+        let v = VoiceStats::default();
+        let mut prev = VoiceCounters::read(&v);
+        v.events.fetch_add(4, Ordering::Relaxed);
+        v.non_finite.fetch_add(2, Ordering::Relaxed);
+        let s = voice_snapshot(&v, &mut prev);
+        assert_eq!((s.events, s.non_finite), (4, 2));
+        v.events.fetch_add(1, Ordering::Relaxed);
+        let s = voice_snapshot(&v, &mut prev);
+        assert_eq!((s.events, s.non_finite), (1, 0), "per interval");
+    }
+
+    /// Final review I2: the stats loop prints each switch once, the newest ones since the last
+    /// look, also past the log's end.
+    #[test]
+    fn new_auto_switches_are_the_tail_since_the_last_look() {
+        use pcphonic_dsp::voice::{AutoReason, ProfileId};
+        use pcphonic_engine::AutoSwitch;
+        let sw = |at_ms| AutoSwitch {
+            at_ms,
+            from: ProfileId::Hand,
+            to: ProfileId::Table,
+            reason: AutoReason::LyingStill,
+        };
+        let log = [sw(1), sw(2), sw(3)];
+        assert!(new_auto_switches(&log, 3, 3).is_empty());
+        assert_eq!(new_auto_switches(&log, 3, 1), &log[1..]);
+        assert_eq!(new_auto_switches(&log, 3, 0), &log[..]);
+        // More new switches than the log keeps: all the log.
+        assert_eq!(new_auto_switches(&log, 40, 2), &log[..]);
+        // A count that went back (never: one writer) prints nothing.
+        assert!(new_auto_switches(&log, 3, 5).is_empty());
     }
 
     #[test]
