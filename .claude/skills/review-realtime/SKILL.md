@@ -14,7 +14,7 @@ On a real-time thread (AAudio/WASAPI callback, frame-sending loop, per-block pro
 Also check:
 - Block size and number of queued blocks: every extra block is delay. Justify any increase.
 - That the real-time error path degrades (silence, concealment) instead of blocking or retrying.
-- Thread priority (MMCSS "Pro Audio" on Windows, `AAUDIO_PERFORMANCE_MODE_LOW_LATENCY` on Android).
+- Thread priority (MMCSS "Audio" on Windows via `audio_thread_priority`, the same class cpal gives its callback; `AAUDIO_PERFORMANCE_MODE_LOW_LATENCY` on Android).
 - Measured per-block cost: DSP must not exceed ~30 % of the block period.
 
 Return each finding with file:line, why it can cause a dropout and the non-blocking alternative.

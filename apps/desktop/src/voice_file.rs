@@ -61,7 +61,7 @@ pub fn run(args: &VoiceFileArgs) -> anyhow::Result<()> {
         summary.max_proc_us,
         summary.saturations,
     );
-    println!("Wrote {}", args.output.display());
+    println!("Wrote {}", file_name(&args.output));
     Ok(())
 }
 
@@ -69,7 +69,7 @@ pub fn run(args: &VoiceFileArgs) -> anyhow::Result<()> {
 /// 32-bit float WAVs are read; any other rate is refused, never resampled (a wrong-speed output
 /// would be worse than an error). An empty file is refused too.
 pub fn read_mono_48k(path: &Path) -> anyhow::Result<Vec<f32>> {
-    let name = path.display();
+    let name = file_name(path);
     let mut reader = WavReader::open(path).with_context(|| format!("cannot read {name}"))?;
     let spec = reader.spec();
     if spec.sample_rate != RATE {
@@ -127,6 +127,8 @@ pub fn process(input: &[f32], cfg: VoiceConfig) -> (Vec<f32>, FileSummary) {
     let mut buf = [0.0f32; FRAME];
     let mut pcm = [0i16; FRAME];
     let (mut max_proc_us, mut gain_sum, mut saturations) = (0u64, 0.0f64, 0u64);
+    // Frames that hold input (the delay flush is left out of the mean gain).
+    let mut input_frames = 0u64;
     for k in 0..frames {
         buf.fill(0.0);
         let start = (k * FRAME).min(input.len());
@@ -135,7 +137,10 @@ pub fn process(input: &[f32], cfg: VoiceConfig) -> (Vec<f32>, FileSummary) {
         let t0 = Instant::now();
         chain.process(&mut buf, &mut report);
         max_proc_us = max_proc_us.max(u64::try_from(t0.elapsed().as_micros()).unwrap_or(u64::MAX));
-        gain_sum += f64::from(report.gain_db);
+        if start < input.len() {
+            gain_sum += f64::from(report.gain_db);
+            input_frames += 1;
+        }
         saturations += u64::from(to_i16(&buf, &mut pcm));
         out.extend_from_slice(&buf);
     }
@@ -143,10 +148,10 @@ pub fn process(input: &[f32], cfg: VoiceConfig) -> (Vec<f32>, FileSummary) {
     let summary = FileSummary {
         frames: frames as u64,
         max_proc_us,
-        mean_gain_db: if frames == 0 {
+        mean_gain_db: if input_frames == 0 {
             0.0
         } else {
-            (gain_sum / frames as f64) as f32
+            (gain_sum / input_frames as f64) as f32
         },
         saturations,
     };
@@ -156,7 +161,7 @@ pub fn process(input: &[f32], cfg: VoiceConfig) -> (Vec<f32>, FileSummary) {
 /// Writes 16-bit mono 48 kHz (rounded and saturated like the live output).
 fn write_mono_48k(path: &Path, samples: &[f32]) -> anyhow::Result<()> {
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
-        std::fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
+        std::fs::create_dir_all(dir).with_context(|| "cannot create the output folder")?;
     }
     let spec = WavSpec {
         channels: 1,
@@ -164,7 +169,7 @@ fn write_mono_48k(path: &Path, samples: &[f32]) -> anyhow::Result<()> {
         bits_per_sample: 16,
         sample_format: SampleFormat::Int,
     };
-    let name = path.display();
+    let name = file_name(path);
     let mut w = WavWriter::create(path, spec).with_context(|| format!("cannot create {name}"))?;
     let mut pcm = [0i16; FRAME];
     for chunk in samples.chunks(FRAME) {
@@ -175,6 +180,14 @@ fn write_mono_48k(path: &Path, samples: &[f32]) -> anyhow::Result<()> {
         }
     }
     w.finalize().with_context(|| format!("cannot write {name}"))
+}
+
+/// The file name alone: a full path under `C:\Users\<name>` would print the Windows user name.
+fn file_name(path: &Path) -> String {
+    path.file_name()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy()
+        .into_owned()
 }
 
 /// `44100` as `44 100` (the way the error message names a rate).

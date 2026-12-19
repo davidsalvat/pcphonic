@@ -210,7 +210,8 @@ pub struct VoiceStats {
     pub ring_full: AtomicU64,
     /// Output samples that saturated in the `i16` conversion.
     pub saturated: AtomicU64,
-    /// The chain's fixed algorithmic delay, us (0 without the stage).
+    /// The chain's fixed algorithmic delay, us (0 without the stage). Always > 0 with the stage
+    /// (48 or 528 samples): the desktop stats loop uses it to tell the stage is there.
     pub delay_us: AtomicU64,
     /// Time to process one frame through the chain, us.
     pub process: SmallHistogram,

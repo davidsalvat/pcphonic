@@ -198,10 +198,13 @@ pub fn run_quic(
     let shared = Arc::new(NetShared::new());
 
     // 3b. The voice thread, warmed up before any phone can connect, and the compare key.
+    // The guard stops and joins the thread on every way out of this function, errors included.
     let voice_thread = match voice_parts {
         Some(v) => {
-            let handle =
-                voice::spawn_voice_thread(v.stage, v.waker, output.clock, Arc::clone(stop))?;
+            let handle = voice::VoiceThread::new(
+                voice::spawn_voice_thread(v.stage, v.waker, output.clock, Arc::clone(stop))?,
+                Arc::clone(stop),
+            );
             if std::io::stdin().is_terminal() {
                 voice::spawn_console_keys(v.commands)?;
                 println!("Press c then Enter to switch between the original and the clean voice.");
@@ -317,12 +320,8 @@ pub fn run_quic(
     if control.join().is_err() {
         warn!("the control thread panicked");
     }
-    // It sees `stop` within one park (5 ms).
-    if let Some(h) = voice_thread
-        && h.join().is_err()
-    {
-        warn!("the voice thread panicked");
-    }
+    // Joined here, before the server goes: it sees `stop` within one park (5 ms).
+    drop(voice_thread);
     match Arc::try_unwrap(server) {
         Ok(server) => rt.block_on(server.shutdown()),
         Err(_) => warn!("the secure connection could not be closed cleanly"),

@@ -88,6 +88,35 @@ pub fn spawn_voice_thread(
     }
 }
 
+/// Owns the running voice thread: dropping it (normal end or any early `?`) sets `stop` and
+/// joins the thread, so it never outlives the session that started it.
+pub struct VoiceThread {
+    handle: Option<JoinHandle<()>>,
+    stop: Arc<AtomicBool>,
+}
+
+impl VoiceThread {
+    /// Takes over `handle`, a thread that ends when `stop` is set.
+    pub fn new(handle: JoinHandle<()>, stop: Arc<AtomicBool>) -> Self {
+        Self {
+            handle: Some(handle),
+            stop,
+        }
+    }
+}
+
+impl Drop for VoiceThread {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(h) = self.handle.take() {
+            // Unparked within one `park_timeout` (5 ms) plus one bounded `run_once`.
+            if h.join().is_err() {
+                warn!("the voice thread panicked");
+            }
+        }
+    }
+}
+
 /// A console key.
 #[derive(Debug, PartialEq, Eq)]
 pub enum KeyAction {
@@ -194,6 +223,46 @@ mod tests {
         assert!(!original);
         // Nothing beyond the queue's 16 was ever queued.
         assert_eq!(rx.slots(), 16);
+    }
+
+    /// Review M1: an error after the voice thread started must not leave it running.
+    #[test]
+    fn guard_stops_and_joins_the_thread_on_an_early_error() {
+        let parts = receiver_with_voice(
+            ReceiverConfig {
+                frame_len: 480,
+                target_frames: 2,
+                capacity_frames: 32,
+                correction_interval: 1_000,
+            },
+            VoiceConfig {
+                profile: ProfileId::Hand,
+                less_delay: true,
+                denoise: true,
+            },
+        );
+        let stop = Arc::new(AtomicBool::new(false));
+        let clock = PcClock::anchored(StreamInstant::new(1, 0));
+        let handle =
+            spawn_voice_thread(parts.voice, parts.waker, clock, Arc::clone(&stop)).unwrap();
+        // The thread holds the stage (and so the ring producer) until it ends.
+        let alive = Arc::clone(&parts.stats);
+        let before = Arc::strong_count(&alive);
+        // What `run_quic` does: the guard, then a `?` that fails before the stats loop.
+        let session = |guard: VoiceThread| -> anyhow::Result<()> {
+            let _guard = guard;
+            anyhow::bail!("the secure connection could not start")
+        };
+        let t0 = Instant::now();
+        assert!(session(VoiceThread::new(handle, Arc::clone(&stop))).is_err());
+        assert!(
+            t0.elapsed() < Duration::from_millis(500),
+            "{:?}",
+            t0.elapsed()
+        );
+        assert!(stop.load(Ordering::Relaxed), "stop set by the guard");
+        // Joined: the thread dropped its stage, which held one reference to the stats.
+        assert_eq!(Arc::strong_count(&alive), before - 1);
     }
 
     #[test]
