@@ -1,5 +1,7 @@
 package app.pcphonic
 
+import java.io.IOException
+import java.security.GeneralSecurityException
 import java.security.Signature
 
 /**
@@ -45,6 +47,9 @@ class AdminKey(private val backend: AdminKeyBackend) {
          * deleted here too; the PC must make this phone administrator again.
          */
         data object Invalidated : Prepared
+
+        /** The Keystore refused for another reason (on API 29: no confirmation in the window). */
+        data object Failed : Prepared
     }
 
     /**
@@ -64,6 +69,10 @@ class AdminKey(private val backend: AdminKeyBackend) {
         return if (spki != null && isP256Spki(spki)) Ensured.Ready(spki) else Ensured.Failed
     }
 
+    /** Whether this phone holds an administrator key. */
+    @Synchronized
+    fun hasKey(): Boolean = backend.exists()
+
     /** The public key, or null when there is no key. Never creates one. */
     @Synchronized
     fun publicKeySpki(): ByteArray? = if (backend.exists()) backend.publicKeySpki() else null
@@ -79,6 +88,10 @@ class AdminKey(private val backend: AdminKeyBackend) {
         } catch (_: AdminKeyInvalidated) {
             backend.delete()
             Prepared.Invalidated
+        } catch (_: GeneralSecurityException) {
+            Prepared.Failed
+        } catch (_: IOException) {
+            Prepared.Failed
         }
     }
 

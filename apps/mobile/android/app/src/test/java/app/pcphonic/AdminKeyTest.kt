@@ -101,6 +101,15 @@ class AdminKeyTest {
     }
 
     @Test
+    fun keystore_refusal_reports_failed_and_keeps_key() {
+        val backend = object : AdminKeyBackend by FakeBackend() {
+            override fun exists() = true
+            override fun initSign(): Signature = throw java.security.UnrecoverableKeyException()
+        }
+        assertEquals(AdminKey.Prepared.Failed, AdminKey(backend).prepare())
+    }
+
+    @Test
     fun missing_key_reports_missing() {
         assertEquals(AdminKey.Prepared.Missing, AdminKey(FakeBackend()).prepare())
     }

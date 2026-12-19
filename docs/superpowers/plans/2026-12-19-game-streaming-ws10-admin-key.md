@@ -40,6 +40,15 @@ Plan approved as written. Decisions taken here:
    the phone administrator on the PC creates and registers a fresh key. **Lost phone:** handled on the PC ("Olvidar
    este móvil" / `pc_clear_administrator`, already in WS1); nothing on the lost phone can be relied on.
 6. Framework `BiometricPrompt`, not androidx.biometric: no new dependency, works with `ComponentActivity`.
+   It needs `android.permission.USE_BIOMETRIC` in the manifest (found by lint during execution): an install-time
+   permission with no dialog, so principle 2 holds; `/review-permissions` checks it.
+8. **Found during execution (Android docs, `KeyGenParameterSpec.Builder.setUserAuthenticationRequired`):** Android
+   applies `setInvalidatedByBiometricEnrollment(true)` only to keys that biometrics *alone* unlock. With the screen-lock
+   fallback the spec also requires (`AUTH_DEVICE_CREDENTIAL` on API 30+, a time-bound key on API 29) a new fingerprint
+   does **not** destroy the key. The flag is set anyway (as asked). This is not a new hole: enrolling a fingerprint needs
+   the screen lock, which unlocks the key directly. Against someone who knows the screen lock, the protection is on the
+   PC ("Olvidar este móvil", five failed proofs lock it, the away-from-home notice). Removing or resetting the screen lock
+   still destroys the key. A biometric-only mode (no PIN fallback, real invalidation) is left as a decision for the user.
 7. **Not in WS10:** the wire message that carries the public key to the PC when it is made administrator. WS6 has no
    such message (`DeviceRole` carries the role only); flagged for integration (G1) and `/review-protocol`.
 

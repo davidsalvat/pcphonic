@@ -73,4 +73,10 @@
     <string name="dev_close">Close</string>
     <!-- Localized: the user may see it before the proper screen of phase 5. -->
     <string name="forget_pc">Olvidar este ordenador</string>
+    <!-- Clave de administrador (juegos, spec §6.6). El título del aviso es todo el mensaje. -->
+    <string name="admin_key_prompt_start">Confirma que eres tú para usar el mando en el PC</string>
+    <string name="admin_key_prompt_reauth">Por seguridad, vuelve a confirmar que eres tú</string>
+    <string name="admin_key_prompt_action">Confirma que eres tú</string>
+    <string name="admin_key_invalidated">Este móvil ya no puede usar el mando en el PC. Confírmalo de nuevo en el PC.</string>
+    <string name="admin_key_needs_screen_lock">Para esto, pon un bloqueo de pantalla en el móvil.</string>
 </resources>
