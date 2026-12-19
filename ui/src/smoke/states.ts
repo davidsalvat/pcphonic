@@ -109,6 +109,15 @@ function settingsStates(): SmokeState[] {
       make: () => fakeBridge(at0(connected), { phones: two }),
     },
     {
+      // A name too long for its line: one line with an ellipsis, also while confirming.
+      id: "settings-confirm-long",
+      settings: { act: (page) => click(page, "[data-remove=long]") },
+      make: () =>
+        fakeBridge(at0(connected), {
+          phones: [{ key: "long", label: "Xiaomi 14T Pro de la habitación del fondo" }, ...two],
+        }),
+    },
+    {
       id: "settings-advanced",
       settings: { prefs: { showNumbers: true }, act: advanced },
       make: () => fakeBridge(at0(connected), { phones: one }),

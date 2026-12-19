@@ -359,6 +359,48 @@ describe("Settings", () => {
     expect(between).toBe(22);
   });
 
+  /** The component's own style rules (Svelte adds its scoping class) whose selector matches. */
+  const rules = (re: RegExp) =>
+    [...document.styleSheets]
+      .flatMap((s) => [...s.cssRules])
+      .filter((r): r is CSSStyleRule => r instanceof CSSStyleRule && re.test(r.selectorText));
+
+  /* Known defect: the text buttons' focus ring was drawn on their padded box, which reaches
+     4 px past the column so the ink can sit on the edge, and stuck out of the column. The
+     ink stays on the edge; the focus mark is drawn under the ink (thick accent underline), so
+     nothing reaches past the column. "‹ Volver" keeps a ring, on its own box (the header
+     strip's room), not 2 px outside it. */
+  it("focus_marks_stay_inside_the_column", () => {
+    setup();
+    const text = rules(/^\.text(\.svelte-[\w-]+)?:focus-visible$/);
+    expect(text).toHaveLength(1);
+    const s = text[0].style;
+    expect(s.getPropertyValue("outline-style")).toBe("none");
+    expect(s.getPropertyValue("text-decoration-line")).toBe("underline");
+    expect(s.getPropertyValue("text-decoration-thickness")).toBe("2px");
+    expect(s.getPropertyValue("text-underline-offset")).toBe("4px");
+    const back = rules(/^\.back(\.svelte-[\w-]+)?:focus-visible$/);
+    expect(back).toHaveLength(1);
+    expect(back[0].style.getPropertyValue("outline-offset")).toBe("-2px");
+  });
+
+  /* Known defect: at the narrowest window the phone's name wrapped to two lines next to the
+     confirmation. Names keep to one line (an ellipsis when too long); a narrow column puts the
+     question and Sí / No under the name (checked on screenshots: jsdom has no layout). */
+  it("phone_names_keep_to_one_line", async () => {
+    const long = "Xiaomi 14T Pro de la habitación del fondo a la derecha";
+    setup([], { phones: [{ key: "a", label: long }] });
+    await settle();
+    const name = [...document.querySelectorAll(".label")].find((e) => e.textContent === long)!;
+    const s = getComputedStyle(name);
+    expect([s.whiteSpace, s.overflow, s.textOverflow]).toEqual(["nowrap", "hidden", "ellipsis"]);
+    // The full name stays available where it is cut.
+    expect(name.getAttribute("title")).toBe(long);
+    (document.querySelector('[data-remove="a"]') as HTMLButtonElement).click();
+    await settle();
+    expect(document.querySelector(".row.confirming")).not.toBeNull();
+  });
+
   it("advanced_fold_points_at_its_region_only_when_open", () => {
     setup();
     const fold = byText(t("settings.advanced"));

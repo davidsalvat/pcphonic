@@ -205,8 +205,8 @@
 
       <h3>{t("settings.phones")}</h3>
       {#each phones as phone (phone.key)}
-        <div class="row">
-          <span class="label">{phone.label}</span>
+        <div class="row" class:confirming={confirming === phone.key}>
+          <span class="label name" title={phone.label}>{phone.label}</span>
           {#if confirming === phone.key}
             <!-- svelte-ignore a11y_no_static_element_interactions -->
             <div
@@ -377,6 +377,11 @@
     background: var(--hover);
   }
 
+  /* The ring on the button's own box (where its hover background is), not outside it. */
+  .back:focus-visible {
+    outline-offset: -2px;
+  }
+
   h2 {
     margin-bottom: 18px;
     font-size: 34px;
@@ -423,6 +428,13 @@
   .label {
     min-width: 0;
     font-weight: 500;
+  }
+
+  /* A phone's name keeps to one line, cut with an ellipsis when it is too long. */
+  .name {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
   }
 
   .label small {
@@ -479,8 +491,8 @@
 
   .text {
     justify-self: start;
-    /* Room for the focus ring (drawn inside the button), taken back on every side: the ink
-       sits on the column edge like every other control. */
+    /* A larger hit area and room for the focus mark, taken back on every side: the ink sits
+       on the column edge like every other control. */
     margin: -4px;
     padding: 4px;
     border: 0;
@@ -496,12 +508,17 @@
     justify-self: end;
   }
 
-  .text:focus-visible {
-    outline-offset: -2px;
-  }
-
   .text:hover {
     text-decoration: underline;
+  }
+
+  /* The focus mark is a thick underline under the ink (after :hover, so it wins): a ring
+     around the button would reach past the column, where the ink already touches its edge. */
+  .text:focus-visible {
+    outline-style: none;
+    text-decoration-line: underline;
+    text-decoration-thickness: 2px;
+    text-underline-offset: 4px;
   }
 
   /* Ink to ink: 18 px from the question to "Sí", 22 px from "Sí" to "No" ("No" keeps its
@@ -592,6 +609,17 @@
     }
 
     .row.where :global(.seg) {
+      justify-self: start;
+    }
+
+    /* Removing a phone: the question and Sí / No go under its name, so the name keeps its
+       line; their ink starts on the column's left edge, like the position choice. */
+    .row.confirming {
+      grid-template-columns: 1fr;
+      row-gap: 6px;
+    }
+
+    .row.confirming .confirm {
       justify-self: start;
     }
 
