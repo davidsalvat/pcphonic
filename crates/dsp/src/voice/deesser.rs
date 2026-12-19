@@ -3,7 +3,7 @@
 //!
 //! Detector: band = 2nd-order high-pass at 5 kHz followed by a 2nd-order low-pass at 10 kHz.
 //! Mean-square envelopes of the band and of the full signal (attack 1 ms, release 60 ms) give
-//! `R = E_band / E_full`. With `T = -6 dB` and a gate `E_band >= -45 dBFS`, the reduction is
+//! `R = E_band / E_full`. With `T = -6 dB` and a gate (band level >= -45 dBFS), the reduction is
 //! `GR = clamp(2 (R_dB - T), 0, max)`, smoothed with attack 1 ms / release 60 ms. It is applied
 //! as `y = x + (g - 1) HP5k(x)` with `g = 10^(-GR/20)`. No lookahead.
 //!
@@ -12,6 +12,12 @@
 //! real cut of about GR above 7 kHz. With the detector's 2nd-order high-pass in that place, its
 //! phase shift (about 60 degrees an octave above the corner) leaves the band only ~1.5 dB lower
 //! at 8 dB of GR.
+//!
+//! The gate reads a fast (1 ms attack and release) mean square of the band, not `E_band`: when
+//! a sibilant ends in silence, both 60 ms envelopes decay together and their ratio stays at the
+//! sibilant's, so a gate on `E_band` would hold the reduction for ~0.4 s (until `E_band` fell
+//! 30 dB) and cut the start of the next word. The fast gate closes within a few ms of silence
+//! and the reduction then releases with its 60 ms.
 
 use super::biquad::{Biquad, Coeffs};
 use super::{follow, one_pole};
@@ -45,6 +51,8 @@ pub struct DeEsser {
     gr: f64,
     attack: f64,
     release: f64,
+    /// Fast mean square of the band, for the gate.
+    e_gate: f64,
     gate: f64,
 }
 
@@ -62,6 +70,7 @@ impl DeEsser {
             gr: 0.0,
             attack: one_pole(ATTACK_S),
             release: one_pole(RELEASE_S),
+            e_gate: 0.0,
             gate: 10f64.powf(GATE_DB / 10.0),
         }
     }
@@ -87,7 +96,13 @@ impl DeEsser {
                 self.release,
             );
             self.e_full = follow(self.e_full, f64::from(x).powi(2), self.attack, self.release);
-            let target = if self.e_band >= self.gate && self.e_full > 0.0 {
+            self.e_gate = follow(
+                self.e_gate,
+                f64::from(band).powi(2),
+                self.attack,
+                self.attack,
+            );
+            let target = if self.e_gate >= self.gate && self.e_full > 0.0 {
                 let r_db = 10.0 * (self.e_band / self.e_full).log10();
                 (f64::from(SLOPE) * (r_db - f64::from(THRESHOLD_DB))).clamp(0.0, max)
             } else {
@@ -116,6 +131,7 @@ impl DeEsser {
         self.split.reset();
         self.e_band = 0.0;
         self.e_full = 0.0;
+        self.e_gate = 0.0;
         self.gr = 0.0;
     }
 }
@@ -232,6 +248,29 @@ mod tests {
         assert!(ms <= 250.0, "back to 0.5 dB after {ms} ms");
     }
 
+    /// A sibilant that ends a word: the band and full envelopes then decay together, so their
+    /// ratio stays at the burst's. The reduction must still let go (ruling: <= 0.5 dB within
+    /// 300 ms), not hold until the next word.
+    #[test]
+    fn releases_when_silence_follows_the_burst() {
+        let mut d = DeEsser::new(8.0);
+        let burst = (0.120 * RATE) as usize;
+        let mut x = sibilant(burst, db(-12.0));
+        x.extend(std::iter::repeat_n(0.0, 24_000));
+        let gr = gr_trace(&mut d, &x);
+        assert!(
+            gr[burst - 1] >= 7.5,
+            "GR during the burst {}",
+            gr[burst - 1]
+        );
+        let back = gr[burst..]
+            .iter()
+            .position(|&g| g <= 0.5)
+            .expect("releases");
+        let ms = back as f64 / RATE * 1000.0;
+        assert!(ms <= 250.0, "back to 0.5 dB after {ms} ms");
+    }
+
     #[test]
     fn voiced_band_ratio_gives_no_reduction() {
         let mut x = voiced(48_000, 0.25);
@@ -290,6 +329,6 @@ mod tests {
             z.fill(0.0);
             d.process(&mut z);
         }
-        assert_eq!((d.e_band, d.e_full, d.gr), (0.0, 0.0, 0.0));
+        assert_eq!((d.e_band, d.e_full, d.e_gate, d.gr), (0.0, 0.0, 0.0, 0.0));
     }
 }

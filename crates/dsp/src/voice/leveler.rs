@@ -6,6 +6,9 @@
 //! it is above -70 LUFS. The loudness of the counted blocks in the last 3 s sets the target, and
 //! the gain slews toward it at +3 dB/s up (+12 dB/s for the first 2 s of counted speech) and
 //! -10 dB/s down. The gain only moves right after a counted block: in pauses and noise it holds.
+//! Once it reaches its target it settles, and moves again only when the target leaves a
+//! +-0.5 dB deadband. After a peak-guard drop the gain does not rise for 1 s, so the guard and
+//! the slow rise never take turns.
 //!
 //! The gain acts on the signal it measures, so the leveler is a feedback loop. To keep the 3 s
 //! window from lagging behind the gain (and overshooting), each counted block is stored referred
@@ -38,8 +41,15 @@ const VAD_GATE: f64 = 0.6;
 const ABS_GATE_LUFS: f32 = -70.0;
 /// Blocks in the 3 s window.
 const WINDOW: usize = 30;
+/// Once the gain has reached its target, it moves again only when the target is more than
+/// this far away, dB: the 3 s window of real speech wanders by tenths of a dB, and following
+/// every wander makes the gain hunt up and down.
+const DEADBAND_DB: f32 = 0.5;
 /// Gain drop of the peak guard, dB.
 const PEAK_GUARD_DB: f32 = 1.0;
+/// After a peak-guard drop the gain does not rise for this long (1 s), so the guard and the
+/// slow rise toward a target computed from quieter blocks never take turns.
+const GUARD_HOLD_SAMPLES: u32 = RATE as u32;
 
 /// Mean square of a BS.1770 loudness (inverse of `-0.691 + 10 log10(ms)`).
 fn ms_of_lufs(lufs: f32) -> f64 {
@@ -59,12 +69,16 @@ pub struct Leveler {
     target_db: f32,
     /// The last completed block counted, so the gain may move.
     moving: bool,
+    /// Heading to the target after it left the deadband (until it is reached).
+    tracking: bool,
     /// Input-referred mean square of each block in the window (0 when it did not count).
     window: [f64; WINDOW],
     counted: [bool; WINDOW],
     head: usize,
     /// Counted blocks since the last [`Leveler::clear_window`] (saturating).
     speech_blocks: u32,
+    /// Samples left in which the gain may not rise (after a peak-guard drop).
+    no_rise_samples: u32,
     /// Block in progress: sum of VAD and of the applied power gain, per sample.
     vad_sum: f64,
     gain_pow_sum: f64,
@@ -84,10 +98,12 @@ impl Leveler {
             max_db,
             target_db: g,
             moving: false,
+            tracking: false,
             window: [0.0; WINDOW],
             counted: [false; WINDOW],
             head: 0,
             speech_blocks: 0,
+            no_rise_samples: 0,
             vad_sum: 0.0,
             gain_pow_sum: 0.0,
             block_samples: 0,
@@ -114,7 +130,9 @@ impl Leveler {
         self.counted = [false; WINDOW];
         self.head = 0;
         self.speech_blocks = 0;
+        self.no_rise_samples = 0;
         self.moving = false;
+        self.tracking = false;
         self.target_db = self.g_db;
         self.vad_sum = 0.0;
         self.gain_pow_sum = 0.0;
@@ -145,6 +163,7 @@ impl Leveler {
     pub fn peak_guard(&mut self, post_gain_peak: f32) {
         if post_gain_peak > 1.0 {
             self.g_db = (self.g_db - PEAK_GUARD_DB).clamp(MIN_DB, self.max_db);
+            self.no_rise_samples = GUARD_HOLD_SAMPLES;
         }
     }
 
@@ -170,16 +189,23 @@ impl Leveler {
                 self.end_block(lufs);
             }
         }
-        if self.moving {
+        let diff = self.target_db - self.g_db;
+        if self.moving && (self.tracking || diff.abs() > DEADBAND_DB) {
             let secs = post.len() as f32 / RATE as f32;
             let up = if self.speech_blocks <= FAST_BLOCKS {
                 FAST_UP_DB_S
             } else {
                 UP_DB_S
             };
-            let delta = (self.target_db - self.g_db).clamp(DOWN_DB_S * secs, up * secs);
+            let up = if self.no_rise_samples > 0 { 0.0 } else { up };
+            let delta = diff.clamp(DOWN_DB_S * secs, up * secs);
             self.g_db = (self.g_db + delta).clamp(MIN_DB, self.max_db);
+            // Follow all the way to the target, then settle until it leaves the deadband.
+            self.tracking = delta != diff && self.g_db != self.target_db;
         }
+        self.no_rise_samples = self
+            .no_rise_samples
+            .saturating_sub(u32::try_from(post.len()).unwrap_or(u32::MAX));
     }
 
     fn end_block(&mut self, lufs: f32) {
@@ -422,6 +448,53 @@ mod tests {
             pause.iter().all(|&x| x - g <= 0.13),
             "{g} -> {:?}",
             pause.last()
+        );
+    }
+
+    /// Deadband: once settled, the gain ignores target changes within +-DEADBAND_DB (the 3 s
+    /// window of real speech wanders by tenths of a dB), so it does not hunt up and down; a
+    /// larger change is followed all the way.
+    #[test]
+    fn settled_gain_ignores_small_target_changes() {
+        let mut lev = Leveler::new(30.0);
+        let mut noise = Noise::new(0.01);
+        run(&mut lev, &mut noise, 20 * PER_S, 1.0);
+        let settled = lev.gain_db();
+        // 0.4 dB louder: inside the deadband.
+        let mut louder = Noise::new(0.01 * db_to_lin(0.4));
+        let g = run(&mut lev, &mut louder, 10 * PER_S, 1.0);
+        assert!(
+            g.iter().all(|&x| x == settled),
+            "{settled} -> {:?}",
+            g.last()
+        );
+        // 3 dB louder: followed to the new target.
+        let mut much = Noise::new(0.01 * db_to_lin(3.0));
+        run(&mut lev, &mut much, 10 * PER_S, 1.0);
+        let moved = settled - lev.gain_db();
+        // Within the deadband of the exact 3 dB (the window itself wanders a little).
+        assert!((moved - 3.0).abs() <= DEADBAND_DB, "moved {moved} dB");
+    }
+
+    /// The peak guard and the slow rise must not take turns (down 1 dB, up a little, down...):
+    /// after a guard drop the gain does not rise for 1 s.
+    #[test]
+    fn no_rise_for_1_s_after_a_guard_drop() {
+        let mut lev = Leveler::new(60.0);
+        let mut noise = Noise::new(0.0001);
+        run(&mut lev, &mut noise, 3 * PER_S, 1.0);
+        lev.peak_guard(2.0);
+        let dropped = lev.gain_db();
+        let g = run(&mut lev, &mut noise, 2 * PER_S, 1.0);
+        assert!(
+            g[..PER_S].iter().all(|&x| x == dropped),
+            "{dropped}: {:?}",
+            &g[..10]
+        );
+        assert!(
+            g[2 * PER_S - 1] > dropped + 1.0,
+            "rises again: {:?}",
+            g.last()
         );
     }
 
