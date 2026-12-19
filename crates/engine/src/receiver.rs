@@ -554,6 +554,9 @@ impl AudioSide {
                     s.total.record(total.max(0) as u64);
                 }
             }
+            // A stand-in made after its slot already played as missing: that slot is counted in
+            // `lost` already, so it is not counted a second time as late.
+            Push::Late if frame.concealed => {}
             Push::Late => {
                 s.late.fetch_add(1, Ordering::Relaxed);
             }
@@ -652,6 +655,47 @@ mod tests {
             lost_before,
             "jump is not a loss"
         );
+    }
+
+    #[test]
+    fn late_concealed_frame_is_not_counted_late() {
+        // The voice stage made a stand-in for frame 3 only after the playout had already played
+        // slot 3 as missing (counted in `lost`). The stand-in is dropped and not counted again as
+        // late; a real frame that late still is.
+        let stats = Arc::new(Stats::new());
+        let (mut tx, rx) = RingBuffer::new(16);
+        let mut audio_side = AudioSide::new(&cfg(), rx, Arc::clone(&stats));
+        let frame = |seq: u32, concealed: bool| {
+            let mut f = Frame::empty();
+            f.seq = seq;
+            f.len = FL as u16;
+            f.concealed = concealed;
+            f.samples[..FL].fill(100);
+            f.capture_time_us = u64::from(seq) * 10_000;
+            f.send_time_us = f.capture_time_us;
+            f.arrival_time_us = 1_000_000 + f.capture_time_us;
+            f
+        };
+        let mut out = vec![0i16; FL];
+        let mut t = 1_000_000;
+        for seq in 0..20u32 {
+            if seq != 3 {
+                tx.push(frame(seq, false)).unwrap();
+            }
+            audio_side.fill(&mut out, t, 20_000);
+            t += 10_000;
+        }
+        let lost = || stats.lost.load(Ordering::Relaxed);
+        let late = || stats.late.load(Ordering::Relaxed);
+        assert_eq!((lost(), late()), (1, 0), "slot 3 played as missing");
+
+        tx.push(frame(3, true)).unwrap();
+        audio_side.fill(&mut out, t, 20_000);
+        assert_eq!((lost(), late()), (1, 0), "the late stand-in counts nowhere");
+
+        tx.push(frame(3, false)).unwrap();
+        audio_side.fill(&mut out, t + 10_000, 20_000);
+        assert_eq!((lost(), late()), (1, 1), "a late real frame is late");
     }
 
     #[test]
