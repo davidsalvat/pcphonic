@@ -371,7 +371,7 @@ describe("Settings", () => {
      column by its own 2 px only (the gutter has room; only on keyboard focus). An underline
      was tried and read as "chosen" (the segmented control's mark). "‹ Volver" keeps its
      ring on its own box (the header strip's room), not 2 px outside it. */
-  it("focus_marks_stay_inside_the_column", () => {
+  it("text_button_focus_ring_hugs_the_ink", () => {
     setup();
     const text = rules(/^\.text(\.svelte-[\w-]+)?:focus-visible$/);
     expect(text).toHaveLength(1);

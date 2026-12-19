@@ -114,7 +114,7 @@ function settingsStates(): SmokeState[] {
       settings: { act: (page) => click(page, "[data-remove=long]") },
       make: () =>
         fakeBridge(at0(connected), {
-          phones: [{ key: "long", label: "Xiaomi 14T Pro de la habitación del fondo" }, ...two],
+          phones: [{ key: "long", label: "Xiaomi 14T Pro de la habitación del fondo a la derecha" }, ...two],
         }),
     },
     {
