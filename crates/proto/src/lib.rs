@@ -6,6 +6,7 @@
 pub mod control;
 mod cursor;
 pub mod datagram;
+pub mod game_control;
 pub mod module;
 pub mod pairing;
 pub mod pc_id;
@@ -20,14 +21,15 @@ pub use control::{
 pub use datagram::{
     CODEC_PCM_I16LE, Datagram, DatagramError, MIC_EVENT_LEN, MIC_HEADER_LEN, MicEvent, MicHeader,
 };
-pub use module::{Delivery, ModuleId};
+pub use game_control::GameMsg;
+pub use module::{Delivery, ModuleId, RESERVED_INPUT_MODULE};
 pub use pairing::{
     MAX_PAIRING_ADDRS, PAIRING_BASE, PAIRING_FORMAT, PairingError, PairingInfo, is_lan_addr,
 };
 pub use pc_id::PcId;
 pub use probe::{Discovery, ProbeError, decode_discovery, encode_discovery};
 pub use version::{
-    DISCOVERY_PORT, MIC_EVENT_MIN_MINOR, Majors, PROTO_MINOR, QUIC_PORT, SUPPORTED_MAJORS, alpn,
-    pc_takes_mic_events,
+    DISCOVERY_PORT, GAME_MIN_MINOR, MIC_EVENT_MIN_MINOR, Majors, PROTO_MINOR, QUIC_PORT,
+    SUPPORTED_MAJORS, alpn, pc_takes_mic_events, peer_takes_game,
 };
 pub use wire::{AudioHeader, Packet, WireError};

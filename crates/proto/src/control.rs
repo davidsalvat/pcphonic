@@ -25,6 +25,7 @@ use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use crate::cursor::Reader;
+use crate::game_control::GameMsg;
 
 /// Largest TLV body of one frame.
 pub const MAX_BODY: usize = 4096;
@@ -125,6 +126,8 @@ macro_rules! wire_enum {
     };
 }
 
+pub(crate) use wire_enum;
+
 wire_enum!(PairCode { Ok = 0, Expired = 1, WrongOrUsed = 2, WindowClosed = 3 });
 wire_enum!(ModState { Open = 0, Busy = 1, Closed = 2, Unsupported = 3 });
 wire_enum!(ByeReason {
@@ -157,6 +160,8 @@ pub enum ControlMsg {
         port: u16,
         addrs: Vec<IpAddr>,
     },
+    /// A game streaming message (types 16–41, minor ≥ 4; see [`crate::game_control`]).
+    Game(GameMsg),
 }
 
 /// Placeholder printed instead of secrets and personal data (token, names, addresses).
@@ -199,6 +204,7 @@ impl fmt::Debug for ControlMsg {
                 .debug_struct("Addresses")
                 .field("count", &addrs.len())
                 .finish_non_exhaustive(),
+            Self::Game(g) => f.debug_tuple("Game").field(g).finish(),
         }
     }
 }
@@ -271,22 +277,10 @@ fn encode_into(msg: &ControlMsg, out: &mut Vec<u8>, start: usize) -> Result<(), 
             }
             tlv(out, 1, &port.to_le_bytes());
             for addr in addrs {
-                let mut value = [0u8; 17];
-                let len = match addr {
-                    IpAddr::V4(v4) => {
-                        value[0] = ADDR_V4;
-                        value[1..5].copy_from_slice(&v4.octets());
-                        5
-                    }
-                    IpAddr::V6(v6) => {
-                        value[0] = ADDR_V6;
-                        value[1..].copy_from_slice(&v6.octets());
-                        17
-                    }
-                };
-                tlv(out, 2, &value[..len]);
+                tlv_addr(out, 2, addr);
             }
         }
+        ControlMsg::Game(g) => crate::game_control::encode(g, out)?,
     }
     let body = out.len() - start - FRAME_HEADER;
     let len = u16::try_from(body)
@@ -306,17 +300,36 @@ fn msg_type(msg: &ControlMsg) -> u8 {
         ControlMsg::ModuleState { .. } => T_MODULE_STATE,
         ControlMsg::Bye(_) => T_BYE,
         ControlMsg::Addresses { .. } => T_ADDRESSES,
+        ControlMsg::Game(g) => g.msg_type(),
     }
 }
 
-/// Appends one TLV field. Every value written by this module is at most 64 bytes.
-fn tlv(out: &mut Vec<u8>, tag: u8, value: &[u8]) {
+/// Appends one address TLV: family tag `4` + 4 bytes or `6` + 16 bytes.
+pub(crate) fn tlv_addr(out: &mut Vec<u8>, tag: u8, addr: &IpAddr) {
+    let mut value = [0u8; 17];
+    let len = match addr {
+        IpAddr::V4(v4) => {
+            value[0] = ADDR_V4;
+            value[1..5].copy_from_slice(&v4.octets());
+            5
+        }
+        IpAddr::V6(v6) => {
+            value[0] = ADDR_V6;
+            value[1..].copy_from_slice(&v6.octets());
+            17
+        }
+    };
+    tlv(out, tag, &value[..len]);
+}
+
+/// Appends one TLV field. Every caller passes at most 255 bytes (longer data is chunked).
+pub(crate) fn tlv(out: &mut Vec<u8>, tag: u8, value: &[u8]) {
     out.push(tag);
     out.push(value.len() as u8);
     out.extend_from_slice(value);
 }
 
-fn checked_str(s: &str, max: usize) -> Result<&[u8], ControlError> {
+pub(crate) fn checked_str(s: &str, max: usize) -> Result<&[u8], ControlError> {
     if s.len() > max {
         return Err(ControlError::StringTooLong);
     }
@@ -343,9 +356,9 @@ pub fn decode_frame(buf: &[u8]) -> Result<Option<(Decoded, usize)>, ControlError
 }
 
 /// TLV fields of one body, in order.
-struct Fields<'a> {
-    r: Reader<'a>,
-    msg_type: u8,
+pub(crate) struct Fields<'a> {
+    pub(crate) r: Reader<'a>,
+    pub(crate) msg_type: u8,
 }
 
 impl<'a> Iterator for Fields<'a> {
@@ -367,27 +380,27 @@ impl<'a> Iterator for Fields<'a> {
 
 /// Field-level decoding helpers for one message type.
 #[derive(Clone, Copy)]
-struct Field {
-    msg_type: u8,
+pub(crate) struct Field {
+    pub(crate) msg_type: u8,
 }
 
 impl Field {
-    fn bad(self, tag: u8) -> ControlError {
+    pub(crate) fn bad(self, tag: u8) -> ControlError {
         ControlError::BadField {
             msg_type: self.msg_type,
             tag,
         }
     }
 
-    fn fixed<const N: usize>(self, tag: u8, v: &[u8]) -> Result<[u8; N], ControlError> {
+    pub(crate) fn fixed<const N: usize>(self, tag: u8, v: &[u8]) -> Result<[u8; N], ControlError> {
         v.try_into().map_err(|_| self.bad(tag))
     }
 
-    fn u8(self, tag: u8, v: &[u8]) -> Result<u8, ControlError> {
+    pub(crate) fn u8(self, tag: u8, v: &[u8]) -> Result<u8, ControlError> {
         Ok(self.fixed::<1>(tag, v)?[0])
     }
 
-    fn str(self, tag: u8, v: &[u8], max: usize) -> Result<&str, ControlError> {
+    pub(crate) fn str(self, tag: u8, v: &[u8], max: usize) -> Result<&str, ControlError> {
         if v.len() > max {
             return Err(ControlError::StringTooLong);
         }
@@ -397,7 +410,7 @@ impl Field {
     /// `Ok(None)` for an unknown address family (or an empty entry): the TLV length already bounds
     /// it, so it is skipped and a newer family never breaks an older reader. A known family with the
     /// wrong length is malformed.
-    fn addr(self, tag: u8, v: &[u8]) -> Result<Option<IpAddr>, ControlError> {
+    pub(crate) fn addr(self, tag: u8, v: &[u8]) -> Result<Option<IpAddr>, ControlError> {
         match v {
             [ADDR_V4, rest @ ..] => Ok(Some(IpAddr::V4(Ipv4Addr::from(
                 self.fixed::<4>(tag, rest)?,
@@ -409,7 +422,7 @@ impl Field {
         }
     }
 
-    fn required<T>(self, tag: u8, v: Option<T>) -> Result<T, ControlError> {
+    pub(crate) fn required<T>(self, tag: u8, v: Option<T>) -> Result<T, ControlError> {
         v.ok_or(ControlError::MissingField {
             msg_type: self.msg_type,
             tag,
@@ -527,6 +540,9 @@ fn decode_body(msg_type: u8, body: &[u8]) -> Result<Decoded, ControlError> {
                 port: f.required(1, port)?,
                 addrs,
             }
+        }
+        t if crate::game_control::is_game_type(t) => {
+            ControlMsg::Game(crate::game_control::decode(t, body)?)
         }
         other => return Ok(Decoded::Unknown { msg_type: other }),
     };
