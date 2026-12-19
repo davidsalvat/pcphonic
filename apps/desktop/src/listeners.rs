@@ -10,6 +10,8 @@
 //! calls on interfaces this module owns).
 
 #![allow(unsafe_code)]
+// Without Windows only the stubs are used: the counting helpers stay for their tests.
+#![cfg_attr(not(windows), allow(dead_code, unused_imports))]
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -89,6 +91,12 @@ pub fn snapshot(side: Side) -> anyhow::Result<Clients> {
     imp::Endpoint::open(side)?.count()
 }
 
+/// No audio sessions to count without Windows.
+#[cfg(not(windows))]
+pub fn snapshot(side: Side) -> anyhow::Result<Clients> {
+    anyhow::bail!("cannot count the {} without Windows", side.label())
+}
+
 /// Logs, once a second, when other apps start or stop reading "CABLE Output" (counts only).
 /// Stops and joins its thread on drop.
 pub struct Watcher {
@@ -107,6 +115,15 @@ impl Watcher {
             .map_err(|e| warn!("listener watch not started ({e})"))
             .ok();
         Self { stop, thread }
+    }
+
+    /// Nothing to watch without Windows.
+    #[cfg(not(windows))]
+    pub fn start() -> Self {
+        Self {
+            stop: Arc::new(AtomicBool::new(false)),
+            thread: None,
+        }
     }
 }
 

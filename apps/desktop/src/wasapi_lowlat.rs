@@ -21,6 +21,8 @@
 //! atomics.
 
 #![allow(unsafe_code)]
+// Without Windows only the stubs are used: the pure helpers stay for their tests.
+#![cfg_attr(not(windows), allow(dead_code))]
 
 /// The shared-mode engine periods an endpoint reports, in frames (`GetSharedModeEnginePeriod`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize)]
@@ -146,7 +148,62 @@ pub fn write_samples(kind: SampleKind, src: &[f32], dst: &mut [u8]) {
 #[cfg(windows)]
 pub(crate) use imp::cable_endpoint;
 #[cfg(windows)]
-pub use imp::{LowLatStream, StreamInfo, now_instant, probe};
+pub use imp::{LowLatStream, now_instant, probe};
+#[cfg(not(windows))]
+pub use stub::{LowLatStream, now_instant, probe};
+
+/// How the low-latency stream was opened (for the console and the result JSON).
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct StreamInfo {
+    pub mode: RenderMode,
+    pub device: String,
+    pub channels: u16,
+    pub kind: SampleKind,
+    /// Frames per buffer event (the engine or device period).
+    pub period_frames: u32,
+    /// The endpoint buffer, frames.
+    pub buffer_frames: u32,
+    pub stream_latency_us: i64,
+}
+
+/// Elsewhere than Windows there is no WASAPI: the low-latency modes refuse to start, so the
+/// crate still builds (and its pure parts are tested) on the Linux CI job.
+#[cfg(not(windows))]
+mod stub {
+    use std::sync::Arc;
+
+    use anyhow::bail;
+    use cpal::StreamInstant;
+
+    use super::{RenderMode, StreamInfo};
+    use crate::health::StreamHealth;
+
+    pub struct LowLatStream {
+        pub info: StreamInfo,
+    }
+
+    impl LowLatStream {
+        pub fn start<F>(
+            mode: RenderMode,
+            _period: Option<u32>,
+            _health: Arc<StreamHealth>,
+            _fill: F,
+        ) -> anyhow::Result<Self>
+        where
+            F: FnMut(&mut [f32], usize, u64, u64) + Send + 'static,
+        {
+            bail!("the {mode:?} render mode needs Windows")
+        }
+    }
+
+    pub fn now_instant() -> StreamInstant {
+        StreamInstant::new(0, 0)
+    }
+
+    pub fn probe() -> anyhow::Result<serde_json::Value> {
+        bail!("cable-info needs Windows")
+    }
+}
 
 /// Which render path writes into "CABLE Input" (hidden `--render-mode`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, clap::ValueEnum, serde::Serialize)]
@@ -192,8 +249,8 @@ mod imp {
     use windows::core::{GUID, HSTRING, Interface as _};
 
     use super::{
-        EnginePeriods, RenderMode, SampleKind, TAG_EXTENSIBLE, frames_to_hns, iac3_period,
-        render_latency_us, sample_kind, write_samples,
+        EnginePeriods, RenderMode, SampleKind, StreamInfo, TAG_EXTENSIBLE, frames_to_hns,
+        iac3_period, render_latency_us, sample_kind, write_samples,
     };
     use crate::devices;
     use crate::health::StreamHealth;
@@ -450,20 +507,6 @@ mod imp {
         SampleKind::I24In32,
         SampleKind::I32,
     ];
-
-    /// How the stream was opened (for the console and the result JSON).
-    #[derive(Debug, Clone, serde::Serialize)]
-    pub struct StreamInfo {
-        pub mode: RenderMode,
-        pub device: String,
-        pub channels: u16,
-        pub kind: SampleKind,
-        /// Frames per buffer event (the engine or device period).
-        pub period_frames: u32,
-        /// The endpoint buffer, frames.
-        pub buffer_frames: u32,
-        pub stream_latency_us: i64,
-    }
 
     /// A running render stream on "CABLE Input". Stops and joins its thread on drop.
     pub struct LowLatStream {
