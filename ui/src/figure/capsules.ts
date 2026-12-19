@@ -72,8 +72,17 @@ export const ISLAND_BUMP_M = 0.0015;
 /** Step of the way-out search, and how finely its answer is refined. */
 const SEARCH_STEP_M = 0.01;
 const SEARCH_BISECTIONS = 10;
+/** A natural push this close to the previous frame's is on the same side: take it. */
+const SAME_SIDE_M = 0.01;
+/** Hysteresis: leave the previous way out only for one 2 cm or 30 % shorter. */
+const SWITCH_MARGIN_M = 0.02;
+const SWITCH_MARGIN_RATIO = 0.3;
+/** Warm start: step along the previous direction, how far past it to look, and its tilt. */
+const WARM_STEP_M = 0.005;
+const WARM_REACH_M = 0.03;
+const WARM_TILT = (5 * Math.PI) / 180;
 /** Iterations of the one-dimensional searches along a capsule's segment. */
-const SEGMENT_ITERATIONS = 60;
+const SEGMENT_ITERATIONS = 40;
 
 const add = (a: Vec3, b: Vec3): Vec3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
 const sub = (a: Vec3, b: Vec3): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
@@ -264,8 +273,9 @@ function boxContact(ph: Phone, cap: Capsule, centre: Vec3): Contact {
     if (!(d > 1e-12)) return NONE;
     return { depth: cap.r + SKIN_M - d, n: rotate(ph.q, scale(off, 1 / d)) };
   }
-  // Crossing: the shortest separating move along the box's axes, made perpendicular to the
-  // segment (so the phone never slides along the limb), their cross products and the segment.
+  // Crossing: the shortest separating move among the box's axes made perpendicular to the
+  // segment, their cross products with it, and the segment's own direction. Moving along the
+  // limb wins only when going off its end is the shorter way out.
   const l = len(AB);
   const dirs: Vec3[] = [];
   if (l > 1e-9) {
@@ -312,8 +322,11 @@ function worst(ph: Phone, caps: Capsule[], t: Vec3): number {
   return w;
 }
 
-/** Fibonacci-sphere directions plus the scene's and the phone's axes, both ways. */
-function searchDirections(q: Quat): Vec3[] {
+/**
+ * The way-out search's directions: 64 on a Fibonacci sphere plus the scene's axes both ways.
+ * Fixed in the scene, so the set never changes with the phone's orientation.
+ */
+const SEARCH_DIRECTIONS: Vec3[] = (() => {
   const out: Vec3[] = [];
   const n = 64;
   for (let i = 0; i < n; i++) {
@@ -322,19 +335,16 @@ function searchDirections(q: Quat): Vec3[] {
     const a = i * 2.399963229728653;
     out.push([r * Math.cos(a), y, r * Math.sin(a)]);
   }
-  for (const e of AXES) {
-    const p = rotate(q, e);
-    out.push(e, scale(e, -1), p, scale(p, -1));
-  }
+  for (const e of AXES) out.push(e, scale(e, -1));
   return out;
-}
+})();
 
 /**
  * When the contacts fight (a phone wedged between two capsules), the shortest straight way
  * out: march every direction outward in lockstep, and refine the first that comes out clear.
  */
 function searchWayOut(ph: Phone, caps: Capsule[]): Vec3 | null {
-  const dirs = searchDirections(ph.q);
+  const dirs = SEARCH_DIRECTIONS;
   for (let s = SEARCH_STEP_M; s <= MAX_PUSH_M + 1e-12; s += SEARCH_STEP_M) {
     let best: Vec3 | null = null;
     let bestLen = Number.POSITIVE_INFINITY;
@@ -360,31 +370,41 @@ function searchWayOut(ph: Phone, caps: Capsule[]): Vec3 | null {
 /**
  * The translation that takes the phone out of the body, keeping its orientation.
  *
- * `points` are the phone's sample points in its own frame, as `phonePoints` makes them; the
- * phone's box is recovered from them (half extents: the largest |x|, the largest |y| and the
- * screen face's z). `pose` places the phone; capsules of bones in `exclude` (the holding hand)
- * are ignored.
+ * `points` are the phone's sample points in its own frame (`phonePoints(box)`) and `box` its
+ * body (`phoneBox`). `pose` places the phone; capsules of bones in `exclude` (the holding hand)
+ * are ignored. `prefer` is the previous frame's `t`, for a steady way out (see below).
  *
  * Each capsule's contact is the deepest of the sample points inside it and of its segment
- * against the phone's box (so a thin limb between sample points still counts); a point on a
- * capsule's axis is pushed away from the axis, never along it. Contacts are resolved
+ * against the phone's box (so a thin limb between sample points still counts); a sample point
+ * on a capsule's axis is pushed away from the axis, not along it. Contacts are resolved
  * Gauss-Seidel style: up to `MAX_SWEEPS` sweeps, each moving the phone out of one capsule at a
- * time to `SKIN_M` (0.5 mm) outside it. If that does not converge (the phone wedged between
- * capsules), the shortest straight way out is searched instead. With no contact at all the
- * result is exactly zero. The push is capped at `MAX_PUSH_M`; `clear` says whether the pushed
- * phone is outside every capsule. A non-finite pose gives zero, not clear.
+ * time to `SKIN_M` (0.5 mm) outside it.
+ *
+ * Steadiness with `prefer`: a wedged phone (between two capsules) has several ways out, and
+ * the shortest can flip sides with a tiny change of pose. So the previous way out is kept
+ * (searched along its direction and slightly tilted ones, `WARM_TILT`) unless the natural
+ * push is on the same side or shorter by a clear margin (2 cm or 30 %). Only when that fails
+ * is the shortest straight way out searched over directions fixed in the scene. If `prefer`
+ * itself was not a way out (no exit within `MAX_PUSH_M` last frame), that search is not
+ * repeated: the result is `prefer` again, not clear, so a hopeless frame stays cheap.
+ *
+ * With no contact at all the result is exactly zero. The push is capped at `MAX_PUSH_M`;
+ * `clear` says whether the pushed phone is outside every capsule. A non-finite pose gives
+ * zero, not clear.
  */
-export function pushOut(points: Vec3[], pose: BoneTransform, caps: Capsule[], exclude: Set<string>): Push {
+export function pushOut(
+  points: Vec3[],
+  box: PhoneBox,
+  pose: BoneTransform,
+  caps: Capsule[],
+  exclude: Set<string>,
+  prefer?: Vec3,
+): Push {
   if (!finite(pose.p) || !finite(pose.q)) return { t: [0, 0, 0], clear: false };
   const live = caps.filter(
     (c) => !exclude.has(c.bone) && finite(c.a) && finite(c.b) && Number.isFinite(c.r) && c.r > 0,
   );
-  const half: Vec3 = [0, 0, 0];
-  for (const v of points) {
-    half[0] = Math.max(half[0], Math.abs(v[0]));
-    half[1] = Math.max(half[1], Math.abs(v[1]));
-    half[2] = Math.max(half[2], v[2]);
-  }
+  const half: Vec3 = [box.w / 2, box.h / 2, box.d / 2];
   const offsets = points.map((v) => rotate(pose.q, v));
   const ph: Phone = {
     offsets,
@@ -395,30 +415,118 @@ export function pushOut(points: Vec3[], pose: BoneTransform, caps: Capsule[], ex
     qInv: conj(pose.q),
   };
 
+  // No contact where the phone is: exactly zero, whatever the previous frame did.
+  if (worst(ph, live, ZERO) <= 0) return { t: [0, 0, 0], clear: true };
+
+  const outside = (t: Vec3) => len(t) <= MAX_PUSH_M + 1e-12 && worst(ph, live, t) <= SKIN_M + 1e-9;
+  const resolved = sweeps(ph, live);
+  const natural = outside(resolved) ? resolved : null;
+  const warmFrom = prefer && finite(prefer) && len(prefer) > 1e-9 ? prefer : null;
+
+  if (warmFrom) {
+    // The previous frame's way out, moved as little as possible.
+    if (natural && len(sub(natural, warmFrom)) <= SAME_SIDE_M) return { t: natural, clear: true };
+    const warm = warmWayOut(ph, live, warmFrom);
+    if (warm) {
+      if (natural && shorterByMargin(natural, warm)) return { t: natural, clear: true };
+      return { t: warm, clear: true };
+    }
+    if (natural) return { t: natural, clear: true };
+    // The previous frame had no way out either: keep it, without a new full search.
+    if (!outside(warmFrom)) return capped(ph, live, warmFrom);
+  } else if (natural) {
+    return { t: natural, clear: true };
+  }
+  const out = searchWayOut(ph, live);
+  return out ? { t: out, clear: true } : capped(ph, live, resolved);
+}
+
+/** Up to `MAX_SWEEPS` Gauss-Seidel sweeps from no push: each moves out of one capsule. */
+function sweeps(ph: Phone, caps: Capsule[]): Vec3 {
   let t: Vec3 = [0, 0, 0];
-  let moved = false;
   for (let sweep = 0; sweep < MAX_SWEEPS; sweep++) {
     let any = false;
-    for (const cap of live) {
+    for (const cap of caps) {
       const c = contact(ph, cap, t);
       if (c.depth > 0) {
         t = add(t, scale(c.n, c.depth));
         any = true;
-        moved = true;
       }
     }
     if (!any) break;
   }
-  if (!moved) return { t, clear: true };
-  // Truly inside means deeper than the skin.
-  if (!(len(t) <= MAX_PUSH_M && worst(ph, live, t) <= SKIN_M + 1e-9)) {
-    const out = searchWayOut(ph, live);
-    if (out) t = out;
-  }
+  return t;
+}
+
+/** `t` capped at `MAX_PUSH_M` (zero if not finite), with whether it is outside. */
+function capped(ph: Phone, caps: Capsule[], t: Vec3): Push {
   const l = len(t);
-  if (!Number.isFinite(l)) return { t: [...ZERO], clear: false };
-  if (l > MAX_PUSH_M) t = scale(t, MAX_PUSH_M / l);
-  return { t, clear: worst(ph, live, t) <= SKIN_M + 1e-9 };
+  if (!Number.isFinite(l)) return { t: [0, 0, 0], clear: false };
+  const c = l > MAX_PUSH_M ? scale(t, MAX_PUSH_M / l) : [...t] as Vec3;
+  return { t: c, clear: worst(ph, caps, c) <= SKIN_M + 1e-9 };
+}
+
+/** Whether `a` is shorter than `b` by a clear margin (hysteresis between two ways out). */
+function shorterByMargin(a: Vec3, b: Vec3): boolean {
+  const la = len(a);
+  const lb = len(b);
+  return la < lb - SWITCH_MARGIN_M || la < lb * (1 - SWITCH_MARGIN_RATIO);
+}
+
+/**
+ * The edge of the way out along the unit `d`, starting from the previous frame's length `from`:
+ * if the phone is outside there, step back toward the body while it stays outside; if not,
+ * step outward up to `sMax`. Then bisect to the edge. The steps taken follow how far the body
+ * moved since the last frame, so a steady contact costs a few checks. `null` if no step is out.
+ */
+function alongRay(ph: Phone, caps: Capsule[], d: Vec3, from: number, sMax: number): Vec3 | null {
+  const out = (s: number) => s > 0 && worst(ph, caps, scale(d, s)) <= 0;
+  let lo: number;
+  let hi: number;
+  if (out(from)) {
+    hi = from;
+    while (hi - WARM_STEP_M > 0 && out(hi - WARM_STEP_M)) hi -= WARM_STEP_M;
+    lo = Math.max(0, hi - WARM_STEP_M);
+  } else {
+    lo = from;
+    hi = Number.NaN;
+    for (let s = from + WARM_STEP_M; s < sMax + WARM_STEP_M; s += WARM_STEP_M) {
+      const c = Math.min(s, sMax);
+      if (out(c)) {
+        hi = c;
+        break;
+      }
+      lo = c;
+    }
+    if (Number.isNaN(hi)) return null;
+  }
+  for (let i = 0; i < SEARCH_BISECTIONS; i++) {
+    const mid = (lo + hi) / 2;
+    if (out(mid)) hi = mid;
+    else lo = mid;
+  }
+  return scale(d, hi);
+}
+
+/**
+ * The way out near the previous frame's: along its direction and along directions tilted by
+ * `WARM_TILT` toward four sides, so it follows the body gradually. A tilted one is taken only
+ * when it is shorter by more than a millimetre, so the push does not dither.
+ */
+function warmWayOut(ph: Phone, caps: Capsule[], prefer: Vec3): Vec3 | null {
+  const l = len(prefer);
+  const d = scale(prefer, 1 / l);
+  const sMax = Math.min(MAX_PUSH_M, l + WARM_REACH_M);
+  let best = alongRay(ph, caps, d, l, sMax);
+  const e1 = perpendicular(d);
+  const e2 = cross(d, e1);
+  const [c, s] = [Math.cos(WARM_TILT), Math.sin(WARM_TILT)];
+  for (const e of [e1, scale(e1, -1), e2, scale(e2, -1)]) {
+    const tilted = add(scale(d, c), scale(e, s));
+    const r = alongRay(ph, caps, tilted, l, sMax);
+    if (r && (!best || len(r) < len(best) - 0.001)) best = r;
+  }
+  return best;
 }
 
 /**

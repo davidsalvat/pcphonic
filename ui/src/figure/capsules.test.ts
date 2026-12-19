@@ -201,7 +201,7 @@ describe("pushOut", () => {
     const r = 0.1;
     const q = fromAxisAngle([1, 0, 0], Math.PI / 2); // device +Y → scene +Z
     const p: Vec3 = [0, 0, r];
-    const { t, clear } = pushOut(pts, { p, q }, [sphere("chest", c, r)], new Set());
+    const { t, clear } = pushOut(pts, box, { p, q }, [sphere("chest", c, r)], new Set());
     expect(clear).toBe(true);
     expect(Math.abs(t[0])).toBeLessThan(1e-9);
     expect(Math.abs(t[1])).toBeLessThan(1e-9);
@@ -216,7 +216,7 @@ describe("pushOut", () => {
     const pose = { p: [0.05, 0.02, 0.03] as Vec3, q };
     const before = { p: [...pose.p], q: [...pose.q] };
     const caps = [sphere("chest", [0, 0, 0], 0.1)];
-    const { t, clear } = pushOut(pts, pose, caps, new Set());
+    const { t, clear } = pushOut(pts, box, pose, caps, new Set());
     expect(pose).toEqual(before);
     expect(t).toHaveLength(3);
     expect(len(t)).toBeGreaterThan(0);
@@ -227,13 +227,13 @@ describe("pushOut", () => {
 
   it("excluded_bones_do_not_push", () => {
     const hand = sphere("hand_r", [0, 0, 0], 0.05);
-    const out = pushOut(pts, { p: [0, 0, 0], q: IDENTITY }, [hand], new Set(["hand_r"]));
+    const out = pushOut(pts, box, { p: [0, 0, 0], q: IDENTITY }, [hand], new Set(["hand_r"]));
     expect(out).toEqual({ t: [0, 0, 0], clear: true });
   });
 
   it("no_contact_returns_zero", () => {
     const head = [sphere("head", [0, 0, 0], 0.09)];
-    const out = pushOut(pts, { p: [1, 0, 0], q: IDENTITY }, head, new Set());
+    const out = pushOut(pts, box, { p: [1, 0, 0], q: IDENTITY }, head, new Set());
     expect(out).toEqual({ t: [0, 0, 0], clear: true });
   });
 
@@ -243,7 +243,7 @@ describe("pushOut", () => {
     // Screen (+Z) toward the head, the phone's centre 1 cm inside the head's surface.
     const q = fromAxisAngle([0, 1, 0], -Math.PI / 2); // device +Z → scene −X
     const p: Vec3 = [c[0] + r - 0.01, c[1], c[2]];
-    const { t, clear } = pushOut(pts, { p, q }, [sphere("head", c, r)], new Set());
+    const { t, clear } = pushOut(pts, box, { p, q }, [sphere("head", c, r)], new Set());
     expect(clear).toBe(true);
     const gap = clearance(placed(dense, p, q, t), c, r);
     expect(gap).toBeGreaterThanOrEqual(0);
@@ -252,9 +252,9 @@ describe("pushOut", () => {
 
   it("degenerate_input_is_bounded", () => {
     const big = [sphere("a", [0, 0, 0], 1)];
-    const nan = pushOut(pts, { p: [Number.NaN, 0, 0], q: IDENTITY }, big, new Set());
+    const nan = pushOut(pts, box, { p: [Number.NaN, 0, 0], q: IDENTITY }, big, new Set());
     expect(nan).toEqual({ t: [0, 0, 0], clear: false });
-    const huge = pushOut(pts, { p: [0, 0, 0], q: IDENTITY }, [sphere("a", [0, 0, 0], 50)], new Set());
+    const huge = pushOut(pts, box, { p: [0, 0, 0], q: IDENTITY }, [sphere("a", [0, 0, 0], 50)], new Set());
     expect(len(huge.t)).toBeLessThanOrEqual(0.5 + 1e-12);
     expect(huge.clear).toBe(false);
   });
@@ -264,7 +264,7 @@ describe("pushOut", () => {
     const arm = [cap("arm", [-0.3, 0, 0], [0.3, 0, 0], 0.04)];
     for (const y of [0, 1e-7]) {
       const p: Vec3 = [0, y, 0];
-      const { t, clear } = pushOut(pts, { p, q: IDENTITY }, arm, new Set());
+      const { t, clear } = pushOut(pts, box, { p, q: IDENTITY }, arm, new Set());
       expect(clear).toBe(true);
       expect(Math.abs(t[0])).toBeLessThan(1e-9); // never slides along the arm
       expect(len(t)).toBeLessThanOrEqual(0.04 + box.d / 2 + ISLAND_BUMP_M + SKIN_M + 1e-6);
@@ -275,7 +275,7 @@ describe("pushOut", () => {
   it("torso_through_the_phone_exits_sideways", () => {
     const torso = [cap("torso", [0, 1.0, 0], [0, 1.4, 0], 0.15)];
     const p: Vec3 = [0, 1.2, 0];
-    const { t, clear } = pushOut(pts, { p, q: IDENTITY }, torso, new Set());
+    const { t, clear } = pushOut(pts, box, { p, q: IDENTITY }, torso, new Set());
     expect(clear).toBe(true);
     expect(Math.abs(t[1])).toBeLessThan(1e-9); // not out of the end cap
     expect(len(t)).toBeLessThanOrEqual(0.15 + box.d / 2 + ISLAND_BUMP_M + SKIN_M + 1e-6);
@@ -288,7 +288,7 @@ describe("pushOut", () => {
     const arm = cap("arm", [0.2, 1.05, 0], [0.2, 1.35, 0], 0.05);
     const p: Vec3 = [0.15, 1.2, 0];
     for (const q of [fromAxisAngle([0, 1, 0], Math.PI / 2), IDENTITY]) {
-      const { t, clear } = pushOut(pts, { p, q }, [torso, arm], new Set());
+      const { t, clear } = pushOut(pts, box, { p, q }, [torso, arm], new Set());
       expect(clear).toBe(true);
       expect(len(t)).toBeLessThanOrEqual(0.5);
       expect(residual(dense, p, q, t, [torso, arm])).toBeGreaterThanOrEqual(-SKIN_M);
@@ -299,9 +299,66 @@ describe("pushOut", () => {
     // A forearm through the lower screen, perpendicular to it, between the sample points.
     const fore = [cap("fore", [0, -0.04, -0.2], [0, -0.04, 0.2], 0.035)];
     const p: Vec3 = [0, 0, 0];
-    const { t, clear } = pushOut(pts, { p, q: IDENTITY }, fore, new Set());
+    const { t, clear } = pushOut(pts, box, { p, q: IDENTITY }, fore, new Set());
     expect(len(t)).toBeGreaterThan(0);
     expect(clear).toBe(true);
     expect(residual(dense, p, IDENTITY, t, fore)).toBeGreaterThanOrEqual(0);
+  });
+
+  const torso = cap("torso", [0, 1.0, 0], [0, 1.4, 0], 0.15);
+  const arm = cap("arm", [0.2, 1.05, 0], [0.2, 1.35, 0], 0.05);
+
+  /** Frame `k` of an edge-on phone sliding slowly through the armpit wedge with a wobble. */
+  function wedgeFrame(k: number): { p: Vec3; q: Quat } {
+    const x = 0.13 + (0.04 * k) / 200;
+    const ang = Math.PI / 2 + 0.2 * Math.sin(k / 20);
+    return { p: [x, 1.2, (0.0005 * k) / 200], q: fromAxisAngle([0, 1, 0], ang) };
+  }
+
+  const median = (xs: number[]) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)];
+
+  it("wedge_motion_is_continuous", () => {
+    let prev: Vec3 | null = null;
+    let prefer: Vec3 | undefined;
+    let maxJump = 0;
+    for (let k = 0; k <= 200; k++) {
+      const pose = wedgeFrame(k);
+      const { t, clear } = pushOut(pts, box, pose, [torso, arm], new Set(), prefer);
+      expect(clear).toBe(true);
+      const at = add(pose.p, t);
+      if (prev) maxJump = Math.max(maxJump, len(sub(at, prev)));
+      prev = at;
+      prefer = t;
+    }
+    expect(maxJump).toBeLessThanOrEqual(0.01);
+  });
+
+  it("wedged_call_with_prefer_is_cheap", () => {
+    const pose = wedgeFrame(100);
+    const { t: prefer } = pushOut(pts, box, pose, [torso, arm], new Set());
+    const times: number[] = [];
+    for (let i = 0; i < 15; i++) {
+      const t0 = performance.now();
+      const out = pushOut(pts, box, pose, [torso, arm], new Set(), prefer);
+      times.push(performance.now() - t0);
+      expect(out.clear).toBe(true);
+    }
+    expect(median(times)).toBeLessThan(2);
+  });
+
+  it("no_way_out_is_cheap_with_prefer", () => {
+    const big = [cap("big", [0, 1.0, 0], [0, 1.4, 0], 0.6)];
+    const pose = { p: [0, 1.2, 0] as Vec3, q: IDENTITY };
+    const first = pushOut(pts, box, pose, big, new Set());
+    expect(first.clear).toBe(false);
+    const times: number[] = [];
+    for (let i = 0; i < 15; i++) {
+      const t0 = performance.now();
+      const out = pushOut(pts, box, pose, big, new Set(), first.t);
+      times.push(performance.now() - t0);
+      expect(out.clear).toBe(false);
+      expect(len(out.t)).toBeLessThanOrEqual(0.5 + 1e-12);
+    }
+    expect(median(times)).toBeLessThan(2);
   });
 });
