@@ -8,7 +8,7 @@
       "Bash(cargo check:*)",
       "Bash(cargo build:*)",
       "Bash(cargo deny:*)",
-      "Bash(npm --prefix ui run:*)",
+      "Bash(bun --cwd ui run:*)",
       "PowerShell(cargo fmt:*)",
       "PowerShell(cargo clippy:*)",
       "PowerShell(cargo test:*)",
@@ -16,7 +16,7 @@
       "PowerShell(cargo check:*)",
       "PowerShell(cargo build:*)",
       "PowerShell(cargo deny:*)",
-      "PowerShell(npm --prefix ui run:*)"
+      "PowerShell(bun --cwd ui run:*)"
     ]
   },
   "hooks": {

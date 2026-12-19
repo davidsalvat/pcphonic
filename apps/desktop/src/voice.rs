@@ -12,9 +12,9 @@
 //! drops the command and says so; the reader never blocks on it.
 
 use std::io::BufRead as _;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -148,20 +148,33 @@ fn toggle(commands: &mut Producer<VoiceCommand>, original: &mut bool) -> &'stati
     }
 }
 
+/// The voice stage's command queue, shared by the console key and the receiver handle. The lock
+/// is only ever taken by those non-real-time threads; the voice thread pops without it.
+pub type Commands = Arc<Mutex<Producer<VoiceCommand>>>;
+
+/// Queues `c` on the shared queue without waiting on the stage: `false` (and nothing queued) when
+/// the queue is full or its lock was poisoned.
+pub fn push(commands: &Commands, c: VoiceCommand) -> bool {
+    commands.lock().is_ok_and(|mut p| send(&mut p, c))
+}
+
 /// Starts the detached console reader: `c` then Enter switches between the original and the
 /// clean voice. It ends with stdin (or with the process).
-pub fn spawn_console_keys(commands: Producer<VoiceCommand>) -> anyhow::Result<()> {
+pub fn spawn_console_keys(commands: Commands) -> anyhow::Result<()> {
     thread::Builder::new()
         .name("pcphonic-keys".into())
         .spawn(move || {
-            let mut commands = commands;
             let mut original = false;
             for line in std::io::stdin().lock().lines() {
                 let Ok(line) = line else {
                     break;
                 };
                 if parse_key(&line) == Some(KeyAction::ToggleOriginal) {
-                    println!("{}", toggle(&mut commands, &mut original));
+                    let said = match commands.lock() {
+                        Ok(mut p) => toggle(&mut p, &mut original),
+                        Err(_) => "busy, try again",
+                    };
+                    println!("{said}");
                 }
             }
         })

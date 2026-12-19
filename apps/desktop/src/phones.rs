@@ -24,11 +24,25 @@ const RESET_HINT: &str = "fix or delete it, or run `pcphonic-desktop reset` to s
                           (every phone will have to scan the code again)";
 
 /// Which phones `phones forget` removes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Forget {
     /// As numbered by `phones list` (from 1).
     Index(usize),
     All,
+    /// The phone with this fingerprint (the desktop app's settings page). Nothing if it is not
+    /// stored.
+    Fingerprint([u8; 32]),
+}
+
+/// Never shows a fingerprint.
+impl std::fmt::Debug for Forget {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Index(i) => f.debug_tuple("Index").field(i).finish(),
+            Self::All => f.write_str("All"),
+            Self::Fingerprint(_) => f.write_str("Fingerprint(..)"),
+        }
+    }
 }
 
 /// Reads the trusted phones. A missing file is an empty list; an unreadable, oversized or
@@ -233,6 +247,10 @@ fn forget_locked(dir: &DataDir, which: Forget) -> anyhow::Result<usize> {
             list.clear();
             n
         }
+        Forget::Fingerprint(fp) => match list.phones().iter().position(|p| p.fp == fp) {
+            Some(i) => usize::from(list.remove_index(i).is_some()),
+            None => 0,
+        },
         Forget::Index(n) => {
             let count = list.phones().len();
             if n == 0 || list.remove_index(n - 1).is_none() {

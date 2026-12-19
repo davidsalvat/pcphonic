@@ -1,11 +1,38 @@
 ---
 name: dev-desktop
-description: Starts the desktop (Windows) app in development mode. Until phase 5 it is a headless console binary that pairs phones by QR and plays the phone's microphone, cleaned by the PC voice chain, into VB-CABLE over an encrypted QUIC connection. Use it when the user wants to try or see the PC app.
+description: Starts the desktop (Windows) app in development mode: the PCphonic window and tray icon (Tauri, `apps/pc`) running the receiver that pairs phones by QR and plays the phone's microphone, cleaned by the PC voice chain, into VB-CABLE over an encrypted QUIC connection. The headless `pcphonic-desktop` console tool stays for measurements. Use it when the user wants to try or see the PC app.
 ---
 
-`apps/desktop` is a headless binary (`pcphonic-desktop`), no window and no UI yet.
-The Tauri app (`cargo tauri dev`, `ui/`) arrives in phase 5; until then ignore those steps.
-Console text is English (developer tool); numbers are fine here.
+## The app (daily use): `apps/pc`
+
+The app (`PCphonic.exe`, crate `pcphonic-pc`) runs the same receiver as `pcphonic-desktop run`,
+in-process, with a window (`ui/`, Svelte) and a tray icon (green connected, amber searching or
+unstable, red problem).
+
+1. Prerequisites: VB-CABLE (step 1 below), `bun install` once in `ui/` (Bun: `winget install Oven-sh.Bun`), and the Tauri CLI
+   (`cargo install tauri-cli --version 2.13.1 --locked`; `/setup-env`).
+2. Start it from `apps/pc` with a scratch data folder, never the real `%APPDATA%\PCphonic`, unless
+   the user asks:
+   `cargo tauri dev -- -- --data-dir ../../target/scratch-app`
+   This starts the `ui` dev server (`bun run dev`, port 5173) and the app, with hot reload of the
+   frontend. The receiver starts before the window; with no paired phone the window shows the
+   pairing QR. The audio goes to "CABLE Input" only, never to the speakers. `--null-output` (hidden)
+   opens no audio device at all (no VB-CABLE needed).
+3. Closing the window hides it to the tray (the receiver keeps running). The tray menu has "Abrir"
+   and "Salir"; "Salir" stops everything. Launching the app again focuses the open window. While it
+   runs, `pcphonic-desktop run` on the same data folder
+   fails with "PCphonic is already running" (and the other way round).
+4. A debug build without the dev server: `cargo tauri build --debug --no-bundle` from `apps/pc`
+   (embeds `ui/dist`), then `target/debug/PCphonic.exe --data-dir target/scratch-app`.
+   `--no-bundle`: the installer (phase 5) would download NSIS.
+5. The window text is Spanish unless Windows' language is English; it comes from
+   `ui/src/i18n/*.json` (the tray's words too).
+
+## The console tool (measurements): `apps/desktop`
+
+`pcphonic-desktop` is a headless binary, no window. Use it for `/measure-latency`, the session
+CSV/JSON, the `c` compare key and the other developer commands below; the app does not print or
+write any of that. Console text is English (developer tool); numbers are fine here.
 
 1. Prerequisite: VB-CABLE installed and both ends at 48000 Hz ("CABLE Input" for playback, called
    "Altavoces (VB-Audio Virtual Cable)" on Spanish Windows, and "CABLE Output" for recording).

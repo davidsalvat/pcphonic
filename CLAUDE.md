@@ -2,7 +2,7 @@
 
 **PCphonic** connects an Android phone and a Windows PC so the phone acts as a peripheral of the PC.
 It starts with microphone and speaker (aimed at Discord) and will grow through **modules**: screen, gamepad, and whatever comes next.
-All code is Rust except the desktop frontend (Svelte + TypeScript, pending) and the Android shell (Kotlin + Jetpack Compose, which only drives the Rust engine).
+All code is Rust except the desktop frontend (Svelte + TypeScript) and the Android shell (Kotlin + Jetpack Compose, which only drives the Rust engine).
 The full design is in `docs/DESIGN.md`: read it before changing architecture, protocol or UX.
 
 ## Product principles (non-negotiable)
@@ -38,7 +38,10 @@ Already exists:
 - `crates/diagnostics` checks for the assistants
 - `apps/desktop` headless Windows receiver: plays the phone's microphone into VB-CABLE and measures delay; runs the
   voice stage on its own `pcphonic-voice` thread (`--voice`, `--less-delay`, the `c` compare key) and has the
-  offline `voice-file` command
+  offline `voice-file` command; also a library (`ReceiverHandle`) used by the console tool and by `apps/pc`
+- `apps/pc` Tauri 2 window and tray that runs the receiver library in-process (minimal window: mic button with live
+  level, connection bars, settings, pairing QR)
+- `ui/` the window's frontend: Svelte 5 + TypeScript + Vite + Vitest, built with Bun; strings in `ui/src/i18n/es.json`
 - `apps/mobile/rust` the phone engine (`cdylib`): AAudio capture, UDP sender, UniFFI API (`start`, `stop`, `stats`);
   built by `apps/mobile/build-rust.ps1` (cargo-ndk, arm64-v8a)
 - `apps/mobile/android` Gradle project: Kotlin + Jetpack Compose, one activity (`MainActivity`) and one foreground
@@ -47,7 +50,7 @@ Already exists:
   Android stack: AGP with built-in Kotlin, Compose (Material 3), JNA for the UniFFI bindings; versions in
   `apps/mobile/android/gradle/libs.versions.toml`, minSdk 29, targetSdk 37
 
-Planned (see `docs/DESIGN.md` §9): `ui/` (Tauri desktop UI), `tools/netsim`, `tools/latency-rig`.
+Planned (see `docs/DESIGN.md` §9): `tools/netsim`, `tools/latency-rig`.
 
 ## Commands
 
@@ -88,7 +91,7 @@ Versions are pinned: when updating them, review the package changelog.
 - `unsafe` forbidden in the crates under `crates/`. If an app needs it (audio FFI), it is isolated and commented.
 - Errors with `thiserror` in libraries and `anyhow` only in binaries.
 - Logging with `tracing`. Never log public IPs, network names or tokens.
-- UI strings are never literal text in components. Desktop (Tauri, future): `ui/src/i18n/es.json` (Spanish first).
+- UI strings are never literal text in components. Desktop (Tauri): `ui/src/i18n/es.json` (Spanish first).
   Android: `apps/mobile/android/app/src/main/res/values-es/strings.xml` (Spanish, the primary locale) and
   `res/values/strings.xml` (English default, so other locales never crash). Keys in English.
 - All code, comments, identifiers, test names, docs, commit messages and PR text are in English. The only exception is end-user localized strings in `ui/src/i18n/<lang>.json` and Android `res/values-<lang>/strings.xml` (keys stay in English).
