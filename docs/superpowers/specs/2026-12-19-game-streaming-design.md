@@ -608,6 +608,12 @@ Free paths for this TV, ranked:
 | b | **The phone as the TV's receiver over a USB-C to HDMI cable**, only if the user's phone supports video out (many recent Samsung and Pixel phones do). The phone decodes as in G2, and the TV is just its monitor | yes | ~35–60 ms + TV lag | A cable the user may already own; needs a phone with video out; the phone is tied to the TV |
 | c | **Miracast** ("Screen Share" on LG / Windows + K) | **no, whole desktop** | ~70–120 ms [S24] | Built in, nothing to build; breaks the single-window promise (§14.4) |
 
+**User's phone (2026-12-19): Xiaomi 14T Pro.** User reports say its USB-C port is USB 2.0 with no video output
+[S29] (no official Xiaomi statement found), so **path (b) is out** for the user. One more free path that keeps the
+single window: **(d)** the phone receives the game as in G2 and HyperOS's built-in screen casting (Miracast) mirrors
+the phone's screen to the LG. That is two encodes, so roughly ~120–250 ms (estimate); useful as a comparison point
+in the spike, not as the plan.
+
 **Ruling:** TV1 for this TV becomes a **spike of path (a)** that measures glass-to-glass delay on the real set, with
 path (b) offered as the fast option if the phone supports it. If (a) measures above ~150 ms, it is "good for watching
 and slow games" and the copy says so plainly. The Android TV app (§14.1) follows for everyone else.
@@ -804,6 +810,7 @@ Android requires it, and an indicator on the source device for as long as it is 
 - [S25] Head units run Android Auto at 30 fps when idle (community project notes) — https://github.com/andreknieriem/open-headunit/wiki/Troubleshooting
 - [S27] LG 55SK8100 specifications (2018, webOS 4.0) — https://www.lg.com/de/tv/lg-55SK8100 , https://devicebeast.com/display/lg-55sk8100pla-546
 - [S28] webOS TV web engine notes (a TV keeps the engine it shipped with; 4.x parses ES2016), webOS Homebrew — https://www.webosbrew.org/develop/guides/web-app/web-engine
+- [S29] Xiaomi 14T Pro: USB 2.0, no HDMI output (user reports, GSMArena) — https://www.gsmarena.com/xiaomi_14t_pro-reviews-13328p6.php
 - [S26] Video apps on Android Automotive (blocked while driving, OEMs ensure drivers cannot watch) and multi-display / co-watching controls — https://developers.google.com/cars/design/automotive-os/apps/video/overview , https://source.android.com/docs/automotive/unbundled_apps/control-center
 - [D7] `docs/measurements/2026-12-phase3.md`, device run 1 findings.
 
