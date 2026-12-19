@@ -44,29 +44,34 @@ that does not need a driver.
 
 **Files:** `apps/desktop/src/measure.rs` (cable test), its JSON report.
 
-- [ ] Record, per session, the capture stream's own reported latency on "CABLE Output" (callback time − capture
+- [x] Record, per session, the capture stream's own reported latency on "CABLE Output" (callback time − capture
       time from the WASAPI timestamps cpal already exposes), next to the render-side figure the report already has.
-- [ ] Derive `vbcable_internal_ms = raw − render_reported − capture_reported` per session; report median and
-      spread over ≥ 10 sessions (alternating, as in E1).
-- [ ] Unit-test the arithmetic in `crates/` (pure function over the three figures).
-- [ ] Report in `docs/measurements/` with the phase-1/phase-3 figures beside it.
+- [x] Derive `vbcable_internal_ms = raw − render_reported − capture_reported` per session; report median and
+      spread over ≥ 10 sessions (alternating, as in E1). *Done, corrected:* "raw" already ends at the capture
+      timestamp, so `vbcable_internal_ms = raw − render_reported`; the reader's buffer is a separate part on top
+      (report §2).
+- [x] Unit-test the arithmetic in `crates/` (`pcphonic_engine::cable_split`, over the four times).
+- [x] Report in `docs/measurements/` with the phase-1/phase-3 figures beside it
+      (`docs/measurements/2026-12-19-own-driver-stage1.md`).
 
 ### Task 1.2: low-latency render into VB-CABLE without cpal
 
 **Files:** new `apps/desktop/src/wasapi_lowlat.rs` (isolated `unsafe`), a `--render-mode {cpal,iac3,exclusive}`
 flag on `run` and `measure cable` (developer console only).
 
-- [ ] Query `IAudioClient3::GetSharedModeEnginePeriod` on "CABLE Input" and log default / fundamental / min / max.
-- [ ] If min < 480 frames: open the stream with `InitializeSharedAudioStream` at the minimum period; otherwise try
+- [x] Query `IAudioClient3::GetSharedModeEnginePeriod` on "CABLE Input" and log default / fundamental / min / max.
+- [x] If min < 480 frames: open the stream with `InitializeSharedAudioStream` at the minimum period; otherwise try
       WASAPI exclusive mode with the smallest accepted buffer (other CABLE Input clients are closed for the test).
-- [ ] Repeat Task 1.1's sessions and a 30-min `soak` per mode.
-- [ ] `/review-realtime` on the new render path.
+      *Done:* min is 128 frames, so both `iac3` and `exclusive` were built and measured (plus a hidden
+      `--render-period-frames`).
+- [x] Repeat Task 1.1's sessions and a 30-min `soak` per mode (the soaks ran on a loaded PC; report §4).
+- [x] `/review-realtime` on the new render path.
 
 ### Task 1.3: "is anyone listening" without a driver
 
-- [ ] Enumerate audio sessions on "CABLE Output" (`IAudioSessionManager2`) and log when a capturing session starts
+- [x] Enumerate audio sessions on "CABLE Output" (`IAudioSessionManager2`) and log when a capturing session starts
       and stops (counts only, no process names in logs: `CLAUDE.md` logging rule).
-- [ ] Re-run the phase-3 soak with Discord closed and nothing else on CABLE Input/Output (the open item of
+- [x] Re-run the phase-3 soak with Discord closed and nothing else on CABLE Input/Output (the open item of
       `docs/measurements/2026-12-phase3.md` §3), to separate cable breaks from mix changes.
 
 ### Gate 1 (go/no-go)
@@ -76,6 +81,27 @@ flag on `run` and `measure cable` (developer console only).
   no other clients still shows breaks we cannot explain.
 - **Stop (keep VB-CABLE, adopt the best Task 1.2 mode)** otherwise, and revisit only for branding/installer reasons
   (then ask VB-Audio for a bundling quote, §11 q4).
+
+### Gate 1 result (2026-12-19): GO
+
+Report: `docs/measurements/2026-12-19-own-driver-stage1.md`. Stage 1 ran while D7 was still being investigated, at
+the request of the session coordinating the parallel plan; it touches no network code.
+
+| Write into "CABLE Input" (10 sessions × 20 chirps each) | Render + VB-CABLE p50 / p95 | Write → a reader has it (median) |
+|---|---|---|
+| cpal (today) | 93.2 / 105.2 ms | 102.4 ms |
+| `iac3`, 128-frame shared period | 62.8 / 71.4 ms | 63.1 ms |
+| `exclusive`, 2 ms | **31.7** / 56.6 ms | 40.6 ms |
+| `exclusive`, 5 ms | **34.6** / 39.7 ms | 39.6 ms |
+
+- Best user-mode mode leaves **31.7 ms p50 ≥ 25 ms → go to stage 2.** A driver would save ~20 ms more against
+  exclusive mode, not the 70–90 ms §4 allowed for: VB-CABLE's own buffer halves (~52 → ~25 ms) when we write in
+  exclusive mode.
+- The 30-minute soaks broke hundreds of times in **every** mode, cpal included, in bursts while the loaded PC made the
+  test's own fake phone late by up to 166 ms: explained by load, so the gate's second clause does not trigger.
+- Stage 2 still needs the user's Hyper-V VM (§12) and cannot ship before Task 4.0. Before it: adopt exclusive mode at
+  5 ms with a cpal fallback in `run` (one phone check with `/measure-latency` and a quiet-PC soak first), and check the
+  playout's corrections with 2–5 ms output periods.
 
 ## Stage 2: test-signed virtual microphone in a VM
 
