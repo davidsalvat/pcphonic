@@ -1,0 +1,105 @@
+{
+  "breaks": [],
+  "cable_input_writers": {
+    "inactive": 0,
+    "others_active": 0,
+    "own_active": 1
+  },
+  "cable_output_readers": {
+    "inactive": 2,
+    "others_active": 0,
+    "own_active": 0
+  },
+  "callback_frames": 128,
+  "capture_timing": {
+    "jumps": 30,
+    "jumps_s": [
+      5.333,
+      5.913,
+      12.253,
+      13.203,
+      22.363,
+      24.033,
+      25.963,
+      25.973,
+      28.433,
+      28.443,
+      32.573,
+      32.583,
+      33.593,
+      33.603,
+      33.993,
+      34.373,
+      34.383,
+      36.243,
+      36.253,
+      42.603,
+      42.613,
+      47.573,
+      47.583,
+      47.683,
+      47.693,
+      49.683,
+      49.693,
+      54.153,
+      56.863,
+      57.583
+    ],
+    "max_deviation_us": 2504
+  },
+  "discontinuities": 0,
+  "fake_phone": {
+    "frames": 6205,
+    "late_max_us": 9583,
+    "late_over_1ms": 4
+  },
+  "health_errors": 0,
+  "input_device": "CABLE Output (VB-Audio Virtual Cable)",
+  "kind": "soak",
+  "level_shifts_s": [],
+  "minutes_requested": 1,
+  "output_buffer": "Fixed(480)",
+  "output_callbacks": {
+    "count": 22500,
+    "interval_max_us": 8115,
+    "interval_p50_us": 2500,
+    "interval_p99_us": 5100,
+    "over_1_5x_period": 3466
+  },
+  "output_device": "CABLE Input (VB-Audio Virtual Cable)",
+  "output_frames": null,
+  "output_latency_max_us": 13833,
+  "output_latency_p50_us": 12600,
+  "output_latency_p99_us": 13700,
+  "playout": {
+    "frames_shed": 0,
+    "late": 0,
+    "lost": 0,
+    "resyncs": 0,
+    "ring_full": 0,
+    "samples_dropped": 0,
+    "samples_duplicated": 48
+  },
+  "realtime_denied": false,
+  "render_mode": "iac3",
+  "render_period_frames": null,
+  "render_stream": {
+    "buffer_frames": 280,
+    "channels": 2,
+    "device": "CABLE Input (VB-Audio Virtual Cable)",
+    "kind": "F32",
+    "mode": "iac3",
+    "period_frames": 128,
+    "stream_latency_us": 0
+  },
+  "ring_frames": 128,
+  "seconds_scanned": 60.0,
+  "silence_frames": 0,
+  "started_utc": "20261219T190854Z",
+  "stopped_early": false,
+  "tone": {
+    "hz": 440.0,
+    "peak": 0.5,
+    "step_factor": 1.5
+  }
+}

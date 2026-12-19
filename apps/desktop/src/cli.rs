@@ -6,6 +6,8 @@ use clap::{ArgGroup, Args, Parser, Subcommand, ValueEnum};
 use pcphonic_dsp::voice::{ProfileId, VoiceConfig};
 use pcphonic_proto::wire::DEFAULT_PORT;
 
+use crate::wasapi_lowlat::RenderMode;
+
 #[derive(Debug, Parser)]
 #[command(
     name = "pcphonic-desktop",
@@ -101,6 +103,14 @@ pub struct SoakArgs {
     /// Frames requested for the output stream instead of the default (experiment E1).
     #[arg(long, hide = true, value_parser = parse_output_frames)]
     pub output_frames: Option<u32>,
+    /// Render path into "CABLE Input": cpal (default), iac3 (IAudioClient3 at the smallest
+    /// shared period) or exclusive (own-driver plan stage 1, Task 1.2).
+    #[arg(long, value_enum, default_value_t = RenderMode::Cpal, hide = true)]
+    pub render_mode: RenderMode,
+    /// Period of the low-latency render stream in frames instead of the shortest the device
+    /// offers (`iac3` rounds it to the engine's steps). Not with the cpal render mode.
+    #[arg(long, hide = true, value_parser = parse_output_frames)]
+    pub render_period_frames: Option<u32>,
     /// Where the result JSON is written.
     #[arg(long, default_value = "target/measurements")]
     pub out_dir: PathBuf,
@@ -291,6 +301,14 @@ pub struct RunArgs {
     /// Frames requested for the VB-CABLE output stream instead of the default (experiment E1).
     #[arg(long, hide = true, value_parser = parse_output_frames)]
     pub output_frames: Option<u32>,
+    /// Render path into "CABLE Input": cpal (default), iac3 (IAudioClient3 at the smallest
+    /// shared period) or exclusive (own-driver plan stage 1, Task 1.2).
+    #[arg(long, value_enum, default_value_t = RenderMode::Cpal, hide = true)]
+    pub render_mode: RenderMode,
+    /// Period of the low-latency render stream in frames instead of the shortest the device
+    /// offers (`iac3` rounds it to the engine's steps). Not with the cpal render mode.
+    #[arg(long, hide = true, value_parser = parse_output_frames)]
+    pub render_period_frames: Option<u32>,
 }
 
 /// The defaults of `run` with no flag (the desktop app uses them): parsed from an empty command
@@ -313,6 +331,10 @@ pub enum MeasureKind {
     Acoustic(MeasureArgs),
     /// Chirp into "CABLE Input", recorded from "CABLE Output": VB-CABLE's own delay.
     Cable(MeasureArgs),
+    /// VB-CABLE's shared and exclusive periods and formats, and how many apps use each end.
+    /// Opens no stream (own-driver plan stage 1).
+    #[command(hide = true)]
+    CableInfo,
 }
 
 #[derive(Debug, Args)]
@@ -327,6 +349,14 @@ pub struct MeasureArgs {
     /// `acoustic` refuses it, so the speakers' stream is never resized.
     #[arg(long, hide = true, value_parser = parse_output_frames)]
     pub output_frames: Option<u32>,
+    /// Render path into "CABLE Input": cpal (default), iac3 (IAudioClient3 at the smallest
+    /// shared period) or exclusive (own-driver plan stage 1, Task 1.2).
+    #[arg(long, value_enum, default_value_t = RenderMode::Cpal, hide = true)]
+    pub render_mode: RenderMode,
+    /// Period of the low-latency render stream in frames instead of the shortest the device
+    /// offers (`iac3` rounds it to the engine's steps). Not with the cpal render mode.
+    #[arg(long, hide = true, value_parser = parse_output_frames)]
+    pub render_period_frames: Option<u32>,
 }
 
 /// Accepts only 10 ms frames (480 samples at 48 kHz) in phase 1.
@@ -667,6 +697,67 @@ mod tests {
             }
             let help = sub.render_long_help().to_string();
             assert!(!help.contains("--output-frames"), "{path:?}: {help}");
+        }
+    }
+
+    #[test]
+    fn render_mode_flag_is_hidden_and_parses() {
+        use crate::wasapi_lowlat::RenderMode;
+        use clap::CommandFactory as _;
+        assert_eq!(parse_run_default().render_mode, RenderMode::Cpal);
+        let Command::Run(a) = parse(&["run", "--render-mode", "iac3"]).unwrap().command else {
+            panic!("run expected")
+        };
+        assert_eq!(a.render_mode, RenderMode::Iac3);
+        let Command::Measure {
+            kind: MeasureKind::Cable(m),
+        } = parse(&["measure", "cable", "--render-mode", "exclusive"])
+            .unwrap()
+            .command
+        else {
+            panic!("measure cable expected")
+        };
+        assert_eq!(m.render_mode, RenderMode::Exclusive);
+        let Command::Soak(s) = parse(&["soak", "--render-mode", "iac3"]).unwrap().command else {
+            panic!("soak expected")
+        };
+        assert_eq!(
+            (s.render_mode, s.render_period_frames),
+            (RenderMode::Iac3, None)
+        );
+        let Command::Soak(s) = parse(&[
+            "soak",
+            "--render-mode",
+            "exclusive",
+            "--render-period-frames",
+            "240",
+        ])
+        .unwrap()
+        .command
+        else {
+            panic!("soak expected")
+        };
+        assert_eq!(s.render_period_frames, Some(240));
+        assert!(parse(&["run", "--render-mode", "asio"]).is_err());
+        assert!(matches!(
+            parse(&["measure", "cable-info"]).unwrap().command,
+            Command::Measure {
+                kind: MeasureKind::CableInfo
+            }
+        ));
+
+        let mut cmd = Cli::command();
+        let measure = cmd.find_subcommand_mut("measure").unwrap();
+        let help = measure.render_long_help().to_string();
+        assert!(!help.contains("cable-info"), "{help}");
+        for path in [&["run"][..], &["measure", "cable"], &["soak"]] {
+            let mut sub = &mut cmd;
+            for name in path {
+                sub = sub.find_subcommand_mut(name).unwrap();
+            }
+            let help = sub.render_long_help().to_string();
+            assert!(!help.contains("--render-mode"), "{path:?}: {help}");
+            assert!(!help.contains("--render-period-frames"), "{path:?}: {help}");
         }
     }
 
