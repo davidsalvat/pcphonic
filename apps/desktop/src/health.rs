@@ -2,7 +2,7 @@
 //!
 //! Callbacks only touch atomics here (real-time safe); the main thread reads and reports.
 
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -81,6 +81,9 @@ pub struct StreamHealth {
     intervals: Histogram,
     long_intervals: AtomicU64,
     long_log: LongLog,
+    /// RMS of the last output callback's samples (linear, full scale 1.0) as `f32` bits: what
+    /// goes to VB-CABLE, after the voice chain (the window's voice meter).
+    out_level: AtomicU32,
 }
 
 impl StreamHealth {
@@ -96,6 +99,17 @@ impl StreamHealth {
                 self.fatal
                     .compare_exchange(0, code(kind), Ordering::Relaxed, Ordering::Relaxed);
         }
+    }
+
+    /// From the output data callback: the RMS of what it wrote (linear, full scale 1.0).
+    /// Real-time safe: one atomic store.
+    pub fn set_out_level(&self, rms: f32) {
+        self.out_level.store(rms.to_bits(), Ordering::Relaxed);
+    }
+
+    /// The RMS of the last output callback (linear, full scale 1.0); 0 before the first one.
+    pub fn out_level(&self) -> f32 {
+        f32::from_bits(self.out_level.load(Ordering::Relaxed))
     }
 
     /// From the data callback with its size in frames. Real-time safe: atomics only.

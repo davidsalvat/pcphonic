@@ -1,0 +1,147 @@
+//! The receiver as a library (desktop app plan, Task 2). No audio device is opened: every test
+//! uses `OutputChoice::Null`, and each one its own scratch data folder (never the real
+//! `%APPDATA%\PCphonic`).
+
+#![allow(clippy::unwrap_used)]
+
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use pcphonic_desktop::{
+    ALREADY_RUNNING, Connection, DataDir, Hint, OutputChoice, PairingView, Position,
+    ReceiverConfig, RunArgs, position_of, start,
+};
+use pcphonic_dsp::voice::ProfileId;
+use pcphonic_proto::PAIRING_BASE;
+
+/// What a [`PairingView`] was told, in order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Seen {
+    Show(String),
+    Hide,
+    Say(Hint),
+}
+
+#[derive(Default)]
+struct RecordingView(Mutex<Vec<Seen>>);
+
+impl RecordingView {
+    fn seen(&self) -> Vec<Seen> {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+impl PairingView for RecordingView {
+    fn show(&self, uri: &str) {
+        self.0.lock().unwrap().push(Seen::Show(uri.to_owned()));
+    }
+    fn hide(&self) {
+        self.0.lock().unwrap().push(Seen::Hide);
+    }
+    fn say(&self, hint: Hint) {
+        self.0.lock().unwrap().push(Seen::Say(hint));
+    }
+}
+
+fn config(dir: &tempfile::TempDir) -> ReceiverConfig {
+    let run = RunArgs {
+        // Discovery on any free port: tests run in parallel and must not fight over 47800.
+        port: 0,
+        ..RunArgs::default()
+    };
+    ReceiverConfig {
+        data_dir: DataDir::at(dir.path().join("PCphonic")),
+        run,
+        pairing: false,
+        output: OutputChoice::Null,
+        console: false,
+    }
+}
+
+#[test]
+fn start_and_shutdown_with_null_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let handle = start(config(&dir), Arc::new(RecordingView::default())).unwrap();
+    let snap = handle.snapshot();
+    assert_eq!(snap.connection, Connection::Searching);
+    assert!(!snap.muted);
+    assert_eq!(snap.position, None);
+    assert_eq!(snap.bars, 0);
+    // The handle records mute even before Task 3 wires the fade.
+    handle.set_mute(true);
+    assert!(handle.snapshot().muted);
+    let t0 = Instant::now();
+    handle.shutdown().unwrap();
+    assert!(t0.elapsed() < Duration::from_secs(5), "{:?}", t0.elapsed());
+}
+
+#[test]
+fn second_receiver_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = start(config(&dir), Arc::new(RecordingView::default())).unwrap();
+    let Err(err) = start(config(&dir), Arc::new(RecordingView::default())) else {
+        panic!("a second receiver on the same data folder started");
+    };
+    assert_eq!(err.to_string(), ALREADY_RUNNING);
+    first.shutdown().unwrap();
+    // Released: the next one starts.
+    let again = start(config(&dir), Arc::new(RecordingView::default())).unwrap();
+    again.shutdown().unwrap();
+}
+
+#[test]
+fn pairing_view_shows_qr_with_no_phones() {
+    let dir = tempfile::tempdir().unwrap();
+    let view = Arc::new(RecordingView::default());
+    let handle = start(config(&dir), Arc::clone(&view) as Arc<dyn PairingView>).unwrap();
+    let t0 = Instant::now();
+    let shown = loop {
+        let shown = view.seen().into_iter().find_map(|s| match s {
+            Seen::Show(uri) => Some(uri),
+            _ => None,
+        });
+        if let Some(uri) = shown {
+            break uri;
+        }
+        assert!(
+            t0.elapsed() < Duration::from_secs(10),
+            "no code shown: {:?}",
+            view.seen()
+        );
+        thread::sleep(Duration::from_millis(20));
+    };
+    assert!(shown.starts_with(PAIRING_BASE), "not a pairing link");
+    // No phone is paired: nobody to forget.
+    assert!(handle.phones().is_empty());
+    handle.shutdown().unwrap();
+    assert_eq!(view.seen().last(), Some(&Seen::Hide), "{:?}", view.seen());
+}
+
+#[test]
+fn snapshot_maps_profile_to_position() {
+    assert_eq!(position_of(ProfileId::Ear, false), Position::Ear);
+    assert_eq!(position_of(ProfileId::Hand, false), Position::Hand);
+    assert_eq!(position_of(ProfileId::Table, false), Position::Table);
+    assert_eq!(position_of(ProfileId::Far, false), Position::Far);
+    for p in [
+        ProfileId::Ear,
+        ProfileId::Hand,
+        ProfileId::Table,
+        ProfileId::Far,
+    ] {
+        assert_eq!(position_of(p, true), Position::Pocket, "{p:?}");
+    }
+}
+
+#[test]
+fn snapshot_serializes_in_camel_case_with_lowercase_states() {
+    let dir = tempfile::tempdir().unwrap();
+    let handle = start(config(&dir), Arc::new(RecordingView::default())).unwrap();
+    let json = serde_json::to_value(handle.snapshot()).unwrap();
+    assert_eq!(json["connection"], "searching");
+    assert!(json.get("chosenByUser").is_some(), "{json}");
+    assert!(json.get("voiceLevel").is_some(), "{json}");
+    assert!(json["numbers"].get("lossPct").is_some(), "{json}");
+    handle.shutdown().unwrap();
+}
