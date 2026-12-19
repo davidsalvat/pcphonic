@@ -13,15 +13,18 @@
 //! The queue policy, the token bucket and the pacer decision are synchronous and take the time as
 //! an argument; the tokio task is thin glue around them.
 
-// Used by `Scheduler` (added with the pacer); allowed until then.
-#![allow(dead_code)]
-
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use bytes::Bytes;
 use pcphonic_proto::ModuleId;
+use quinn::{Connection, SendDatagramError};
+use tokio::sync::Notify;
+use tokio::task::JoinHandle;
 
+use crate::clock::Clock;
 use crate::config::DATAGRAM_SEND_BUFFER;
 
 /// Most video payload bytes allowed in quinn's datagram queue at once (one fragment).
@@ -264,11 +267,13 @@ impl TokenBucket {
         self.update_depth();
     }
 
+    #[cfg(test)]
     pub(crate) fn depth(&self) -> u64 {
         self.depth
     }
 
     /// Whole bytes in the bucket.
+    #[cfg(test)]
     pub(crate) fn tokens(&self) -> u64 {
         u64::try_from(self.tokens / SCALE).unwrap_or(u64::MAX)
     }
@@ -322,6 +327,219 @@ impl PacerCore {
         }
         q.pop().map_or(Step::Idle, Step::Send)
     }
+}
+
+/// Why a datagram was not scheduled.
+#[derive(Debug, thiserror::Error)]
+pub enum ScheduleError {
+    #[error("this module is paced: use send_video")]
+    Paced,
+    #[error("the datagram does not belong to the given module")]
+    ModuleMismatch,
+    #[error("the datagram is larger than one video slot")]
+    TooLarge,
+    #[error("the connection is closed")]
+    Closed,
+    #[error("the datagram could not be sent")]
+    Send(#[from] SendDatagramError),
+}
+
+/// Counters of one [`Scheduler`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SchedulerStats {
+    /// Video fragments waiting in the scheduler now.
+    pub video_queued: usize,
+    /// Video fragments handed to quinn.
+    pub video_sent: u64,
+    /// Whole video frames dropped to make room for newer ones.
+    pub video_frames_dropped: u64,
+    /// Video fragments dropped (of dropped frames, late or over capacity).
+    pub video_fragments_dropped: u64,
+    /// Video fragments quinn refused (e.g. larger than the path allows now).
+    pub video_send_errors: u64,
+    /// Pacer decisions taken with video queued (0 while no video is sent).
+    pub pacer_wakes: u64,
+}
+
+/// State shared by the [`Scheduler`] handle and its pacer task.
+struct Shared {
+    queue: Mutex<VideoQueue>,
+    notify: Notify,
+    rate: AtomicU64,
+    closed: AtomicBool,
+    video_sent: AtomicU64,
+    video_frames_dropped: AtomicU64,
+    video_fragments_dropped: AtomicU64,
+    video_send_errors: AtomicU64,
+    pacer_wakes: AtomicU64,
+}
+
+impl Shared {
+    /// The queue, even if a panicking holder poisoned the lock (the queue is always consistent
+    /// between calls).
+    fn queue(&self) -> MutexGuard<'_, VideoQueue> {
+        self.queue.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// The datagram scheduler of one connection. Immediate modules go straight to quinn on the
+/// caller's thread; video is queued and paced so it never sits ahead of them in quinn's queue.
+/// A new connection (migration, reconnect) needs a new `Scheduler`.
+pub struct Scheduler {
+    conn: Connection,
+    shared: Arc<Shared>,
+    task: JoinHandle<()>,
+}
+
+impl Scheduler {
+    /// Starts the scheduler (and its pacer task) on `conn`. Must be called inside a tokio
+    /// runtime, like [`crate::PhoneSession`].
+    pub fn start(conn: Connection, clock: Clock) -> Self {
+        let shared = Arc::new(Shared {
+            queue: Mutex::new(VideoQueue::new()),
+            notify: Notify::new(),
+            rate: AtomicU64::new(DEFAULT_VIDEO_RATE_BPS),
+            closed: AtomicBool::new(false),
+            video_sent: AtomicU64::new(0),
+            video_frames_dropped: AtomicU64::new(0),
+            video_fragments_dropped: AtomicU64::new(0),
+            video_send_errors: AtomicU64::new(0),
+            pacer_wakes: AtomicU64::new(0),
+        });
+        let task = tokio::spawn(pacer(conn.clone(), Arc::clone(&shared), clock));
+        Self { conn, shared, task }
+    }
+
+    /// Sends a datagram of an immediate-tier `module` now, on the caller's thread: exactly
+    /// `Connection::send_datagram` after two checks. No lock, no await, no allocation.
+    pub fn send_now(&self, module: ModuleId, dg: Bytes) -> Result<(), ScheduleError> {
+        if tier(module) != Tier::Immediate {
+            return Err(ScheduleError::Paced);
+        }
+        if dg.first() != Some(&(module as u8)) {
+            return Err(ScheduleError::ModuleMismatch);
+        }
+        Ok(self.conn.send_datagram(dg)?)
+    }
+
+    /// Queues one video fragment of frame `frame_id` for pacing. Never blocks on the network;
+    /// holds the queue lock for a bounded section (at most [`VIDEO_QUEUE_FRAGMENTS`] pops).
+    /// `Ok(false)`: dropped by policy (late fragment, or its frame is over capacity).
+    pub fn send_video(&self, frame_id: u32, dg: Bytes) -> Result<bool, ScheduleError> {
+        if dg.first() != Some(&(ModuleId::Video as u8)) {
+            return Err(ScheduleError::ModuleMismatch);
+        }
+        if dg.len() > VIDEO_ALLOWANCE {
+            return Err(ScheduleError::TooLarge);
+        }
+        if self.shared.closed.load(Ordering::Acquire) {
+            return Err(ScheduleError::Closed);
+        }
+        let pushed = self.shared.queue().push(frame_id, dg);
+        let s = &self.shared;
+        s.video_frames_dropped
+            .fetch_add(u64::from(pushed.frames_dropped), Ordering::Relaxed);
+        s.video_fragments_dropped
+            .fetch_add(u64::from(pushed.fragments_dropped), Ordering::Relaxed);
+        if pushed.queued {
+            s.notify.notify_one();
+        }
+        Ok(pushed.queued)
+    }
+
+    /// Sets the video target bitrate (clamped to [`MIN_VIDEO_RATE_BPS`]..=
+    /// [`MAX_VIDEO_RATE_BPS`]); video leaves at [`PACE_PERCENT`] of it. Read by the pacer on its
+    /// next step.
+    pub fn set_video_rate(&self, bits_per_second: u64) {
+        self.shared
+            .rate
+            .store(clamp_rate(bits_per_second), Ordering::Relaxed);
+    }
+
+    /// The video target bitrate in force.
+    pub fn video_rate(&self) -> u64 {
+        self.shared.rate.load(Ordering::Relaxed)
+    }
+
+    pub fn stats(&self) -> SchedulerStats {
+        let s = &self.shared;
+        SchedulerStats {
+            video_queued: s.queue().len(),
+            video_sent: s.video_sent.load(Ordering::Relaxed),
+            video_frames_dropped: s.video_frames_dropped.load(Ordering::Relaxed),
+            video_fragments_dropped: s.video_fragments_dropped.load(Ordering::Relaxed),
+            video_send_errors: s.video_send_errors.load(Ordering::Relaxed),
+            pacer_wakes: s.pacer_wakes.load(Ordering::Relaxed),
+        }
+    }
+}
+
+impl Drop for Scheduler {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+/// The pacer task: drains the video queue into quinn, one fragment at a time, when quinn's
+/// datagram queue has room under [`VIDEO_ALLOWANCE`] and the token bucket allows. Exits when the
+/// connection closes. No quinn call is made while the queue lock is held.
+async fn pacer(conn: Connection, shared: Arc<Shared>, clock: Clock) {
+    let mut core = PacerCore::new(shared.rate.load(Ordering::Relaxed), clock());
+    let mut spins = 0u32;
+    while conn.close_reason().is_none() {
+        // quinn's lock is taken (and released) before ours.
+        let used = quic_used(conn.datagram_send_buffer_space());
+        let step = {
+            let mut q = shared.queue();
+            core.bucket.set_rate(shared.rate.load(Ordering::Relaxed));
+            core.step(clock(), used, &mut q)
+        };
+        if step != Step::Idle {
+            shared.pacer_wakes.fetch_add(1, Ordering::Relaxed);
+        }
+        match step {
+            Step::Send(dg) => {
+                spins = 0;
+                match conn.send_datagram(dg) {
+                    Ok(()) => {
+                        shared.video_sent.fetch_add(1, Ordering::Relaxed);
+                    }
+                    Err(SendDatagramError::ConnectionLost(_)) => break,
+                    Err(_) => {
+                        shared.video_send_errors.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+            }
+            Step::WaitDrain => {
+                if spins < DRAIN_SPINS {
+                    spins += 1;
+                    tokio::task::yield_now().await;
+                } else {
+                    spins = 0;
+                    tokio::select! {
+                        () = tokio::time::sleep(DRAIN_BACKOFF) => {}
+                        _ = conn.closed() => break,
+                    }
+                }
+            }
+            Step::WaitTokens { until_us } => {
+                let wait = until_us.saturating_sub(clock());
+                tokio::select! {
+                    () = tokio::time::sleep(Duration::from_micros(wait)) => {}
+                    _ = conn.closed() => break,
+                }
+                core.bucket.note_lateness(clock().saturating_sub(until_us));
+            }
+            Step::Idle => {
+                tokio::select! {
+                    () = shared.notify.notified() => {}
+                    _ = conn.closed() => break,
+                }
+            }
+        }
+    }
+    shared.closed.store(true, Ordering::Release);
+    shared.queue().clear();
 }
 
 #[cfg(test)]
@@ -619,5 +837,286 @@ mod tests {
             c.step(1, 600 + QUIC_ENTRY_OVERHEAD, &mut q),
             Step::WaitDrain
         );
+    }
+
+    // ---- On a real quinn connection (loopback) ----
+
+    use std::net::SocketAddr;
+    use std::time::Instant;
+
+    use crate::clock::monotonic_clock;
+    use crate::config::{Congestion, SERVER_NAME, client_config, server_config};
+    use crate::identity::Identity;
+    use crate::socket::{bind_udp, make_endpoint};
+    use crate::trust::{TrustList, TrustState, TrustedPhone};
+
+    /// A connected phone → PC pair on 127.0.0.1 with the production settings.
+    struct Pair {
+        /// The phone side: the scheduler sends on it.
+        tx: Connection,
+        /// The PC side: receives.
+        rx: Connection,
+        _endpoints: (quinn::Endpoint, quinn::Endpoint),
+    }
+
+    async fn loopback() -> Pair {
+        let pc = Identity::generate().unwrap();
+        let phone = Identity::generate().unwrap();
+        let mut list = TrustList::default();
+        list.add(TrustedPhone {
+            fp: phone.fingerprint(),
+            name: "phone".into(),
+            paired_at: 1,
+            last_seen: 1,
+        });
+        let trust = Arc::new(TrustState::new(list));
+        let sc = server_config(&pc, trust, Congestion::Floor).unwrap();
+        let pc_ep = make_endpoint(bind_udp(0).unwrap(), Some(sc)).unwrap();
+        let port = pc_ep.local_addr().unwrap().port();
+        let (cc, _) = client_config(&phone, pc.fingerprint(), Congestion::Floor).unwrap();
+        let phone_ep = make_endpoint(bind_udp(0).unwrap(), None).unwrap();
+        let connecting = phone_ep
+            .connect_with(cc, SocketAddr::from(([127, 0, 0, 1], port)), SERVER_NAME)
+            .unwrap();
+        let (tx, rx) = tokio::join!(connecting, async {
+            pc_ep.accept().await.unwrap().await.unwrap()
+        });
+        Pair {
+            tx: tx.unwrap(),
+            rx,
+            _endpoints: (pc_ep, phone_ep),
+        }
+    }
+
+    /// Video fragment size used on `conn`: 1 150 bytes, or less if the path cannot carry it yet.
+    fn frag_len(conn: &Connection) -> usize {
+        1_150.min(conn.max_datagram_size().unwrap())
+    }
+
+    /// Fragment `i` of video frame `frame`, `len` bytes.
+    fn frag(frame: u32, i: u16, len: usize) -> Bytes {
+        let mut v = vec![0u8; len];
+        v[0] = ModuleId::Video as u8;
+        v[1..5].copy_from_slice(&frame.to_le_bytes());
+        v[5..7].copy_from_slice(&i.to_le_bytes());
+        Bytes::from(v)
+    }
+
+    const MIC_LEN: usize = 985;
+
+    /// A Mic-sized datagram carrying its sequence number and send time.
+    fn mic(seq: u32, sent_us: u64) -> Bytes {
+        let mut v = vec![0u8; MIC_LEN];
+        v[0] = ModuleId::Mic as u8;
+        v[1..5].copy_from_slice(&seq.to_le_bytes());
+        v[5..13].copy_from_slice(&sent_us.to_le_bytes());
+        Bytes::from(v)
+    }
+
+    /// Offers frames of 60 fragments every 8 ms (≈ 69 Mbit/s; ≥ 35 Mbit/s even with Windows'
+    /// 15.6 ms default timer): always more than any pace the tests set.
+    fn spawn_overfeeding_producer(s: Arc<Scheduler>, len: usize) -> tokio::task::JoinHandle<()> {
+        tokio::spawn(async move {
+            let mut f = 0u32;
+            loop {
+                for i in 0..60 {
+                    let _ = s.send_video(f, frag(f, i, len));
+                }
+                f = f.wrapping_add(1);
+                tokio::time::sleep(Duration::from_millis(8)).await;
+            }
+        })
+    }
+
+    /// Every datagram received, with its arrival time on [`monotonic_clock`].
+    type Log = Arc<Mutex<Vec<(Bytes, u64)>>>;
+
+    fn spawn_receiver(rx: Connection) -> Log {
+        let log = Log::default();
+        let l = Arc::clone(&log);
+        let clock = monotonic_clock();
+        tokio::spawn(async move {
+            while let Ok(dg) = rx.read_datagram().await {
+                l.lock().unwrap().push((dg, clock()));
+            }
+        });
+        log
+    }
+
+    fn count(log: &Log, module: ModuleId) -> usize {
+        log.lock()
+            .unwrap()
+            .iter()
+            .filter(|(d, _)| d[0] == module as u8)
+            .count()
+    }
+
+    fn bytes_of(log: &Log, module: ModuleId) -> usize {
+        log.lock()
+            .unwrap()
+            .iter()
+            .filter(|(d, _)| d[0] == module as u8)
+            .map(|(d, _)| d.len())
+            .sum()
+    }
+
+    async fn eventually(within: Duration, mut cond: impl FnMut() -> bool) -> bool {
+        let end = Instant::now() + within;
+        loop {
+            if cond() {
+                return true;
+            }
+            if Instant::now() >= end {
+                return false;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    fn used(conn: &Connection) -> usize {
+        quic_used(conn.datagram_send_buffer_space())
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn empty_queue_space_matches_quinn() {
+        let p = loopback().await;
+        assert_eq!(p.tx.datagram_send_buffer_space(), QUIC_EMPTY_SPACE);
+        p.tx.send_datagram(Bytes::from(vec![0u8; 1_000])).unwrap();
+        // Pins quinn-proto's accounting: an upgrade that changes it fails here.
+        assert_eq!(used(&p.tx), 1_000 + QUIC_ENTRY_OVERHEAD);
+    }
+
+    #[tokio::test]
+    async fn send_now_refuses_video_and_mislabeled() {
+        let p = loopback().await;
+        let s = Scheduler::start(p.tx.clone(), monotonic_clock());
+        assert!(matches!(
+            s.send_now(ModuleId::Video, frag(1, 0, 100)),
+            Err(ScheduleError::Paced)
+        ));
+        assert!(matches!(
+            s.send_now(ModuleId::Mic, frag(1, 0, 100)),
+            Err(ScheduleError::ModuleMismatch)
+        ));
+        assert!(matches!(
+            s.send_now(ModuleId::Mic, Bytes::new()),
+            Err(ScheduleError::ModuleMismatch)
+        ));
+        assert!(matches!(
+            s.send_video(1, mic(0, 0)),
+            Err(ScheduleError::ModuleMismatch)
+        ));
+        assert!(s.send_now(ModuleId::Mic, mic(0, 0)).is_ok());
+    }
+
+    #[tokio::test]
+    async fn oversized_video_fragment_is_refused_not_stuck() {
+        let p = loopback().await;
+        let s = Scheduler::start(p.tx.clone(), monotonic_clock());
+        assert!(matches!(
+            s.send_video(1, frag(1, 0, VIDEO_ALLOWANCE + 1)),
+            Err(ScheduleError::TooLarge)
+        ));
+        let len = frag_len(&p.tx);
+        assert!(s.send_video(1, frag(1, 1, len)).unwrap());
+        let dg = tokio::time::timeout(Duration::from_secs(2), p.rx.read_datagram())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(dg.len(), len);
+        assert_eq!(s.stats().video_sent, 1);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn video_holds_at_most_one_datagram_in_quinn() {
+        let p = loopback().await;
+        let len = frag_len(&p.tx);
+        let log = spawn_receiver(p.rx.clone());
+        let s = Scheduler::start(p.tx.clone(), monotonic_clock());
+        s.set_video_rate(25_000_000);
+        for f in 0..2 {
+            for i in 0..60 {
+                assert!(s.send_video(f, frag(f, i, len)).unwrap());
+            }
+        }
+        let end = Instant::now() + Duration::from_secs(5);
+        while count(&log, ModuleId::Video) < 120 && Instant::now() < end {
+            tokio::task::yield_now().await;
+            let u = used(&p.tx);
+            assert!(
+                u <= VIDEO_ALLOWANCE + QUIC_ENTRY_OVERHEAD,
+                "quinn holds {u}"
+            );
+        }
+        assert_eq!(count(&log, ModuleId::Video), 120);
+        let st = s.stats();
+        assert_eq!(st.video_sent, 120);
+        assert_eq!(st.video_fragments_dropped, 0);
+        assert_eq!(st.video_queued, 0);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn video_rate_is_paced() {
+        let p = loopback().await;
+        let len = frag_len(&p.tx);
+        let log = spawn_receiver(p.rx.clone());
+        let s = Arc::new(Scheduler::start(p.tx.clone(), monotonic_clock()));
+        // Pace 20 Mbit/s.
+        s.set_video_rate(16_000_000);
+        let producer = spawn_overfeeding_producer(Arc::clone(&s), len);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let (b0, t0) = (bytes_of(&log, ModuleId::Video), Instant::now());
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let (b1, t1) = (bytes_of(&log, ModuleId::Video), Instant::now());
+        producer.abort();
+        let mbps = (b1 - b0) as f64 * 8.0 / (t1 - t0).as_secs_f64() / 1e6;
+        let probe = Instant::now();
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        let sleep_1ms = probe.elapsed();
+        assert!(
+            (18.0..=22.0).contains(&mbps),
+            "video at {mbps:.2} Mbit/s (sleep(1 ms) takes {sleep_1ms:?}); stats {:?}",
+            s.stats()
+        );
+    }
+
+    #[tokio::test]
+    async fn pacer_exits_when_connection_closes() {
+        let p = loopback().await;
+        let len = frag_len(&p.tx);
+        let s = Scheduler::start(p.tx.clone(), monotonic_clock());
+        s.set_video_rate(MIN_VIDEO_RATE_BPS);
+        for i in 0..60 {
+            s.send_video(1, frag(1, i, len)).unwrap();
+        }
+        p.rx.close(quinn::VarInt::from_u32(0), b"");
+        assert!(eventually(Duration::from_millis(500), || s.task.is_finished()).await);
+        assert!(matches!(
+            s.send_video(2, frag(2, 0, len)),
+            Err(ScheduleError::Closed)
+        ));
+        let st = s.stats();
+        assert_eq!(st.video_queued, 0);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(s.stats().pacer_wakes, st.pacer_wakes);
+    }
+
+    #[tokio::test]
+    async fn dropping_scheduler_stops_pacer() {
+        let p = loopback().await;
+        let len = frag_len(&p.tx);
+        let s = Scheduler::start(p.tx.clone(), monotonic_clock());
+        s.set_video_rate(MIN_VIDEO_RATE_BPS);
+        for i in 0..60 {
+            s.send_video(1, frag(1, i, len)).unwrap();
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        drop(s);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let sent = p.tx.stats().frame_tx.datagram;
+        assert!(sent < 60, "{sent} datagrams sent");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(p.tx.stats().frame_tx.datagram, sent);
+        assert!(p.tx.close_reason().is_none());
     }
 }

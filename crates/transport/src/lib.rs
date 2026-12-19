@@ -14,6 +14,8 @@
 //! - [`candidates`]: the addresses the phone tries for a PC, best source first.
 //! - [`race`]: happy eyeballs over those addresses (`PhoneEndpoint::connect` and `pair`).
 //! - [`reconnect`]: when the phone tries again (backoff with jitter, give up after 30 min).
+//! - [`scheduler`]: immediate send for gamepad/control/mic/speaker, paced video that never queues
+//!   ahead of them.
 //! - [`probe`]: the broadcast discovery probe and the PC's responder.
 //! - `mdns` (feature `mdns`): the PC's mDNS advertisement.
 //! - [`clock`]: the local monotonic microsecond clock both sides stamp datagrams with.
@@ -63,6 +65,7 @@ pub use identity::{Identity, fingerprint};
 pub use probe::{Prober, directed_broadcast, probe_interval, run_responder};
 pub use race::STAGGER;
 pub use reconnect::{Backoff, GIVE_UP_AFTER, Next};
+pub use scheduler::{ScheduleError, Scheduler, SchedulerStats, Tier, VIDEO_ALLOWANCE, tier};
 pub use server::{MIC_RESERVE_TIMEOUT, MicSink, Server, ServerEvent, ServerOptions};
 pub use socket::{bind_udp, make_endpoint};
 pub use trust::{MAX_PHONES, TrustError, TrustList, TrustState, TrustedPhone};
