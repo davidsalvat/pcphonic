@@ -615,7 +615,7 @@ the phone's screen to the LG. That is two encodes, so roughly ~120–250 ms (est
 in the spike, not as the plan.
 
 **Ruling:** TV1 for this TV becomes a **spike of path (a)** that measures glass-to-glass delay on the real set, with
-path (b) offered as the fast option if the phone supports it. If (a) measures above ~150 ms, it is "good for watching
+path (b) offered as the fast option only to users whose phone has video out. If (a) measures above ~150 ms, it is "good for watching
 and slow games" and the copy says so plainly. The Android TV app (§14.1) follows for everyone else.
 
 ## 15. Cars: Android Auto and Android Automotive
