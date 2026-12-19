@@ -66,3 +66,59 @@ fn fragment_does_not_allocate() {
         }
     }
 }
+
+#[test]
+fn reassembly_does_not_allocate() {
+    use pcphonic_video::{AccessUnit, Fragment, Fragmenter, Reassembler};
+    let mut f = Fragmenter::new(0);
+    let mut r = Reassembler::new(0);
+    let data: Vec<u8> = (0..300_000u32).map(|i| (i % 253) as u8).collect();
+    let mut s = 0x1234_5678_9abc_def1u64;
+    let mut now = 0u64;
+    for id in 0..50u32 {
+        s ^= s << 13;
+        s ^= s >> 7;
+        s ^= s << 17;
+        let len = 1 + (s % 300_000) as usize;
+        let au = AccessUnit {
+            data: &data[..len],
+            frame_id: id,
+            capture_time_us: now,
+            keyframe: id == 0,
+        };
+        // Fragment outside the measurement (the sender side has its own test).
+        let batch = f.fragment(&au, 20).expect("fragment");
+        let m = usize::from(batch.parity_count());
+        let n = batch.len();
+        let headers: Vec<_> = batch.iter().map(|fr| fr.header).collect();
+        let payloads: Vec<&[u8]> = batch.iter().map(|fr| fr.payload).collect();
+        let drop_from = (s >> 32) as usize % n;
+        let drops = (s >> 16) as usize % (m + 1);
+        now += 16_667;
+        let info = allocation_counter::measure(|| {
+            for i in 0..n {
+                if i >= drop_from && i < drop_from + drops {
+                    continue;
+                }
+                r.push(
+                    &Fragment {
+                        header: headers[i],
+                        payload: payloads[i],
+                    },
+                    now,
+                );
+            }
+            r.tick(now);
+            while let Some(frame) = r.take_ready() {
+                std::hint::black_box(frame.data.len());
+            }
+            r.drain_events(|e| {
+                std::hint::black_box(e);
+            });
+            r.fragment_accounting(|e, g| {
+                std::hint::black_box((e, g));
+            });
+        });
+        assert_eq!(info.count_total, 0, "frame {id}");
+    }
+}
