@@ -31,8 +31,9 @@
 //! that negotiated Pose (`Hello.minor` ≥ 2 and `Hello.modules` bit 5), and again to each that
 //! connects while it is `true`. Their PoseSamples become [`ServerEvent::PoseSample`] while it is
 //! `true` (never through the Mic slot); otherwise, or from any other connection, they are counted
-//! and dropped. `PhoneShape` becomes [`ServerEvent::PhoneShape`]. Neither the model nor a sample is
-//! ever logged.
+//! and dropped. `PhoneShape` becomes [`ServerEvent::PhoneShape`], and `ModuleState{Pose,
+//! Unsupported}` becomes [`ServerEvent::PoseUnsupported`]; every Pose event names the phone
+//! (`fp`). Neither the model nor a sample is ever logged.
 //!
 //! # Logging
 //!
@@ -184,15 +185,25 @@ pub enum ServerEvent {
         fp: [u8; 32],
     },
     /// A Pose sample from a `Ready` phone that negotiated Pose (minor ≥ 2, `Hello.modules` bit
-    /// 5), about 30 a second while [`Server::set_pose_wanted`] is `true`. Keep only the latest.
-    PoseSample(PoseSample),
+    /// 5), about 30 a second while [`Server::set_pose_wanted`] is `true`. Keep only the latest
+    /// (of the phone that matters, e.g. the Mic owner).
+    PoseSample {
+        fp: [u8; 32],
+        sample: PoseSample,
+    },
     /// What a phone looks like (`PhoneShape`, minor ≥ 2, once per connection). `model` is
     /// personal data: never log it.
     PhoneShape {
+        fp: [u8; 32],
         model: String,
         /// Tenths of a millimetre; 0 = unknown.
         screen_w: u16,
         screen_h: u16,
+    },
+    /// The phone has no usable motion sensor (`ModuleState{Pose, Unsupported}`): show it without
+    /// live tilt.
+    PoseUnsupported {
+        fp: [u8; 32],
     },
 }
 
@@ -207,7 +218,11 @@ impl fmt::Debug for ServerEvent {
             Self::Disconnected { .. } => f.write_str("Disconnected"),
             Self::MicStarted { .. } => f.write_str("MicStarted"),
             Self::MicStopped { .. } => f.write_str("MicStopped"),
-            Self::PoseSample(p) => f.debug_tuple("PoseSample").field(p).finish(),
+            Self::PoseSample { sample, .. } => f
+                .debug_struct("PoseSample")
+                .field("sample", sample)
+                .finish_non_exhaustive(),
+            Self::PoseUnsupported { .. } => f.write_str("PoseUnsupported"),
             Self::PhoneShape {
                 screen_w, screen_h, ..
             } => f
@@ -782,6 +797,7 @@ async fn serve(sh: Arc<Shared>, incoming: Incoming, permit: OwnedSemaphorePermit
         Arc::clone(&sh),
         conn.clone(),
         id,
+        fp,
         Arc::clone(&flags),
     ));
     control(&sh, &conn, fp, id, &flags).await;
@@ -1064,10 +1080,18 @@ fn handle(
             screen_h,
         } => {
             sh.emit(ServerEvent::PhoneShape {
+                fp,
                 model,
                 screen_w,
                 screen_h,
             });
+            Step::Continue
+        }
+        ControlMsg::ModuleState {
+            module,
+            state: ModState::Unsupported,
+        } if module == ModuleId::Pose as u8 => {
+            sh.emit(ServerEvent::PoseUnsupported { fp });
             Step::Continue
         }
         ControlMsg::Bye(_) => Step::Stop,
@@ -1077,11 +1101,17 @@ fn handle(
 }
 
 /// Reads datagrams (Mic frames and ClockPongs of the streaming connection go to the sink, Pose
-/// samples become events, the rest is counted and dropped) and sends ClockPings: the sink's while this connection streams,
-/// the server's own at 1/s while it is `Ready` but not streaming, so a waiting or idle phone
-/// keeps hearing the PC (its 3 s loss rule, spec §4.7). Pongs to the server's own pings are
-/// expected traffic: discarded, and not counted as dropped.
-async fn datagram_loop(sh: Arc<Shared>, conn: Connection, id: u64, flags: Arc<ConnFlags>) {
+/// samples become events, the rest is counted and dropped) and sends ClockPings: the sink's
+/// while this connection streams, the server's own at 1/s while it is `Ready` but not
+/// streaming, so a waiting or idle phone keeps hearing the PC (its 3 s loss rule, spec §4.7).
+/// Pongs to the server's own pings are expected traffic: discarded, and not counted as dropped.
+async fn datagram_loop(
+    sh: Arc<Shared>,
+    conn: Connection,
+    id: u64,
+    fp: [u8; 32],
+    flags: Arc<ConnFlags>,
+) {
     let mut tick = tokio::time::interval(PING_FAST);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut pinger = Pinger::default();
@@ -1091,7 +1121,7 @@ async fn datagram_loop(sh: Arc<Shared>, conn: Connection, id: u64, flags: Arc<Co
             dg = conn.read_datagram() => {
                 let Ok(dg) = dg else { return };
                 let arrival = (sh.clock)();
-                if !pinger.is_own_pong(&dg) && !deliver(&sh, id, &flags, &dg, arrival) {
+                if !pinger.is_own_pong(&dg) && !deliver(&sh, id, fp, &flags, &dg, arrival) {
                     sh.dropped.fetch_add(1, Ordering::Relaxed);
                 }
             }
@@ -1109,7 +1139,14 @@ async fn datagram_loop(sh: Arc<Shared>, conn: Connection, id: u64, flags: Arc<Co
 /// Hands `dg` to the sink if it is a Mic frame, a MicEvent or a ClockPong of the streaming
 /// connection, or emits it as [`ServerEvent::PoseSample`] if it is a PoseSample from a `Ready`
 /// phone that negotiated Pose (never through the Mic slot: Pose does not touch the audio path).
-fn deliver(sh: &Shared, id: u64, flags: &ConnFlags, dg: &[u8], arrival_us: u64) -> bool {
+fn deliver(
+    sh: &Shared,
+    id: u64,
+    fp: [u8; 32],
+    flags: &ConnFlags,
+    dg: &[u8],
+    arrival_us: u64,
+) -> bool {
     let Some(kind) = dg.get(..2) else {
         return false;
     };
@@ -1119,7 +1156,7 @@ fn deliver(sh: &Shared, id: u64, flags: &ConnFlags, dg: &[u8], arrival_us: u64) 
             && sh.pose_wanted.load(Ordering::Relaxed);
         return match decode(dg) {
             Ok(Datagram::Pose(p)) if allowed => {
-                sh.emit(ServerEvent::PoseSample(p));
+                sh.emit(ServerEvent::PoseSample { fp, sample: p });
                 true
             }
             _ => false,

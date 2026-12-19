@@ -1404,7 +1404,7 @@ async fn server_events<T>(
 
 fn as_pose(e: ServerEvent) -> Option<PoseSample> {
     match e {
-        ServerEvent::PoseSample(p) => Some(p),
+        ServerEvent::PoseSample { sample, .. } => Some(sample),
         _ => None,
     }
 }
@@ -1538,23 +1538,33 @@ async fn phone_shape_reaches_the_server() {
     assert!(s.send_shape("Xiaomi 2407FPN8EG", 700, 1550).await.unwrap());
     let shape = server_event(&mut pc, SHORT, |e| match e {
         ServerEvent::PhoneShape {
+            fp,
             model,
             screen_w,
             screen_h,
-        } => Some((model, screen_w, screen_h)),
+        } => Some((fp, model, screen_w, screen_h)),
         _ => None,
     })
     .await;
-    assert_eq!(shape, Some(("Xiaomi 2407FPN8EG".to_owned(), 700, 1550)));
+    assert_eq!(
+        shape,
+        Some((
+            phone.fingerprint(),
+            "Xiaomi 2407FPN8EG".to_owned(),
+            700,
+            1550
+        ))
+    );
     let text = format!(
         "{:?}",
         ServerEvent::PhoneShape {
+            fp: [0xab; 32],
             model: "Xiaomi 2407FPN8EG".into(),
             screen_w: 700,
             screen_h: 1550
         }
     );
-    assert!(!text.contains("Xiaomi"), "{text}");
+    assert!(!text.contains("Xiaomi") && !text.contains("ab"), "{text}");
 }
 
 /// A model longer than 48 bytes is cut on a character boundary, not refused.
@@ -1702,4 +1712,59 @@ async fn unwanted_pose_is_dropped() {
     let got = server_event(&mut pc, SHORT, as_pose).await;
     assert_eq!(got, Some(pose_sample(1)));
     assert_eq!(pc.server.dropped_datagrams(), 1);
+}
+
+/// Every Pose event says which phone it came from.
+#[tokio::test]
+async fn pose_events_name_the_phone() {
+    let phone = Identity::generate().unwrap();
+    let mut pc = start_pc(trusted(&[&phone]), |_| {});
+    let (_ep, s) = connect(&pc, &phone).await;
+    pc.server.set_pose_wanted(true);
+    assert!(eventually(SHORT, || s.pose_wanted()).await);
+    let sent = s.send_pose(&pose_sample(4), BytesMut::zeroed(POSE_SAMPLE_LEN));
+    assert!(sent.unwrap());
+    let got = server_event(&mut pc, SHORT, |e| match e {
+        ServerEvent::PoseSample { fp, sample } => Some((fp, sample)),
+        _ => None,
+    })
+    .await;
+    assert_eq!(got, Some((phone.fingerprint(), pose_sample(4))));
+    let text = format!(
+        "{:?}",
+        ServerEvent::PoseSample {
+            fp: [0xab; 32],
+            sample: pose_sample(4)
+        }
+    );
+    assert!(!text.contains("ab, ") && !text.contains("171"), "{text}");
+}
+
+/// A phone with no motion sensor answers `ModuleState{Pose, Unsupported}`: the PC hears it as
+/// `PoseUnsupported` for that phone.
+#[tokio::test]
+async fn pose_unsupported_reaches_the_server() {
+    let phone = Identity::generate().unwrap();
+    let mut pc = start_pc(trusted(&[&phone]), |_| {});
+    let (_ep, conn) = raw_connection(&pc, &phone).await;
+    let (send, recv) = conn.open_bi().await.unwrap();
+    let mut ctl = ControlStream::new(send, recv);
+    ctl.send(&raw_hello(2, 0b10_0011)).await.unwrap();
+    assert!(matches!(
+        ctl.recv().await.unwrap(),
+        Some(ControlMsg::Hello(_))
+    ));
+    ctl.send(&ControlMsg::ModuleState {
+        module: ModuleId::Pose as u8,
+        state: ModState::Unsupported,
+    })
+    .await
+    .unwrap();
+    let got = server_event(&mut pc, SHORT, |e| match e {
+        ServerEvent::PoseUnsupported { fp } => Some(fp),
+        _ => None,
+    })
+    .await;
+    assert_eq!(got, Some(phone.fingerprint()));
+    assert!(!format!("{:?}", ServerEvent::PoseUnsupported { fp: [0xab; 32] }).contains("ab"));
 }
