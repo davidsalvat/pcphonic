@@ -1768,3 +1768,25 @@ async fn pose_unsupported_reaches_the_server() {
     assert_eq!(got, Some(phone.fingerprint()));
     assert!(!format!("{:?}", ServerEvent::PoseUnsupported { fp: [0xab; 32] }).contains("ab"));
 }
+
+/// The local address the Mic owner's connection reached the PC on (for the route icon): none
+/// before a phone owns the Mic, the loopback address here (the IPv4 one, not its IPv6-mapped
+/// form on the dual-stack socket).
+#[tokio::test]
+async fn mic_local_ip_is_the_address_the_owner_reached() {
+    let phone = Identity::generate().unwrap();
+    let pc = start_pc(trusted(&[&phone]), |_| {});
+    let (_ep, mut s) = connect(&pc, &phone).await;
+    assert_eq!(pc.server.mic_local_ip(), None, "nobody owns the Mic yet");
+    s.open_mic(mic_open()).await.unwrap();
+    expect_mic(&mut s, ModState::Open).await;
+    assert_eq!(
+        pc.server.mic_local_ip(),
+        Some(std::net::IpAddr::from([127, 0, 0, 1]))
+    );
+    s.close_mic().await;
+    assert!(
+        eventually(SHORT, || pc.server.mic_local_ip().is_none()).await,
+        "the Mic is free again"
+    );
+}

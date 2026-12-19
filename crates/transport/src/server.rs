@@ -489,6 +489,17 @@ impl Server {
         reg.phones.get(&owner.fp).map(|p| p.conn.rtt())
     }
 
+    /// The PC's own address that the Mic owner's current connection arrived on (which
+    /// interface the phone uses: wifi or the USB cable). An IPv4 peer on the dual-stack socket
+    /// gives the IPv4 address, not its IPv6-mapped form. `None` without a streaming phone, or
+    /// when the platform does not say. Personal data: never log it.
+    pub fn mic_local_ip(&self) -> Option<IpAddr> {
+        let reg = lock(&self.shared.reg);
+        let owner = reg.owner.as_ref().filter(|o| o.open.is_some())?;
+        let ip = reg.phones.get(&owner.fp)?.conn.local_ip()?;
+        Some(ip.to_canonical())
+    }
+
     /// Datagrams dropped: before `Ready`, unknown or unopened modules, not from the Mic owner, or
     /// Pose samples not negotiated or not wanted. Pongs to the PC's own liveness pings are not
     /// counted.
