@@ -72,8 +72,10 @@ pub fn receiver(cfg: ReceiverConfig) -> (NetSide, AudioSide, Arc<Stats>) {
 /// Everything [`receiver_with_voice`] creates.
 pub struct ReceiverParts {
     pub net: NetSide,
-    /// Runs on its own thread: [`VoiceStage::warm_up`] there first, then
-    /// [`VoiceStage::run_once`] whenever woken (and on a short timeout).
+    /// Runs on its own thread, in this order: `waker.set(thread::current())`, then
+    /// [`VoiceStage::warm_up`], then loop [`VoiceStage::run_once`] → `park_timeout`. Registering
+    /// before the first `run_once` means no wake-up is ever lost (an `unpark` that lands while
+    /// the thread is busy makes the next park return at once).
     pub voice: VoiceStage,
     pub audio: AudioSide,
     pub stats: Arc<Stats>,
@@ -174,7 +176,8 @@ impl NetSide {
     }
 
     /// A full ring dropped a frame: `Stats::ring_full` without the stage, `voice.ring_full`
-    /// (ring A) with it.
+    /// (ring A) with it. `waker` is set exactly when the voice stage exists (only
+    /// [`receiver_with_voice`] gives one), so it also tells which ring this is.
     fn count_ring_full(&self) {
         let counter = if self.waker.is_some() {
             &self.stats.voice.ring_full

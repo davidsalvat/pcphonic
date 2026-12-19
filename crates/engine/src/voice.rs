@@ -38,8 +38,8 @@ const SPEECH_WINDOW: usize = 100;
 const SPEECH_VAD: f32 = 0.6;
 /// Samples of the equal-power crossfade at each join of a concealment run (2.5 ms).
 const JOIN: usize = 120;
-/// Samples over which the outgoing continuation turns from a point reflection (keeps the
-/// slope at the join) into a mirror reflection (keeps the amplitude), 1 ms.
+/// Samples over which the join's continuation turns from a point into a mirror reflection
+/// (1 ms); see [`join_into`].
 const SLOPE_SAMPLES: usize = 48;
 
 /// Gains at the start and end of concealment frame `j` (1-based): a linear fade from
@@ -50,6 +50,39 @@ fn fade(j: u32) -> (f32, f32) {
     (start, end)
 }
 
+/// Equal-power crossfade over the first [`JOIN`] samples of `incoming` from the outgoing
+/// frame's continuation. The outgoing frame is `tail` times `gain` at its end (`tail` is the
+/// raw source; a concealment frame is `tail` faded, so it ends at `gain`). Repeating a frame
+/// from its first sample, or starting a real frame after a faded one, would otherwise splice
+/// two unrelated samples together (a click).
+///
+/// The continuation is `tail` reflected about its last sample: a point reflection
+/// (`2 tail[N-1] - tail[N-2-i]`) at the join, so value and slope continue, turning into a
+/// mirror reflection (`tail[N-2-i]`, the same content at the same amplitude) over
+/// [`SLOPE_SAMPLES`]. On noisy or high-frequency content the point reflection can reach
+/// about twice the tail's peak (the slope says nothing about the next millisecond), so the
+/// continuation is clamped to the peak of the tail it reflects. Each crossfaded sample is then
+/// clamped to the larger of the two sides' local peaks (the reflected tail times `gain`, and
+/// the incoming head), so a join never exceeds the frames around it, whatever the content.
+/// Arithmetic on fixed arrays only; no allocation; the chain's delay is unchanged.
+fn join_into(
+    incoming: &mut [f32; FRAME],
+    tail: &[f32; FRAME],
+    gain: f32,
+    weights: &[(f32, f32); JOIN],
+) {
+    let peak = |x: &[f32]| x.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+    // The samples the reflection reads: tail[N-2-i] for i < JOIN, and the last one.
+    let tail_peak = peak(&tail[FRAME - 2 - (JOIN - 1)..]);
+    let bound = (tail_peak * gain).max(peak(&incoming[..JOIN]));
+    let end = tail[FRAME - 1];
+    for (i, (b, &(w_in, w_out))) in incoming.iter_mut().zip(weights).enumerate() {
+        let mirror = tail[FRAME - 2 - i];
+        let point = (1.0 - i as f32 / SLOPE_SAMPLES as f32).max(0.0);
+        let cont = (mirror + 2.0 * (end - mirror) * point).clamp(-tail_peak, tail_peak);
+        *b = (*b * w_in + cont * gain * w_out).clamp(-bound, bound);
+    }
+}
 /// Wakes the voice thread when a frame is queued. Empty until the voice thread registers
 /// itself; waking an empty waker does nothing (the thread's `park_timeout` covers that window).
 #[derive(Debug, Default)]
@@ -107,6 +140,9 @@ pub struct VoiceStage {
     speech_head: usize,
     /// Equal-power weights `(incoming, outgoing)` of the [`JOIN`]-sample crossfade.
     join: [(f32, f32); JOIN],
+    /// Tests only: every chain input frame with its seq.
+    #[cfg(test)]
+    tap: Vec<(u32, [f32; FRAME])>,
 }
 
 impl VoiceStage {
@@ -137,6 +173,8 @@ impl VoiceStage {
             marker_pending: None,
             speech: [SpeechSlot::default(); SPEECH_WINDOW],
             speech_head: 0,
+            #[cfg(test)]
+            tap: Vec::new(),
             join: std::array::from_fn(|i| {
                 let x = (i as f32 + 0.5) / JOIN as f32 * std::f32::consts::FRAC_PI_2;
                 (x.sin(), x.cos())
@@ -205,14 +243,21 @@ impl VoiceStage {
                 v.late.fetch_add(1, Ordering::Relaxed);
                 return pushed;
             }
-            SeqClass::Gap(k) => {
-                v.concealed.fetch_add(u64::from(k), Ordering::Relaxed);
+            SeqClass::Gap(k) if self.output.slots() > k as usize => {
                 for j in 1..=k {
-                    pushed += self.conceal(j, frame.arrival_time_us);
+                    let ok = self.conceal(j, frame.arrival_time_us);
+                    // Counted when pushed, so a frame ring B dropped is only in `ring_full`.
+                    self.stats
+                        .voice
+                        .concealed
+                        .fetch_add(ok as u64, Ordering::Relaxed);
+                    pushed += ok;
                 }
                 after_conceal = Some(fade(k).1);
             }
-            SeqClass::LongGap => {
+            // A short gap that ring B has no room to conceal (a backlog after a stall): the
+            // concealment would be computed only to be dropped, so it is a long gap instead.
+            SeqClass::Gap(_) | SeqClass::LongGap => {
                 v.gap_resets.fetch_add(1, Ordering::Relaxed);
                 self.chain.reset_session();
             }
@@ -262,26 +307,16 @@ impl VoiceStage {
         self.push(out)
     }
 
-    /// Equal-power crossfade over the first [`JOIN`] samples of `self.buf` (the incoming
-    /// frame) from the outgoing one's continuation. The outgoing frame ended with
-    /// `last_raw[FRAME - 1] * gain`, so its continuation is `last_raw` reflected about its last
-    /// sample, times `gain`: a point reflection at first (value and slope continue across the
-    /// join), turning into a mirror reflection over [`SLOPE_SAMPLES`] (the amplitude stays that
-    /// of the frame). Repeating a frame from its first sample, or starting a real frame after
-    /// a faded one, would otherwise splice two unrelated samples together (a click).
-    /// Arithmetic on fixed arrays only; the chain's delay is unchanged.
+    /// The join into `self.buf` from the outgoing frame (source `last_raw`, which ended at
+    /// `gain`); see [`join_into`].
     fn crossfade_in(&mut self, gain: f32) {
-        for (i, (b, &(w_in, w_out))) in self.buf.iter_mut().zip(&self.join).enumerate() {
-            let end = self.last_raw[FRAME - 1];
-            let mirror = self.last_raw[FRAME - 2 - i];
-            let odd = (1.0 - i as f32 / SLOPE_SAMPLES as f32).max(0.0);
-            let out = mirror + 2.0 * (end - mirror) * odd;
-            *b = *b * w_in + out * gain * w_out;
-        }
+        join_into(&mut self.buf, &self.last_raw, gain, &self.join);
     }
 
     /// Runs `self.buf` through the chain into `out`'s samples and publishes the chain's gauges.
     fn process_into(&mut self, out: &mut Frame) {
+        #[cfg(test)]
+        self.tap.push((out.seq, self.buf));
         let t0 = Instant::now();
         self.chain.process(&mut self.buf, &mut self.report);
         let saturated = to_i16(&self.buf, &mut out.samples[..FRAME]);
@@ -827,12 +862,12 @@ mod tests {
     }
 
     /// Runs `seqs` of `pcm` (frame `seq` = `pcm[seq * 480..]`) through a fresh stage; returns
-    /// the output samples laid out by seq.
+    /// the output samples and the chain's input samples, both laid out by seq.
     fn through_stage(
         cfg: VoiceConfig,
         pcm: &[i16],
         seqs: impl IntoIterator<Item = u32>,
-    ) -> Vec<i16> {
+    ) -> (Vec<i16>, Vec<f32>) {
         let mut r = rig_with(16, cfg);
         let mut out = vec![0i16; pcm.len()];
         for seq in seqs {
@@ -846,10 +881,15 @@ mod tests {
                 out[at..at + FL].copy_from_slice(o.pcm());
             }
         }
-        out
+        let mut input = vec![0.0f32; pcm.len()];
+        for (seq, buf) in &r.stage.tap {
+            let at = *seq as usize * FL;
+            input[at..at + FL].copy_from_slice(buf);
+        }
+        (out, input)
     }
 
-    /// Frames of speech in the concealment tests (7 s).
+    /// Frames of content in the concealment tests (7 s).
     const CONTENT_FRAMES: usize = 700;
 
     fn frame_dbfs(pcm: &[i16], frame: usize) -> f64 {
@@ -858,15 +898,16 @@ mod tests {
         10.0 * (ms / 32_768f64.powi(2)).log10().max(-30.0)
     }
 
-    /// Three frames to lose in turn, each inside a syllable (it and its neighbours above
-    /// -25 dBFS), at least 600 ms apart, from 3.5 s on: by then the leveler has left its fast
-    /// start, so a loss does not change its whole trajectory (a loss at 1.2 s, during the fast
-    /// start, moved the gain by about 0.1 dB for seconds: -37 dB of peak 2 s later).
-    fn lost_frames(pcm: &[i16]) -> Vec<usize> {
+    /// Three frames to lose in turn, each inside a syllable of the voiced fixture (it and its
+    /// neighbours above -25 dBFS), at least 600 ms apart, from 3.5 s on: by then the leveler
+    /// has left its fast start, so a loss does not change its whole trajectory (a loss at
+    /// 1.2 s, during the fast start, moved the gain by about 0.1 dB for seconds: -37 dB of
+    /// peak 2 s later). Every content type loses these same frames.
+    fn lost_frames(voiced: &[i16]) -> Vec<usize> {
         let mut lost = Vec::new();
         let mut f = 350;
         while lost.len() < 3 && f + 10 < CONTENT_FRAMES {
-            if (f - 1..=f + 1).all(|g| frame_dbfs(pcm, g) > -25.0) {
+            if (f - 1..=f + 1).all(|g| frame_dbfs(voiced, g) > -25.0) {
                 lost.push(f);
                 f += 60;
             } else {
@@ -877,21 +918,97 @@ mod tests {
         lost
     }
 
+    /// White noise high-passed above 3 kHz (4th order), about `rms_dbfs` RMS: fricative-like
+    /// content, where a sample's slope says nothing about the next millisecond.
+    fn hiss(n: usize, seed: u64, rms_dbfs: f64) -> Vec<f64> {
+        let mut rng = Rng::new(seed);
+        let mut hpf = [
+            Biquad::new(Coeffs::highpass(3_000.0, 0.541_2)),
+            Biquad::new(Coeffs::highpass(3_000.0, 1.306_6)),
+        ];
+        let mut x: Vec<f64> = (0..n)
+            .map(|_| {
+                let mut s = (rng.unit() * 2.0 - 1.0) as f32;
+                for b in &mut hpf {
+                    s = b.process(s);
+                }
+                f64::from(s)
+            })
+            .collect();
+        let rms = (x.iter().map(|s| s * s).sum::<f64>() / n as f64).sqrt();
+        let g = 10f64.powf(rms_dbfs / 20.0) / rms.max(1e-12);
+        x.iter_mut().for_each(|s| *s *= g);
+        x
+    }
+
+    fn to_pcm(x: impl Iterator<Item = f64>) -> Vec<i16> {
+        x.map(|s| (s * 32_768.0).round().clamp(-32_768.0, 32_767.0) as i16)
+            .collect()
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Content {
+        /// The dsp fixtures' synthetic voice.
+        Voiced,
+        /// Hiss only, -20 dBFS RMS.
+        Unvoiced,
+        /// The voice with hiss bursts (fricatives) of 120 ms every 300 ms at -24 dBFS, 5 ms
+        /// raised-cosine edges: two of the three lost frames fall inside a burst on a vowel,
+        /// one on the vowel alone.
+        Mixed,
+    }
+
+    fn content(c: Content) -> Vec<i16> {
+        let n = CONTENT_FRAMES * FL;
+        let voice = synth_voice(CONTENT_FRAMES, 1);
+        match c {
+            Content::Voiced => voice,
+            Content::Unvoiced => to_pcm(hiss(n, 7, -20.0).into_iter()),
+            Content::Mixed => {
+                let noise = hiss(n, 7, -24.0);
+                let (period, on, edge) = (30 * FL, 12 * FL, 240usize);
+                let env = |i: usize| {
+                    let p = i % period;
+                    if p >= on {
+                        0.0
+                    } else {
+                        let d = p.min(on - p).min(edge) as f64 / edge as f64;
+                        0.5 * (1.0 - (PI * d).cos())
+                    }
+                };
+                to_pcm(
+                    voice
+                        .iter()
+                        .zip(&noise)
+                        .enumerate()
+                        .map(|(i, (&v, &h))| f64::from(v) / 32_768.0 + h * env(i)),
+                )
+            }
+        }
+    }
+
+    const CONTENTS: [Content; 3] = [Content::Voiced, Content::Unvoiced, Content::Mixed];
+
     struct Divergence {
         /// Largest |gapped - clean| outside the window, dB of the clean output's peak.
         outside_db: f64,
         /// Largest sample-to-sample step of the gapped output in the window (one sample of
         /// margin each side), and of the uninterrupted output anywhere.
         window_step: i32,
-        speech_step: i32,
+        content_step: i32,
+        /// Largest |sample| of the chain's input over every join of the run (the [`JOIN`]
+        /// samples after each boundary: real -> concealed, concealed -> concealed and
+        /// concealed -> real), over the larger peak of the two real frames around the loss
+        /// (`lost - 1` and `lost + run`).
+        join_peak_ratio: f64,
     }
 
-    /// Speech with frame `lost` missing against the same speech uninterrupted (`clean`), both
-    /// through the stage with `cfg`, sample-aligned by seq. The window is the chain's content
-    /// time of the lost frames (`run` from `lost`) and the two frames after them (output samples shifted by the
-    /// chain's delay), plus, with the denoiser in clean mode, the frame before it: RNNoise's
-    /// output for a frame is weighted by the next frame's analysis, so a change reaches back
-    /// one frame.
+    /// `pcm` with `run` frames from `lost` missing against the same content uninterrupted
+    /// (`clean`, the output), both through the stage with `cfg`, sample-aligned by seq. The
+    /// window is the chain's content time of the lost frames and the two frames after them
+    /// (output samples shifted by the chain's delay), plus, with the denoiser in clean mode,
+    /// the frame before them: RNNoise's output for a frame is weighted by the next frame's
+    /// analysis, so a change reaches back one frame.
     fn divergence(
         cfg: VoiceConfig,
         pcm: &[i16],
@@ -899,7 +1016,7 @@ mod tests {
         lost: usize,
         run: usize,
     ) -> Divergence {
-        let gapped = through_stage(
+        let (gapped, input) = through_stage(
             cfg,
             pcm,
             (0..CONTENT_FRAMES as u32).filter(|&s| !(lost..lost + run).contains(&(s as usize))),
@@ -907,7 +1024,8 @@ mod tests {
         let delay = VoiceChain::new(cfg).latency_samples();
         let before = usize::from(cfg.denoise && !cfg.less_delay);
         let window = (lost - before) * FL + delay..(lost + run + 2) * FL + delay;
-        let peak = f64::from(clean.iter().map(|&s| i32::from(s).abs()).max().unwrap_or(1));
+        let abs_max = |x: &[i16]| x.iter().map(|&s| i32::from(s).abs()).max().unwrap_or(0);
+        let peak = f64::from(abs_max(clean).max(1));
         let outside = clean
             .iter()
             .zip(&gapped)
@@ -922,10 +1040,16 @@ mod tests {
                 .max()
                 .unwrap_or(0)
         };
+        let frame_peak = |f: usize| f64::from(abs_max(&pcm[f * FL..(f + 1) * FL])) / 32_768.0;
+        let around = frame_peak(lost - 1).max(frame_peak(lost + run));
+        let join_peak = (lost..=lost + run)
+            .flat_map(|f| &input[f * FL..f * FL + JOIN])
+            .fold(0.0f64, |m, &s| m.max(f64::from(s.abs())));
         Divergence {
             outside_db: 20.0 * (f64::from(outside.max(1)) / peak).log10(),
             window_step: step(&gapped[window.start - 1..window.end + 1]),
-            speech_step: step(clean),
+            content_step: step(clean),
+            join_peak_ratio: join_peak / around.max(1e-9),
         }
     }
 
@@ -945,57 +1069,118 @@ mod tests {
     }
 
     /// §7 "Concealment content", the -40 dB half: a lost frame is one artefact, confined to the
-    /// window of [`divergence`]; outside it the outputs differ by at most -40 dB of the speech
-    /// peak. Prints the largest difference outside the window.
+    /// window of [`divergence`]; outside it the outputs differ by at most -40 dB of the peak.
+    /// Asserted on speech (the voiced fixture, the ruled scope); printed for the unvoiced and
+    /// mixed content, where the chain's own reaction to a concealed hiss reaches further (see
+    /// the task report). Prints the worst value and the margin.
     #[test]
     fn concealment_content() {
-        let pcm = synth_voice(CONTENT_FRAMES, 1);
-        let lost_frames = lost_frames(&pcm);
-        for cfg in modes() {
-            let clean = through_stage(cfg, &pcm, 0..CONTENT_FRAMES as u32);
-            for &lost in &lost_frames {
-                let d = divergence(cfg, &pcm, &clean, lost, 1);
-                println!(
-                    "concealment (less_delay {}, denoise {}, frame {lost}): largest |delta| \
-                     outside the window {:.1} dB of peak",
-                    cfg.less_delay, cfg.denoise, d.outside_db
-                );
-                assert!(
-                    d.outside_db <= -40.0,
-                    "{cfg:?} frame {lost}: {:.1} dB",
-                    d.outside_db
-                );
+        let lost_frames = lost_frames(&content(Content::Voiced));
+        for c in CONTENTS {
+            let pcm = content(c);
+            let mut worst = f64::NEG_INFINITY;
+            for cfg in modes() {
+                let (clean, _) = through_stage(cfg, &pcm, 0..CONTENT_FRAMES as u32);
+                for &lost in &lost_frames {
+                    let d = divergence(cfg, &pcm, &clean, lost, 1);
+                    println!(
+                        "concealment ({c:?}, less_delay {}, denoise {}, frame {lost}): largest \
+                         |delta| outside the window {:.1} dB of peak",
+                        cfg.less_delay, cfg.denoise, d.outside_db
+                    );
+                    worst = worst.max(d.outside_db);
+                }
+            }
+            println!(
+                "concealment ({c:?}): worst {worst:.1} dB outside the window, margin {:.1} dB",
+                -40.0 - worst
+            );
+            if c == Content::Voiced {
+                assert!(worst <= -40.0, "{worst:.1} dB");
             }
         }
     }
 
-    /// §7 "Concealment content", the step half: no step in the window larger than the speech's
-    /// own largest step, for runs of 1, 3 and 5 lost frames. The equal-power crossfades at the
-    /// joins of the concealment run ([`JOIN`] samples) keep the repeated frame from splicing
-    /// its end onto its start and the real frame from starting against the faded run.
-    /// Prints the largest step in the window as a multiple of the speech's own.
+    /// §7 "Concealment content", the step half, and the joins' level, for runs of 1, 3 and 5
+    /// lost frames, on every content type and mode:
+    /// - no step in the window of the output larger than the uninterrupted output's own
+    ///   largest step;
+    /// - no sample of the chain's input in a join larger than the larger peak of the two real
+    ///   frames around the loss (`join_peak_ratio` <= 1.0).
+    ///
+    /// Prints the worst step multiple and join peak ratio per content type.
     #[test]
-    fn concealment_has_no_step_beyond_the_speech() {
-        let pcm = synth_voice(CONTENT_FRAMES, 1);
-        let lost_frames = lost_frames(&pcm);
-        let mut worst = 0.0f64;
-        for cfg in modes() {
-            let clean = through_stage(cfg, &pcm, 0..CONTENT_FRAMES as u32);
-            for &lost in &lost_frames {
-                for run in [1, 3, 5] {
-                    let d = divergence(cfg, &pcm, &clean, lost, run);
-                    let multiple = f64::from(d.window_step) / f64::from(d.speech_step);
-                    println!(
-                        "concealment step (less_delay {}, denoise {}, frame {lost}, run {run}): \
-                         {} vs speech {} = {multiple:.2}x",
-                        cfg.less_delay, cfg.denoise, d.window_step, d.speech_step
-                    );
-                    worst = worst.max(multiple);
+    fn concealment_has_no_step_or_peak_beyond_the_content() {
+        let lost_frames = lost_frames(&content(Content::Voiced));
+        let mut failures = Vec::new();
+        for c in CONTENTS {
+            let pcm = content(c);
+            let (mut step, mut peak) = (0.0f64, 0.0f64);
+            for cfg in modes() {
+                let (clean, _) = through_stage(cfg, &pcm, 0..CONTENT_FRAMES as u32);
+                for &lost in &lost_frames {
+                    for run in [1, 3, 5] {
+                        let d = divergence(cfg, &pcm, &clean, lost, run);
+                        let multiple = f64::from(d.window_step) / f64::from(d.content_step.max(1));
+                        step = step.max(multiple);
+                        peak = peak.max(d.join_peak_ratio);
+                        if multiple > 1.0 || d.join_peak_ratio > 1.0 {
+                            failures.push((c, cfg.less_delay, cfg.denoise, lost, run));
+                        }
+                    }
                 }
             }
+            println!("concealment joins ({c:?}): step {step:.2}x, join peak ratio {peak:.2}x");
         }
-        println!("concealment step: largest multiple of the speech's own step {worst:.2}x");
-        assert!(worst <= 1.0, "{worst:.2}x the speech's largest step");
+        assert!(
+            failures.is_empty(),
+            "over the step or peak bound: {failures:?}"
+        );
+    }
+
+    /// The concealment source before the chain: frame 1 carries the last frame's content
+    /// (fading from 1 to 0.5), frame 2 is quieter (0.5 to 0), frame 3 on is silent, and the
+    /// join keeps the frame's start continuous with the outgoing end.
+    #[test]
+    fn concealment_frames_fade_out() {
+        let mut r = rig(16);
+        let tone = frame(3);
+        let mut raw = [0.0f32; FRAME];
+        from_i16(&tone.samples[..FRAME], &mut raw);
+        r.stage.last_raw = raw;
+        let rms = |x: &[f32]| (x.iter().map(|s| s * s).sum::<f32>() / x.len() as f32).sqrt();
+        let mut energy = Vec::new();
+        for j in 1..=3 {
+            let (start, end) = fade(j);
+            for (i, (b, &x)) in r.stage.buf.iter_mut().zip(&raw).enumerate() {
+                *b = x * (start + (end - start) * (i as f32 / FRAME as f32));
+            }
+            r.stage.crossfade_in(start);
+            energy.push(rms(&r.stage.buf) / rms(&raw));
+            if j == 1 {
+                let jump = (r.stage.buf[0] - raw[FRAME - 1]).abs();
+                let own = raw
+                    .windows(2)
+                    .map(|w| (w[1] - w[0]).abs())
+                    .fold(0.0, f32::max);
+                assert!(jump <= own, "join step {jump} vs the frame's own {own}");
+            }
+        }
+        assert!((0.65..0.9).contains(&energy[0]), "{energy:?}");
+        assert!((0.15..0.45).contains(&energy[1]), "{energy:?}");
+        assert_eq!(energy[2], 0.0, "{energy:?}");
+    }
+
+    /// Ring B without room for a short gap's concealment: a long gap instead (no frames
+    /// computed only to be dropped), and nothing counted as concealed.
+    #[test]
+    fn gap_without_room_in_ring_b_is_a_long_gap() {
+        let mut r = rig(4);
+        feed(&mut r, 0..3);
+        assert_eq!(feed(&mut r, [5]), 1, "only the real frame fits");
+        assert_eq!(count(&r.stats.voice.concealed), 0);
+        assert_eq!(count(&r.stats.voice.gap_resets), 1);
+        assert_eq!(count(&r.stats.ring_full), 0);
     }
 
     // ---- Through the receiver (NetSide -> ring A -> stage -> ring B -> AudioSide) ----
@@ -1174,6 +1359,11 @@ mod tests {
             }
             totals.push((stats.total.snapshot(), count(&stats.voice.delay_us)));
         }
+        assert!(
+            totals[0].0.count > 50,
+            "method A recorded: {:?}",
+            totals[0].0
+        );
         assert_eq!(totals[0].1, 0);
         assert_eq!(totals[1].1, 11_000);
         assert_eq!(totals[2].1, 1_000);
