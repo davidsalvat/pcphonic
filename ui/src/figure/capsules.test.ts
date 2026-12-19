@@ -3,6 +3,8 @@ import {
   type BoneSample,
   type Capsule,
   ISLAND_BUMP_M,
+  type Push,
+  RETRY_FRAMES,
   SKIN_M,
   fitCapsules,
   phonePoints,
@@ -13,6 +15,9 @@ import { fromAxisAngle, mul, type Quat, rotate, type Vec3 } from "./orient";
 import { type PhoneBox, phoneBox } from "./phone";
 
 const IDENTITY: Quat = [1, 0, 0, 0];
+/** Contact evaluations allowed for a wedged call with a warm start, and a hopeless one. */
+const WARM_WEDGE_MAX = 300;
+const NO_EXIT_MAX = 10;
 
 const sub = (a: Vec3, b: Vec3): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 const add = (a: Vec3, b: Vec3): Vec3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
@@ -315,35 +320,31 @@ describe("pushOut", () => {
     return { p: [x, 1.2, (0.0005 * k) / 200], q: fromAxisAngle([0, 1, 0], ang) };
   }
 
-  const median = (xs: number[]) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)];
-
   it("wedge_motion_is_continuous", () => {
     let prev: Vec3 | null = null;
-    let prefer: Vec3 | undefined;
+    let prefer: Push | undefined;
     let maxJump = 0;
     for (let k = 0; k <= 200; k++) {
       const pose = wedgeFrame(k);
-      const { t, clear } = pushOut(pts, box, pose, [torso, arm], new Set(), prefer);
-      expect(clear).toBe(true);
-      const at = add(pose.p, t);
+      const out = pushOut(pts, box, pose, [torso, arm], new Set(), prefer);
+      expect(out.clear).toBe(true);
+      const at = add(pose.p, out.t);
       if (prev) maxJump = Math.max(maxJump, len(sub(at, prev)));
       prev = at;
-      prefer = t;
+      prefer = out;
     }
     expect(maxJump).toBeLessThanOrEqual(0.01);
   });
 
   it("wedged_call_with_prefer_is_cheap", () => {
     const pose = wedgeFrame(100);
-    const { t: prefer } = pushOut(pts, box, pose, [torso, arm], new Set());
-    const times: number[] = [];
-    for (let i = 0; i < 15; i++) {
-      const t0 = performance.now();
-      const out = pushOut(pts, box, pose, [torso, arm], new Set(), prefer);
-      times.push(performance.now() - t0);
-      expect(out.clear).toBe(true);
-    }
-    expect(median(times)).toBeLessThan(2);
+    const cold = { evaluations: 0 };
+    const first = pushOut(pts, box, pose, [torso, arm], new Set(), undefined, cold);
+    const warm = { evaluations: 0 };
+    const out = pushOut(pts, box, pose, [torso, arm], new Set(), first, warm);
+    expect(out.clear).toBe(true);
+    expect(warm.evaluations).toBeLessThanOrEqual(WARM_WEDGE_MAX);
+    expect(warm.evaluations).toBeLessThan(cold.evaluations / 4);
   });
 
   it("no_way_out_is_cheap_with_prefer", () => {
@@ -351,14 +352,81 @@ describe("pushOut", () => {
     const pose = { p: [0, 1.2, 0] as Vec3, q: IDENTITY };
     const first = pushOut(pts, box, pose, big, new Set());
     expect(first.clear).toBe(false);
-    const times: number[] = [];
-    for (let i = 0; i < 15; i++) {
-      const t0 = performance.now();
-      const out = pushOut(pts, box, pose, big, new Set(), first.t);
-      times.push(performance.now() - t0);
-      expect(out.clear).toBe(false);
-      expect(len(out.t)).toBeLessThanOrEqual(0.5 + 1e-12);
+    const stats = { evaluations: 0 };
+    const out = pushOut(pts, box, pose, big, new Set(), first, stats);
+    expect(out.clear).toBe(false);
+    expect(len(out.t)).toBeLessThanOrEqual(0.5 + 1e-12);
+    expect(stats.evaluations).toBeLessThanOrEqual(NO_EXIT_MAX);
+  });
+
+  it("prefer_blocked_by_a_new_capsule_finds_the_other_side", () => {
+    const pose = { p: [0.15, 1.2, 0] as Vec3, q: fromAxisAngle([0, 1, 0], Math.PI / 2) };
+    const first = pushOut(pts, box, pose, [torso, arm], new Set());
+    expect(first.clear).toBe(true);
+    const side = Math.sign(first.t[2]);
+    // Sudden: a forearm lands across the previous way out.
+    const fore = cap("fore", [0, 1.2, side * 0.12], [0.3, 1.2, side * 0.12], 0.05);
+    const caps = [torso, arm, fore];
+    const blocked = pushOut(pts, box, pose, caps, new Set(), first);
+    expect(blocked.clear).toBe(true);
+    expect(blocked.t[2] * side).toBeLessThan(0);
+    expect(residual(dense, pose.p, pose.q, blocked.t, caps)).toBeGreaterThanOrEqual(-SKIN_M);
+    // Gradual: the forearm swings in over 20 frames; no frame is left inside.
+    let out = first;
+    for (let k = 0; k <= 120; k++) {
+      const z = side * (0.4 - 0.28 * Math.min(1, k / 20));
+      const swing = cap("fore", [0, 1.2, z], [0.3, 1.2, z], 0.05);
+      out = pushOut(pts, box, pose, [torso, arm, swing], new Set(), out);
+      expect(out.clear).toBe(true);
     }
-    expect(median(times)).toBeLessThan(2);
+  });
+
+  it("stale_no_exit_recovers_when_an_exit_appears", () => {
+    const pose = { p: [0.15, 1.2, 0] as Vec3, q: fromAxisAngle([0, 1, 0], Math.PI / 2) };
+    const big = [cap("big", [0, 1.0, 0], [0, 1.4, 0], 0.7)];
+    let out = pushOut(pts, box, pose, big, new Set());
+    out = pushOut(pts, box, pose, big, new Set(), out);
+    expect(out.clear).toBe(false);
+    // The big capsule is gone; only the wedge remains (the natural push cannot solve it).
+    let frames = 0;
+    while (!out.clear && frames <= RETRY_FRAMES + 1) {
+      out = pushOut(pts, box, pose, [torso, arm], new Set(), out);
+      frames++;
+    }
+    expect(out.clear).toBe(true);
+    expect(residual(dense, pose.p, pose.q, out.t, [torso, arm])).toBeGreaterThanOrEqual(-SKIN_M);
+    // A fresh way out, not one dragged along the stale direction.
+    const fresh = pushOut(pts, box, pose, [torso, arm], new Set());
+    expect(len(out.t)).toBeLessThanOrEqual(len(fresh.t) + 0.02);
+  });
+
+  it("wedge_side_switches_when_much_shorter", () => {
+    // The phone slides toward its exit side, so that side keeps getting longer; once the
+    // other side is clearly shorter, the push switches to it.
+    const q = fromAxisAngle([0, 1, 0], Math.PI / 2);
+    let out = pushOut(pts, box, { p: [0.15, 1.2, 0], q }, [torso, arm], new Set());
+    const side = Math.sign(out.t[2]);
+    for (let k = 1; k <= 60; k++) {
+      const pose = { p: [0.15, 1.2, -side * 0.002 * k] as Vec3, q };
+      out = pushOut(pts, box, pose, [torso, arm], new Set(), out);
+      expect(out.clear).toBe(true);
+    }
+    const fresh = pushOut(pts, box, { p: [0.15, 1.2, -side * 0.12], q }, [torso, arm], new Set());
+    expect(len(out.t)).toBeLessThanOrEqual(Math.max(len(fresh.t) + 0.02, len(fresh.t) / 0.7) + 1e-9);
+  });
+
+  it("no_exit_search_is_retried_every_retry_frames", () => {
+    const big = [cap("big", [0, 1.0, 0], [0, 1.4, 0], 0.7)];
+    const pose = { p: [0.15, 1.2, 0] as Vec3, q: IDENTITY };
+    let out = pushOut(pts, box, pose, big, new Set());
+    expect(out).toMatchObject({ clear: false, retryIn: RETRY_FRAMES });
+    const searched: number[] = [];
+    for (let call = 1; call <= 2 * (RETRY_FRAMES + 1); call++) {
+      const stats = { evaluations: 0 };
+      out = pushOut(pts, box, pose, big, new Set(), out, stats);
+      expect(out.clear).toBe(false);
+      if (stats.evaluations > NO_EXIT_MAX) searched.push(call);
+    }
+    expect(searched).toEqual([RETRY_FRAMES + 1, 2 * (RETRY_FRAMES + 1)]);
   });
 });

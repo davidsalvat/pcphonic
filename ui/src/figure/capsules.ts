@@ -55,6 +55,16 @@ export interface Push {
    * within `MAX_PUSH_M` (or the input was not finite): `t` is then the best effort, capped.
    */
   clear: boolean;
+  /**
+   * Only when not clear: how many more calls reuse this result (given back as `prefer`)
+   * before the full way-out search is tried again.
+   */
+  retryIn?: number;
+}
+
+/** Counts the work done by `pushOut` (contact evaluations), for tests and profiling. */
+export interface PushStats {
+  evaluations: number;
 }
 
 /** Bones with fewer dominant vertices than this get no capsule (too little to fit). */
@@ -83,6 +93,8 @@ const WARM_REACH_M = 0.03;
 const WARM_TILT = (5 * Math.PI) / 180;
 /** Iterations of the one-dimensional searches along a capsule's segment. */
 const SEGMENT_ITERATIONS = 40;
+/** After a full search finds no way out, calls that reuse that result before trying again. */
+export const RETRY_FRAMES = 10;
 
 const add = (a: Vec3, b: Vec3): Vec3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
 const sub = (a: Vec3, b: Vec3): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
@@ -213,6 +225,7 @@ interface Phone {
   p: Vec3;
   q: Quat;
   qInv: Quat;
+  stats: PushStats | undefined;
 }
 
 /** A unit vector perpendicular to the unit `u`. */
@@ -306,6 +319,7 @@ function boxContact(ph: Phone, cap: Capsule, centre: Vec3): Contact {
 
 /** The deepest contact of the phone (moved by `t`) with `cap`. */
 function contact(ph: Phone, cap: Capsule, t: Vec3): Contact {
+  if (ph.stats) ph.stats.evaluations++;
   const centre = add(ph.p, t);
   if (len(sub(centre, closestOnSegment(centre, cap.a, cap.b))) > cap.r + SKIN_M + ph.reach) {
     return NONE;
@@ -372,7 +386,8 @@ function searchWayOut(ph: Phone, caps: Capsule[]): Vec3 | null {
  *
  * `points` are the phone's sample points in its own frame (`phonePoints(box)`) and `box` its
  * body (`phoneBox`). `pose` places the phone; capsules of bones in `exclude` (the holding hand)
- * are ignored. `prefer` is the previous frame's `t`, for a steady way out (see below).
+ * are ignored. `prefer` is the previous call's result, given back unchanged every frame, for a
+ * steady way out (see below). `stats`, if given, counts the contact evaluations done.
  *
  * Each capsule's contact is the deepest of the sample points inside it and of its segment
  * against the phone's box (so a thin limb between sample points still counts); a sample point
@@ -381,12 +396,14 @@ function searchWayOut(ph: Phone, caps: Capsule[]): Vec3 | null {
  * time to `SKIN_M` (0.5 mm) outside it.
  *
  * Steadiness with `prefer`: a wedged phone (between two capsules) has several ways out, and
- * the shortest can flip sides with a tiny change of pose. So the previous way out is kept
- * (searched along its direction and slightly tilted ones, `WARM_TILT`) unless the natural
- * push is on the same side or shorter by a clear margin (2 cm or 30 %). Only when that fails
- * is the shortest straight way out searched over directions fixed in the scene. If `prefer`
- * itself was not a way out (no exit within `MAX_PUSH_M` last frame), that search is not
- * repeated: the result is `prefer` again, not clear, so a hopeless frame stays cheap.
+ * the shortest can flip sides with a tiny change of pose. So a previous way out that was clear
+ * is kept (searched along its direction and slightly tilted ones, `WARM_TILT`) unless the
+ * natural push is on the same side, or it or (when wedged) the mirror way out is shorter by a
+ * clear margin (2 cm or 30 %). When the old way out has closed (the body moved across it),
+ * the shortest straight way out is searched over directions fixed in the scene. When that
+ * search found none, the result is not clear and carries `retryIn`: the next `RETRY_FRAMES`
+ * calls given it back reuse it cheaply (unless it now leads out, or the natural push does),
+ * then the search runs again, so an exit that opens far away is still found.
  *
  * With no contact at all the result is exactly zero. The push is capped at `MAX_PUSH_M`;
  * `clear` says whether the pushed phone is outside every capsule. A non-finite pose gives
@@ -398,7 +415,8 @@ export function pushOut(
   pose: BoneTransform,
   caps: Capsule[],
   exclude: Set<string>,
-  prefer?: Vec3,
+  prefer?: Push,
+  stats?: PushStats,
 ): Push {
   if (!finite(pose.p) || !finite(pose.q)) return { t: [0, 0, 0], clear: false };
   const live = caps.filter(
@@ -413,6 +431,7 @@ export function pushOut(
     p: pose.p,
     q: pose.q,
     qInv: conj(pose.q),
+    stats,
   };
 
   // No contact where the phone is: exactly zero, whatever the previous frame did.
@@ -421,24 +440,37 @@ export function pushOut(
   const outside = (t: Vec3) => len(t) <= MAX_PUSH_M + 1e-12 && worst(ph, live, t) <= SKIN_M + 1e-9;
   const resolved = sweeps(ph, live);
   const natural = outside(resolved) ? resolved : null;
-  const warmFrom = prefer && finite(prefer) && len(prefer) > 1e-9 ? prefer : null;
+  const last = prefer && finite(prefer.t) ? prefer : null;
 
-  if (warmFrom) {
+  if (last && last.clear && len(last.t) > 1e-9) {
     // The previous frame's way out, moved as little as possible.
-    if (natural && len(sub(natural, warmFrom)) <= SAME_SIDE_M) return { t: natural, clear: true };
-    const warm = warmWayOut(ph, live, warmFrom);
+    if (natural && len(sub(natural, last.t)) <= SAME_SIDE_M) return { t: natural, clear: true };
+    const warm = warmWayOut(ph, live, last.t);
     if (warm) {
       if (natural && shorterByMargin(natural, warm)) return { t: natural, clear: true };
+      if (!natural) {
+        // Wedged: the mirror way out is the other candidate for the hysteresis.
+        const l = len(last.t);
+        const sMax = Math.min(MAX_PUSH_M, l + WARM_REACH_M);
+        const back = alongRay(ph, live, scale(last.t, -1 / l), l, sMax);
+        if (back && shorterByMargin(back, warm)) return { t: back, clear: true };
+      }
       return { t: warm, clear: true };
     }
     if (natural) return { t: natural, clear: true };
-    // The previous frame had no way out either: keep it, without a new full search.
-    if (!outside(warmFrom)) return capped(ph, live, warmFrom);
+    // The old way out closed: search for a new one below.
   } else if (natural) {
     return { t: natural, clear: true };
+  } else if (last && !last.clear && (last.retryIn ?? 0) > 0) {
+    // No way out last time: reuse that result for a few calls before searching again, unless
+    // it now leads out (the body moved), which calls for a fresh, short way out.
+    const kept = capped(ph, live, last.t);
+    if (!kept.clear) return { ...kept, retryIn: (last.retryIn ?? 1) - 1 };
   }
   const out = searchWayOut(ph, live);
-  return out ? { t: out, clear: true } : capped(ph, live, resolved);
+  if (out) return { t: out, clear: true };
+  const failed = capped(ph, live, resolved);
+  return failed.clear ? failed : { ...failed, retryIn: RETRY_FRAMES };
 }
 
 /** Up to `MAX_SWEEPS` Gauss-Seidel sweeps from no push: each moves out of one capsule. */
