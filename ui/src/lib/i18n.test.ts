@@ -63,7 +63,8 @@ describe("i18n", () => {
   });
 
   it("settings_copy_after_the_device_run", async () => {
-    const { t } = await import("./i18n");
+    const { translate } = await import("./i18n");
+    const t = (key: string) => translate(es as Tree, key);
     expect(t("settings.advanced")).toBe("Opciones avanzadas");
     expect((en as Tree).settings).toMatchObject({ advanced: "Advanced options" });
     // The height only drew the person, and "experts" became "advanced".
@@ -87,7 +88,8 @@ describe("i18n", () => {
   });
 
   it("the_required_strings_exist", async () => {
-    const { t } = await import("./i18n");
+    const { translate } = await import("./i18n");
+    const t = (key: string) => translate(es as Tree, key);
     expect(t("app.name")).toBe("PCphonic");
     expect(t("position.ear")).toBe("En la oreja");
   });
