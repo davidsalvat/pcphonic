@@ -480,6 +480,10 @@ there.
 | Own driver late or not signable | No gamepad | G1 blocks; no ViGEm fallback in a release (retired) |
 | Thermal/battery on the phone during long sessions | Throttling, drops | Thermal API lowers fps/resolution; "save battery" 30 fps |
 | Licensing of encoder paths | — | MF is part of Windows; vendor SDK licences reviewed before a direct NVENC path |
+| TV decoders slower or buffering more than phones; 32-bit TV userlands | TV over budget; build gaps | Per-model measurement; `armeabi-v7a` build; game-mode hint |
+| Play rejects a game-streaming client in the car Games category | No Android Auto | It is an extra (D9); nothing else depends on it |
+| A TV in a shared space shows a game to the wrong people | Privacy | TV cannot start sessions; sessions end with the phone; banner on the PC (§14.5) |
+| Samsung/LG need separate apps and reviews with unproven latency | Cost | Only after measuring (TV2, D6); otherwise recommend a Google TV / Fire TV dongle |
 
 ## 14. The TV as the screen
 
@@ -663,7 +667,20 @@ What PCphonic does on its own, and the few lines that remain for the user (all s
 - [S11] Apollo issue on virtual HID under kernel anti-cheat (community report) — https://github.com/ClassicOldSong/Apollo/issues/1202
 - [S12] Parsec gamepad emulation — https://support.parsec.app/hc/en-us/articles/32381705301908-Setup-Gamepad
 - [S13] GTA V gets BattlEye; Online breaks on Steam Deck; story mode can run without it — https://www.gamingonlinux.com/2024/09/grand-theft-auto-v-gets-battleye-anti-cheat-breaks-online-play-on-steam-deck-linux , https://pcgamer.com/games/grand-theft-auto/gta-online-is-no-longer-compatible-with-steam-deck-thanks-to-its-new-anti-cheat-software-despite-battleye-having-an-opt-in-system-for-this-sort-of-thing
+- [S14] Android for Cars, parked app categories (Video AAOS only, Games AA + AAOS, Browsers AAOS only) — https://developer.android.com/training/cars/parked
+- [S15] Build games for cars (blocked while moving, audio must stop, `appCategory="game"`, Android 15+ phones) — https://developer.android.com/training/cars/parked/games
+- [S16] Build video apps for Android Automotive OS (pause under driving restrictions, audio-while-driving early access only) — https://developer.android.com/training/cars/parked/video
+- [S17] Games category GA, Android Developers Blog, September 2026 — https://android-developers.googleblog.com/2026/09/bring-android-game-to-car-screen.html ; car app quality guidelines — https://developer.android.com/docs/quality-guidelines/car-app-quality
+- [S18] Minimal post-processing API (ALLM + Game content type over HDMI; `isMinimalPostProcessingSupported`), AOSP framework commit (mirror) — https://gerrit.omnirom.org/plugins/gitiles/android_frameworks_base/+/ea9457585a043c3cc2822a1db195375496652fb7%5E%21 ; TV-side ALLM behavior varies by model (Sony support) — https://www.sony.ca/en/electronics/support/articles/00277404
+- [S19] Samsung media specifications (MSE/EME) and Tizen WASM Player (elementary-stream packets) — https://developer.samsung.com/smarttv/develop/specifications/media-specifications.html , https://developer.samsung.com/smarttv/develop/extension-libraries/webassembly/tizen-wasm-player/overview.html
+- [S20] LG webOS TV web engine versions (webOS 24 = Chromium 108, 23 = Chromium 94) — https://webostv.developer.lge.com/develop/specifications/web-api-and-web-engine
+- [S21] webOS TV developer forum on WebRTC (partner-only / failures; community) — https://forum.webostv.developer.lge.com/t/inquiry-regarding-webrtc-support-on-webos-tv/28059 , https://forum.webostv.developer.lge.com/t/webrtc-getusermedia-webos-24/27587
+- [S22] Cast Web Receiver streaming protocols (DASH, HLS, Smooth) and live streaming — https://developers.google.com/cast/docs/mpl/streaming_protocols , https://developers.google.com/cast/docs/web_receiver/live
+- [S23] Cast Connect: launching an Android TV app from a Cast sender — https://developers.google.com/cast/docs/android_tv_receiver/core_features
+- [S24] Miracast latency (no maximum in certification; ~70–120 ms in 2015 tests, dated) — https://en.wikipedia.org/wiki/Miracast , https://www.umpcportal.com/2015/05/casting-and-in-windows-10-greatly-improved-ms-miracast-actiontec-test/
+- [S25] Head units run Android Auto at 30 fps when idle (community project notes) — https://github.com/andreknieriem/open-headunit/wiki/Troubleshooting
 - [D7] `docs/measurements/2026-12-phase3.md`, device run 1 findings.
 
-Not checked against current docs (builder re-checks with context7 before code): Media Foundation low-latency encoder
-properties per vendor, the `windows` crate WGC bindings, the `ndk` crate `MediaCodec` API, quinn datagram scheduling.
+Not checked against current docs (builder re-checks with context7 before code): Google Play "install on device" for
+Google TV, WebTransport `serverCertificateHashes` on TV browsers, vendor low-latency decoder keys, Media Foundation
+low-latency encoder properties per vendor, the `windows` crate WGC bindings, the `ndk` crate `MediaCodec` API, quinn datagram scheduling.
