@@ -102,15 +102,18 @@ const DEG = Math.PI / 180;
 // seen from the screen), thumb along the +X edge pointing to the top. Only where the hand sits
 // along the phone and how far it is turned differ.
 export const GRIP_SPECS: Readonly<Record<GripId, Readonly<GripSpec>>> = {
-  // Upright in front of the face: wrist at the lower right, fingers around the left edge,
-  // the thumb up the right edge.
-  portrait: { edge: -1, along: -0.2, tilt: 40 * DEG, inset: 0.004 },
+  // Upright in front of the face: the phone resting in the palm, wrist below its lower half,
+  // fingers up the back and around the left edge, the thumb up the right edge. Turned this far
+  // the forearm holds it with 25° of supination to spare and the wrist near the middle of its
+  // range, so tilting the phone in a still hand is followed (spec §7).
+  portrait: { edge: -1, along: -0.35, tilt: 70 * DEG, inset: 0.01 },
   // Turned with its top to the left: the hand holds the right end from below, fingers under
   // the lower edge, the thumb along the upper edge toward the middle.
   landscape: { edge: -1, along: -0.3, tilt: 10 * DEG, inset: 0.004 },
-  // Against the right ear: the hand behind the lower half, fingers up and around the front
-  // edge, the thumb along the rear edge.
-  ear: { edge: -1, along: -0.35, tilt: 65 * DEG, inset: 0.01 },
+  // Against the right ear: the hand behind the lower end, fingers up and around the front
+  // edge, the thumb along the rear edge. Low on the phone, so the wrist sits by the jaw and the
+  // elbow is clear of full flexion, out to the side.
+  ear: { edge: -1, along: -0.45, tilt: 70 * DEG, inset: 0.01 },
 };
 
 /** Proportions of a 1.75 m adult; `handForHeight` scales them. */
@@ -290,9 +293,8 @@ const DIP_RATIO = 0.75;
 /** Bones keep this much of their radius clear of the phone (the skin gives a little). */
 const SKIN_GIVE = 0.001;
 
-/** Fits the finger and thumb curls of grip `id` to a hand and a phone. */
-export function fitGrip(hand: HandDims, box: PhoneBox, id: GripId): FingerCurl {
-  const s = GRIP_SPECS[id];
+/** Fits the finger and thumb curls of grip `id` (or of spec `s`) to a hand and a phone. */
+export function fitGrip(hand: HandDims, box: PhoneBox, id: GripId, s: GripSpec = GRIP_SPECS[id]): FingerCurl {
   const phone = placePhone(hand, box, s);
   const toPhone = (x: Vec3) => rotate(conj(phone.q), sub(x, phone.p));
   // How far a bone line enters the phone (with its radius), sampled along each bone.
@@ -361,8 +363,16 @@ export function fitGrips(hand: HandDims, box: PhoneBox): Record<GripId, FingerCu
   return { portrait: fitGrip(hand, box, "portrait"), landscape: fitGrip(hand, box, "landscape"), ear: fitGrip(hand, box, "ear") };
 }
 
-/** The grips of a 1.75 m person's hand on the Xiaomi 14T Pro (the renderer refits per phone). */
-export const grips: Record<GripId, FingerCurl> = fitGrips(handForHeight(REF_HEIGHT_M), XIAOMI_14T_PRO);
+let defaults: Record<GripId, FingerCurl> | null = null;
+
+/**
+ * The grips of a 1.75 m person's hand on the Xiaomi 14T Pro (the renderer refits per phone),
+ * fitted on first use, not when the module loads.
+ */
+export function defaultGrips(): Record<GripId, FingerCurl> {
+  defaults ??= fitGrips(handForHeight(REF_HEIGHT_M), XIAOMI_14T_PRO);
+  return defaults;
+}
 
 /** A grip part way (`t` 0-1) from `a` to `b`: placement and every curl blended continuously. */
 export function blendCurl(a: FingerCurl, b: FingerCurl, t: number): FingerCurl {

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { type ArmPose, armFromAngles, rigForHeight, solveArm, TORSO_BONES } from "./arm";
-import { fromAxisAngle, mul, rotate, type Vec3 } from "./orient";
+import { type ArmPose, armFromAngles, planCurl, rigForHeight, settledPlan, solveArm, TORSO_BONES } from "./arm";
+import { phonePoints, pushOut } from "./capsules";
+import { fromAxisAngle, mul, type Quat, rotate, type Vec3 } from "./orient";
 import {
   chooseReach,
   followReach,
@@ -21,6 +22,10 @@ const add = (a: Vec3, b: Vec3): Vec3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
 const scale = (a: Vec3, s: number): Vec3 => [a[0] * s, a[1] * s, a[2] * s];
 const dot = (a: Vec3, b: Vec3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const len = (a: Vec3) => Math.hypot(a[0], a[1], a[2]);
+const quatAngle = (a: Quat, b: Quat) => {
+  const d = Math.abs(a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3]);
+  return 2 * Math.acos(Math.min(1, d));
+};
 
 function segDist(x: Vec3, a: Vec3, b: Vec3): number {
   const ab = sub(b, a);
@@ -58,11 +63,13 @@ describe("reach", () => {
     const target = chooseReach(rig, start, undefined, gripsFor("hand"));
     let plan = target;
     let prev: ArmPose | undefined;
+    let reachable = true;
+    let tracked = 0;
     const frames = 120; // 2 s at 60 fps
     for (let i = 0; i <= frames; i++) {
       // Roll: about the screen normal (the phone's own Z), 180° over the path.
       const q = mul(start.q, fromAxisAngle([0, 0, 1], (Math.PI * i) / frames));
-      plan = followReach(plan, target, 1 / 60);
+      plan = followReach(rig, plan, target, 1 / 60);
       expect(plan.grip).toBe(target.grip);
       const pose = solveArm(rig, { p: start.p, q }, plan, prev);
       expectWithinLimits(pose);
@@ -73,7 +80,44 @@ describe("reach", () => {
         expect(Math.abs(wrap(pose.swivel - prev.swivel))).toBeLessThanOrEqual(6 * DEG);
         expect(len(sub(pose.elbowP, prev.elbowP))).toBeLessThan(0.02);
       }
+      // While the plan can still hold the phone exactly (a fresh solve has no residual), the
+      // followed arm keeps up with it instead of lagging toward a limit.
+      reachable &&= solveArm(rig, { p: start.p, q }, plan).residual < 1e-6;
+      if (reachable) {
+        expect(pose.residual).toBeLessThanOrEqual(2 * DEG);
+        tracked++;
+      }
       prev = pose;
+    }
+    expect(tracked).toBeGreaterThanOrEqual(12);
+    // The other way round, the joints can follow all of it: the hand really turns with the phone.
+    const first = solveArm(rig, start, target);
+    let last = first;
+    for (let i = 1; i <= 40; i++) {
+      const q = mul(start.q, fromAxisAngle([0, 0, 1], (-20 * DEG * i) / 40));
+      last = solveArm(rig, { p: start.p, q }, target, last);
+      expect(last.residual).toBeLessThanOrEqual(2 * DEG);
+    }
+    expect(quatAngle(first.hand, last.hand)).toBeGreaterThan(18 * DEG);
+  });
+
+  it("small_tilts_are_followed", () => {
+    for (const scene of ["hand", "ear"] as const) {
+      const goal = sceneGoal(rig, scene);
+      const plan = chooseReach(rig, goal, undefined, gripsFor(scene));
+      const rest = solveArm(rig, goal, plan);
+      for (const axis of [[1, 0, 0], [0, 1, 0], [0, 0, 1]] as Vec3[]) {
+        for (const sign of [1, -1]) {
+          // ±20° about each of the phone's axes over 40 frames, one plan, the previous frame given.
+          let pose = rest;
+          for (let i = 1; i <= 40; i++) {
+            const q = mul(goal.q, fromAxisAngle(axis, (sign * 20 * DEG * i) / 40));
+            pose = solveArm(rig, { p: goal.p, q }, plan, pose);
+            expect(pose.residual).toBeLessThanOrEqual(2 * DEG);
+          }
+          expect(quatAngle(rest.hand, pose.hand)).toBeGreaterThan(18 * DEG);
+        }
+      }
     }
   });
 
@@ -84,7 +128,7 @@ describe("reach", () => {
     let prev: ArmPose | undefined;
     for (let i = 0; i <= 120; i++) {
       const q = mul(start.q, fromAxisAngle([0, 1, 0], (Math.PI * i) / 120));
-      plan = followReach(plan, target, 1 / 60);
+      plan = followReach(rig, plan, target, 1 / 60);
       const pose = solveArm(rig, { p: start.p, q }, plan, prev);
       if (prev) {
         for (const k of ANGLES) expect(Math.abs(wrap(pose[k] - prev[k]))).toBeLessThanOrEqual(6 * DEG);
@@ -98,16 +142,80 @@ describe("reach", () => {
     const b = { ...a, swivel: a.swivel + 1.2 };
     let plan = a;
     for (let i = 0; i < 60; i++) {
-      const next = followReach(plan, b, 1 / 60);
+      const next = followReach(rig, plan, b, 1 / 60);
       expect(Math.abs(next.swivel - plan.swivel)).toBeLessThan(6 * DEG);
       plan = next;
     }
     expect(Math.abs(plan.swivel - b.swivel)).toBeLessThan(0.01);
     // A new grip blends in over time, never in one step.
     const c = { ...b, grip: "ear" as const };
-    const first = followReach(plan, c, 1 / 60);
+    const first = followReach(rig, plan, c, 1 / 60);
     expect(first.grip).toBe("ear");
     expect(first.mix).toBeLessThan(0.1);
+  });
+
+  it("third_grip_mid_blend_has_no_jump", () => {
+    for (const third of ["ear", "portrait"] as const) {
+      // Portrait → landscape, a quarter of the way in, then a third grip (or back again).
+      let plan = settledPlan("portrait", 0);
+      const toLandscape = settledPlan("landscape", 0);
+      for (let n = 0; n < 600 && (plan.grip !== "landscape" || !(plan.mix >= 0.26)); n++) {
+        plan = followReach(rig, plan, toLandscape, 1 / 60);
+      }
+      expect(plan.mix).toBeLessThan(0.5);
+      const target = settledPlan(third, 0);
+      let before = planCurl(rig, plan);
+      for (let i = 0; i < 120; i++) {
+        plan = followReach(rig, plan, target, 1 / 60);
+        const now = planCurl(rig, plan);
+        // No more than a normal blend frame (the springs' fastest step is about 7 % of the way).
+        expect(len(sub(now.phone.p, before.phone.p))).toBeLessThan(0.002);
+        expect(quatAngle(now.phone.q, before.phone.q)).toBeLessThan(2 * DEG);
+        before = now;
+      }
+      expect(plan.from).toBeNull();
+      expect(planCurl(rig, plan)).toBe(rig.grips[third]);
+    }
+  });
+
+  it("pocket_phone_sits_in_the_thigh", () => {
+    for (const height of [175, 155, 195]) {
+      const r = rigForHeight(height);
+      const goal = sceneGoal(r, "pocket");
+      const thigh = r.body.find((c) => c.bone === "thigh_r");
+      expect(thigh).toBeDefined();
+      if (!thigh) return;
+      const inThigh = (v: Vec3) => segDist(add(goal.p, rotate(goal.q, v)), thigh.a, thigh.b) < thigh.r;
+      // Mostly inside the leg's envelope (the trousers hide it): two thirds of the sample points
+      // (all but the top edge and the camera island next to it) and 80 % of the phone's volume.
+      const pts = phonePoints(r.phone);
+      expect(pts.filter(inThigh).length / pts.length).toBeGreaterThanOrEqual(2 / 3);
+      const { w, h, d } = r.phone;
+      const grid: Vec3[] = [];
+      for (let i = 0; i <= 6; i++) {
+        for (let j = 0; j <= 16; j++) {
+          for (let k = 0; k <= 2; k++) grid.push([(i / 6 - 0.5) * w, (j / 16 - 0.5) * h, (k / 2 - 0.5) * d]);
+        }
+      }
+      expect(grid.filter(inThigh).length / grid.length).toBeGreaterThanOrEqual(0.8);
+      // Only the top edge shows, at the pocket's opening.
+      for (const v of pts.filter((p) => p[1] >= h / 2 - 1e-9 && p[2] < 0)) expect(inThigh(v)).toBe(false);
+      // Along the thigh, top toward the hip, screen against the leg, inside the leg's width.
+      const axis = sub(thigh.b, thigh.a);
+      const along = dot(rotate(goal.q, [0, 1, 0]), axis) / len(axis);
+      expect(along).toBeLessThan(-Math.cos(20 * DEG));
+      const t = Math.max(0, Math.min(1, dot(sub(goal.p, thigh.a), axis) / dot(axis, axis)));
+      const outward = sub(goal.p, add(thigh.a, scale(axis, t)));
+      expect(dot(rotate(goal.q, [0, 0, 1]), outward) / len(outward)).toBeLessThan(-Math.cos(15 * DEG));
+      for (const c of pts.map((v) => add(goal.p, rotate(goal.q, v)))) {
+        const tc = Math.max(0, Math.min(1, dot(sub(c, thigh.a), axis) / dot(axis, axis)));
+        expect(Math.abs(c[0] - (thigh.a[0] + axis[0] * tc))).toBeLessThan(thigh.r);
+      }
+      // Nothing else is in the way: the collision (without the thigh it is in) barely moves it.
+      const push = pushOut(pts, r.phone, goal, r.body, new Set(["thigh_r"]));
+      expect(push.clear).toBe(true);
+      expect(len(push.t)).toBeLessThan(0.003);
+    }
   });
 
   const SCENES: Scene[] = ["table", "hand", "ear", "pocket"];

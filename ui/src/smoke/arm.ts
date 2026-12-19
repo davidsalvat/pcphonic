@@ -5,6 +5,7 @@
 //   /arm.html?path=table-ear       a key-pose path, sampled (ghosts) and its end
 //   /arm.html?grip=portrait        a grip close up, in the phone's frame
 //   /arm.html?roll=1               the hand goal rolled 0-180° about the screen normal
+//   /arm.html?pocket=1             the phone in the trouser pocket, close up with the thigh
 
 import { type ArmPose, armFromAngles, type ArmRig, type Goal, rigForHeight, solveArm } from "../figure/arm";
 import { FINGERS, type FingerCurl, type GripId, handPoints } from "../figure/grip";
@@ -201,7 +202,16 @@ function main() {
   const path = params.get("path");
   const grip = params.get("grip") as GripId | null;
   const centre: Vec3 = [0.1, 0.95, -0.15];
-  if (scene) {
+  if (params.get("pocket")) {
+    // The thigh drawn see-through, so the part of the phone inside the trousers shows.
+    const goal = sceneGoal(rig, "pocket");
+    const thigh = rig.body.filter((c) => c.bone.startsWith("thigh") || c.bone === "pelvis");
+    const prims: Prim[] = [
+      ...phoneFaces(rig, goal.p, goal.q, "rgba(242,138,60,0.9)"),
+      ...thigh.map((c) => ({ kind: "seg" as const, a: c.a, b: c.b, r: c.r, color: "rgba(159,176,195,0.35)" })),
+    ];
+    render(prims, VIEWS(goal.p, 1400), "pocket: phone along the thigh, top edge out of the opening");
+  } else if (scene) {
     const goal = sceneGoal(rig, scene);
     const plan = chooseReach(rig, goal, undefined, gripsFor(scene));
     const pose = solveArm(rig, goal, plan);
@@ -252,7 +262,7 @@ function main() {
     const prims: Prim[] = [...bodyPrims(rig)];
     for (let i = 0; i <= 120; i++) {
       const q = mul(start.q, fromAxisAngle([0, 0, 1], (Math.PI * i) / 120));
-      plan = followReach(plan, target, 1 / 60);
+      plan = followReach(rig, plan, target, 1 / 60);
       const pose = solveArm(rig, { p: start.p, q }, plan, prev);
       prev = pose;
       if (i % 30 === 0) {

@@ -21,6 +21,7 @@ import {
   type JointAngles,
   LIMITS,
   type ReachPlan,
+  planCurl,
   rigForHeight,
   settledPlan,
   solveArm,
@@ -72,7 +73,8 @@ function frameXY(x: Vec3, y: Vec3): Quat {
  * - `ear`: screen against the right ear, top toward the back of the head, bottom toward the
  *   mouth, 4 mm into the head (the collision lays it on the head).
  * - `table`: flat on the desk, screen up, top away from the person.
- * - `pocket`: in the right front trouser pocket, along the thigh, top edge at the opening.
+ * - `pocket`: in the right front trouser pocket (`ArmRig.pocket`): along the thigh, screen
+ *   against the leg, only the top edge out of the opening.
  * `far` has no person and no arm; it gives the table's goal.
  */
 export function sceneGoal(rig: ArmRig, scene: Scene): Goal {
@@ -80,21 +82,18 @@ export function sceneGoal(rig: ArmRig, scene: Scene): Goal {
   const k = rig.heightM / 1.75;
   switch (scene) {
     case "hand": {
-      const p = add(rig.eye, scale([0.1, -0.24, -0.27], k));
+      const p = add(rig.eye, scale([0.16, -0.21, -0.26], k));
       return { p, q: frameYZ(UP, sub(rig.eye, p)) };
     }
     case "ear": {
-      const a = 50 * DEG;
+      const a = 55 * DEG;
       const top: Vec3 = [0, Math.cos(a), Math.sin(a)];
       const q = frameYZ(top, [-1, 0, 0]);
       const p = add(add(rig.ear, scale(top, -(box.h / 2 - 0.015))), [box.d / 2 - 0.004, 0, 0]);
       return { p, q };
     }
-    case "pocket": {
-      const top = unit([0, 0.15, 1]);
-      const q = frameYZ(top, [0, -1, 0]);
-      return { p: add(rig.pocket, scale(top, -(box.h / 2 - 0.02))), q };
-    }
+    case "pocket":
+      return { p: [...rig.pocket.p], q: [...rig.pocket.q] };
     default: {
       const a = 15 * DEG;
       const q = frameYZ([-Math.sin(a), 0, -Math.cos(a)], UP);
@@ -139,10 +138,29 @@ const W = {
   torso: 400,
   /** Upper arm swung behind the body. */
   behind: 6,
+  /**
+   * Room to move: a joint closer to its limit than `ROOM` (per that room, squared), so a pose
+   * held still can follow the phone tilting either way.
+   */
+  room: 30,
+  /** Rotation of the upper arm about its own axis (per 90°, squared). */
+  humeral: 0.5,
+  /** Elbow in front of the chest rather than out to the side (per 5 cm, squared). */
+  inward: 2,
   /** Continuity with the previous pose: per radian of swivel, and for a different grip. */
   swivel: 0.25,
   grip: 0.3,
 };
+/** How close to each limit a joint can come before `W.room` applies (radians). */
+const ROOM = { twist: 25 * DEG, flex: 25 * DEG, dev: 20 * DEG, elbow: 10 * DEG };
+/**
+ * Added to a reach that brings the elbow up to the shoulder's height (within `HIGH_CLEAR`, the
+ * most the solver allows): any reach with the elbow clearly below is preferred.
+ */
+const ELBOW_HIGH = 1e6;
+const HIGH_CLEAR = 0.01;
+/** How far inside the shoulder (toward the sternum) the elbow sits before `W.inward` applies. */
+const INWARD_CLEAR = 0.04;
 /** The forearm's own thickness kept clear of the torso. */
 const ARM_RADIUS = 0.045;
 
@@ -155,9 +173,16 @@ function segDist(x: Vec3, a: Vec3, b: Vec3): number {
 
 function reachCost(rig: ArmRig, pose: ArmPose, grip: GripId, prev?: ArmPose, prevGrip?: GripId): number {
   const L = LIMITS;
+  const k = rig.heightM / 1.75;
   let c = W.residual * (pose.residual + pose.residual * pose.residual) + W.gap * pose.gap;
   c += W.flex * (pose.flex / L.flex) ** 2 + W.dev * (pose.dev / L.dev) ** 2;
   c += W.twist * (pose.twist / L.twist) ** 2 + W.elev * (pose.elev / L.elev) ** 2;
+  const near = (x: number, lim: number, room: number) => (Math.max(0, Math.abs(x) - (lim - room)) / room) ** 2;
+  c += W.room * (near(pose.twist, L.twist, ROOM.twist) + near(pose.flex, L.flex, ROOM.flex));
+  c += W.room * (near(pose.dev, L.dev, ROOM.dev) + near(pose.elbow, L.elbow, ROOM.elbow));
+  c += W.humeral * (pose.humeral / (90 * DEG)) ** 2;
+  c += W.inward * (Math.max(0, rig.shoulder[0] - INWARD_CLEAR * k - pose.elbowP[0]) / (0.05 * k)) ** 2;
+  if (pose.elbowP[1] > rig.shoulder[1] - HIGH_CLEAR) c += ELBOW_HIGH;
   const rel = (pose.elbowP[1] - rig.shoulder[1]) / rig.upper; // −1 hanging, +1 straight up
   c += W.low * (rel + 1) + W.high * Math.max(0, rel + 0.15);
   const mid = scale(add(pose.elbowP, pose.wristP), 0.5);
@@ -243,22 +268,16 @@ export function chooseReach(
 
 /**
  * Moves `plan` toward `target` over `dt` seconds with critically damped springs (ω = 12
- * rad/s): the swivel the short way round, and a new grip blended in from the current one
- * (`from` → `grip`, `mix` 0 → 1). Going back to the grip being left reverses the blend
- * exactly; a third grip mid-blend starts from whichever of the two dominates.
+ * rad/s): the swivel the short way round, and a new grip blended in (`from` → `grip`, `mix`
+ * 0 → 1). A new grip always starts from where the fingers are, even mid-blend (going back, or
+ * on to a third grip), so the phone never moves in the hand in one frame.
  */
-export function followReach(plan: ReachPlan, target: ReachPlan, dt: number): ReachPlan {
+export function followReach(rig: ArmRig, plan: ReachPlan, target: ReachPlan, dt: number): ReachPlan {
   let { grip, from, mix, mixVel } = plan;
   if (target.grip !== grip) {
-    if (from === target.grip) {
-      from = grip;
-      mix = 1 - mix;
-      mixVel = -mixVel;
-    } else {
-      from = from && mix < 0.5 ? from : grip;
-      mix = 0;
-      mixVel = 0;
-    }
+    from = planCurl(rig, plan);
+    mix = 0;
+    mixVel = 0;
     grip = target.grip;
   }
   const [swivel, swivelVel] = angleSpringStep(plan.swivel, plan.swivelVel, target.swivel, dt);
@@ -292,7 +311,7 @@ const ROUTES: Record<string, KeyName[]> = {
   "hand>ear": ["hand", "ear"],
   "pocket>hand": ["pocket", "pocketLift", "lift", "hand"],
   "pocket>ear": ["pocket", "pocketLift", "lift", "ear"],
-  "pocket>table": ["pocket", "pocketLift", "lift", "table"],
+  "pocket>table": ["pocket", "pocketLift", "table"],
 };
 
 function route(from: KeyName, to: KeyName): KeyName[] {
@@ -322,13 +341,16 @@ function solveKeys(rig: ArmRig): Record<KeyName, { angles: JointAngles; grip: Gr
   put("lift", { p: lift, q: frameYZ(add(UP, [0, 0, -0.4]), sub(rig.eye, lift)) }, "portrait", true);
   put("hand", sceneGoal(rig, "hand"), "portrait", true);
   put("ear", sceneGoal(rig, "ear"), "ear", true);
-  // At the pocket's opening, fingers pointing into it along the thigh, palm toward the leg.
-  const hPocket = frameXY([1, 0.5, 0], unit([-0.1, -0.6, -0.8]));
-  const tip = add(rig.pocket, [0.035 * k, 0.01 * k, 0]);
+  // At the pocket's opening (the phone's top edge), fingers pointing into it along the thigh
+  // over the phone's back, palm toward the leg.
+  const pocket = rig.pocket;
+  const opening = add(pocket.p, rotate(pocket.q, [0, rig.phone.h / 2, 0]));
+  const hPocket = frameXY([1, 0.5, 0], unit([-0.4, -0.75, -0.55]));
+  const tip = add(opening, rotate(pocket.q, [0, -0.02 * k, -(rig.phone.d / 2 + 0.012 * k)]));
   const wPocket = sub(tip, rotate(hPocket, [0, rig.hand.palmLen + 0.05 * k, 0]));
   put("pocket", handAsGoal(rig, wPocket, hPocket, "portrait"), "portrait", false);
   // Out of the pocket, phone in hand above the thigh.
-  const above = add(rig.pocket, scale([-0.02, 0.17, -0.12], k));
+  const above = add(opening, scale([0.05, 0.15, -0.18], k));
   put("pocketLift", { p: above, q: frameYZ([0, 0.3, -1], add(sub(rig.eye, above), [0, 0, 0])) }, "portrait", true);
   return out;
 }
@@ -346,7 +368,8 @@ const CHANNELS = ["elev", "azim", "humeral", "elbow", "twist", "flex", "dev"] as
 /**
  * The arm's way from scene `from` to scene `to` as key poses in joint space, timed by how far
  * the joints move. Desk to ear or hand goes desk → lift → ear/hand; the pocket goes through a
- * lift above the thigh; back is the same way reversed. `far` has no person (a cross-fade): any
+ * lift above the thigh (then straight to the desk, or on through the chest lift to the ear or
+ * hand); back is the same way reversed. `far` has no person (a cross-fade): any
  * path to or from it is the other scene's single key. The same scene gives its single key.
  * Angles that wrap (plane of elevation, humeral rotation) are unwrapped along the path.
  */

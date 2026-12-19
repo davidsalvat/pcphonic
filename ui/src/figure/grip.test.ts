@@ -6,7 +6,7 @@ import {
   type FingerCurl,
   fitGrip,
   GRIP_IDS,
-  grips,
+  defaultGrips,
   handForHeight,
   type HandDims,
   handPoints,
@@ -95,7 +95,7 @@ describe("grip", () => {
       }
     }
     // The ready-made grips: the default hand on the Xiaomi 14T Pro.
-    for (const id of GRIP_IDS) checkGrip(handForHeight(1.75), XIAOMI_14T_PRO, grips[id]);
+    for (const id of GRIP_IDS) checkGrip(handForHeight(1.75), XIAOMI_14T_PRO, defaultGrips()[id]);
   });
 
   it("ear_grip_keeps_phone_on_head", () => {

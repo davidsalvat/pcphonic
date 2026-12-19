@@ -12,7 +12,8 @@
 // Joints and their frames (all world rotations; local axes in brackets):
 // - Upper arm `upper` [Y along the bone, shoulder to elbow; X the elbow's hinge axis; Z = X×Y,
 //   the side the forearm folds toward]. Its direction is given by `elev` (0 hanging straight
-//   down, 90° horizontal, the shoulder's comfort cone is elev ≤ 110°) and `azim` (the plane of
+//   down, 90° horizontal, the shoulder's comfort cone is elev ≤ 110°, and the solver keeps it at
+//   most 90° so the elbow is never above the shoulder) and `azim` (the plane of
 //   elevation: 0 out to the side, 90° straight ahead); `humeral` is its axial rotation measured
 //   from the hanging frame carried along the shortest arc (hanging, humeral 0 folds the forearm
 //   straight forward).
@@ -116,8 +117,11 @@ export interface ArmPose extends JointAngles {
 export interface ReachPlan {
   swivel: number;
   grip: GripId;
-  /** While a new grip blends in: the grip being left, and progress `mix` (0-1). */
-  from: GripId | null;
+  /**
+   * While a new grip blends in: the curl the fingers had when it began (whatever blend they
+   * were in), and progress `mix` (0-1) from it to `grip`.
+   */
+  from: FingerCurl | null;
   mix: number;
   swivelVel: number;
   mixVel: number;
@@ -157,8 +161,12 @@ export interface ArmRig {
   /** The desk top's height and where the phone lies on it (its centre on the surface). */
   deskY: number;
   deskSpot: Vec3;
-  /** The right front trouser pocket's opening (seated: on top of the thigh, by the hip). */
-  pocket: Vec3;
+  /**
+   * The phone in the right front trouser pocket: on the thigh's upper front, along it, screen
+   * against the leg, mostly inside the leg's envelope with only the top edge out of the opening
+   * (the renderer hides what is inside the trousers and leaves the thigh out of the collision).
+   */
+  pocket: Goal;
 }
 
 const REF_HEIGHT_CM = 175;
@@ -180,6 +188,7 @@ export function rigForHeight(heightCm: number, box: PhoneBox = XIAOMI_14T_PRO): 
   const hand = handForHeight(cm / 100);
   const head = { c: v(0, 1.235, -0.02), r: 0.08 * k };
   const deskY = 0.74;
+  const thigh = capsule("thigh_r", v(0.09, 0.54, 0), v(0.1, 0.54, -0.42), 0.075 * k);
   return {
     heightM: cm / 100,
     side: "right",
@@ -195,7 +204,7 @@ export function rigForHeight(heightCm: number, box: PhoneBox = XIAOMI_14T_PRO): 
       capsule("pelvis", v(-0.08, 0.57, 0.02), v(0.08, 0.57, 0.02), 0.11 * k),
       capsule("neck", v(0, 1.05, 0), v(0, 1.13, -0.01), 0.055 * k),
       capsule("head", head.c, head.c, head.r),
-      capsule("thigh_r", v(0.09, 0.54, 0), v(0.1, 0.54, -0.42), 0.075 * k),
+      thigh,
       capsule("thigh_l", v(-0.09, 0.54, 0), v(-0.1, 0.54, -0.42), 0.075 * k),
     ],
     head,
@@ -203,8 +212,28 @@ export function rigForHeight(heightCm: number, box: PhoneBox = XIAOMI_14T_PRO): 
     ear: v(0.08, 1.23, -0.01),
     deskY,
     deskSpot: [0.24 * k, deskY, -0.42 * k],
-    pocket: v(0.15, 0.6, -0.13),
+    pocket: pocketPose(thigh, box),
   };
+}
+
+/**
+ * The phone in the front pocket of a thigh capsule: 22 cm (scaled) down the thigh from the hip,
+ * 20° to the outside of its top, its top edge toward the hip and raised 12° out of the leg, its
+ * back 14 mm under the envelope's surface. Two thirds of it (all but the top edge and the camera
+ * island beside it) are inside the leg's envelope.
+ */
+function pocketPose(thigh: Capsule, box: PhoneBox): Goal {
+  const k = thigh.r / 0.075;
+  const t = unit(sub(thigh.b, thigh.a));
+  const side = 20 * DEG;
+  const lift = 12 * DEG;
+  const out0: Vec3 = [Math.sin(side), Math.cos(side), 0];
+  const n = unit(sub(out0, scale(t, dot(out0, t))));
+  const y = unit(add(scale(t, -Math.cos(lift)), scale(n, Math.sin(lift))));
+  const z = unit(sub(scale(n, -1), scale(y, -dot(n, y))));
+  const q = fromBasis(cross(y, z), y, z);
+  const p = add(add(thigh.a, scale(t, 0.22 * k)), scale(n, thigh.r - 0.0138 - box.d / 2));
+  return { p, q };
 }
 
 const UP: Vec3 = [0, 1, 0];
@@ -213,8 +242,13 @@ const DOWN: Vec3 = [0, -1, 0];
 const SWIVEL_REF: Vec3 = unit([0.35, -1, 0.25]);
 /** The upper arm's frame hanging straight down: hinge along +X, the forearm folding to −Z. */
 const U_HANG: Quat = fromBasis([1, 0, 0], [0, -1, 0], [0, 0, -1]);
-/** A hair inside the cone, so rounding never reports more than the limit. */
-const ELEV_SOLVE = LIMITS.elev - 1e-7;
+/**
+ * The elevation the solver allows: the elbow at most at the shoulder's height (90°), inside the
+ * 110° comfort cone. An elbow above the shoulder reads as a dislocated arm (spec §7, defect 4),
+ * so a goal that would need it is reached short (`gap`) instead. A hair inside, so rounding
+ * never reports more.
+ */
+const ELEV_SOLVE = Math.min(LIMITS.elev, 90 * DEG) - 1e-7;
 /** Shortest shoulder–wrist distance allowed, a hair inside the 150° elbow. */
 const ELBOW_SOLVE = LIMITS.elbow - 1e-7;
 
@@ -226,8 +260,8 @@ export function swingFrom(flex: number, dev: number): Quat {
 /** The grip in use for a plan (blended while a new grip comes in). */
 export function planCurl(rig: ArmRig, plan: ReachPlan): FingerCurl {
   const to = rig.grips[plan.grip];
-  if (!plan.from || plan.from === plan.grip || plan.mix >= 1) return to;
-  return blendCurl(rig.grips[plan.from], to, clamp(plan.mix, 0, 1));
+  if (!plan.from || plan.mix >= 1) return to;
+  return blendCurl(plan.from, to, clamp(plan.mix, 0, 1));
 }
 
 /** Elevation, plane and humeral rotation of an upper-arm frame. */
@@ -248,7 +282,15 @@ function swivelOf(S: Vec3, E: Vec3, W: Vec3): number {
   return Math.atan2(dot(e, u[1]), dot(e, u[0]));
 }
 
-/** The swivel's basis around `dir`: u (swivel 0) and v = dir × u (swivel 90°). */
+/**
+ * The swivel's basis around `dir`: u (swivel 0) and v = dir × u (swivel 90°).
+ *
+ * Singular where `dir` is parallel to `SWIVEL_REF` (the wrist straight down, out and back from
+ * the shoulder, behind the hip): the reference has no part across `dir` there, the fallback
+ * `dir × Z` takes over and swivel 0 turns by up to 180° across that direction. No scene, key
+ * pose or path puts the wrist there (it would be behind the seat), so the swivel stays
+ * continuous wherever the arm goes; a goal that crosses it would see the elbow flip.
+ */
 function swivelBasis(dir: Vec3): [Vec3, Vec3] {
   let u = sub(SWIVEL_REF, scale(dir, dot(SWIVEL_REF, dir)));
   if (len(u) < 1e-6) u = cross(dir, [0, 0, 1]);
@@ -265,8 +307,36 @@ interface Chain {
   swivel: number;
 }
 
+/** Largest change of the elbow's swivel per frame when the previous frame is given. */
+const SWIVEL_STEP = 4 * DEG;
+
+/**
+ * The swivel allowed by the shoulder cone, whose forbidden range is φ0 ± `half` (`half` 0: no
+ * cone): `swivel` itself when allowed, otherwise the nearest edge. Given the previous frame's
+ * swivel it glides there instead, at most `SWIVEL_STEP` per frame and only the allowed way round
+ * (from the previous swivel, moved to its nearest edge if the range has come over it): the
+ * elbow never jumps across the cone, nor catches up in one frame after it went round.
+ */
+function coneSwivel(phi0: number, half: number, swivel: number, prevSwivel?: number): number {
+  const edge = (s: number) => {
+    const off = wrapAngle(s - phi0);
+    return Math.abs(off) < half ? phi0 + (off < 0 ? -half : half) : s;
+  };
+  const want = edge(swivel);
+  if (prevSwivel === undefined) return want;
+  // Offsets from φ0 in [0, 2π): the allowed range is the interval [half, 2π − half].
+  const pos = (s: number) => {
+    const o = wrapAngle(s - phi0);
+    return o < 0 ? o + 2 * Math.PI : o;
+  };
+  if (half <= 0) return prevSwivel + clamp(wrapAngle(want - prevSwivel), -SWIVEL_STEP, SWIVEL_STEP);
+  const a = clamp(pos(edge(prevSwivel)), half, 2 * Math.PI - half);
+  const b = clamp(pos(want), half, 2 * Math.PI - half);
+  return phi0 + a + clamp(b - a, -SWIVEL_STEP, SWIVEL_STEP);
+}
+
 /** Shoulder and elbow for a wrist goal: two-bone IK with the swivel and the shoulder cone. */
-function solveChain(rig: ArmRig, Wgoal: Vec3, swivel: number): Chain {
+function solveChain(rig: ArmRig, Wgoal: Vec3, swivel: number, prevSwivel?: number): Chain {
   const S = rig.shoulder;
   const l1 = rig.upper;
   const l2 = rig.fore;
@@ -277,8 +347,10 @@ function solveChain(rig: ArmRig, Wgoal: Vec3, swivel: number): Chain {
   const sa = Math.sqrt(1 - ca * ca);
   let [u, v] = swivelBasis(dir);
 
-  // Shoulder cone: the elbow direction's height is A + B·cos(φ − φ0); keep it at or under the
-  // cone's edge by moving the swivel to the nearest allowed angle (continuous in the goal).
+  // Shoulder cone: the elbow direction's height is A + B·cos(φ − φ0); swivels within `half` of
+  // φ0 lift it out of the cone and are moved to the nearest edge. With the previous frame's
+  // swivel the elbow glides (`coneSwivel`): it never crosses that range in one frame, keeps to
+  // the side it was on and goes round the allowed way at a capped rate.
   let phi = swivel;
   const yMax = -Math.cos(ELEV_SOLVE);
   const A = dir[1] * ca;
@@ -290,13 +362,12 @@ function solveChain(rig: ArmRig, Wgoal: Vec3, swivel: number): Chain {
     if (c <= -1) {
       phi = phi0 + Math.PI;
       tooHigh = A - B > yMax;
-    } else if (c < 1) {
-      const gap = Math.acos(c);
-      const off = wrapAngle(phi - phi0);
-      if (Math.abs(off) < gap) phi = phi0 + (off < 0 ? -gap : gap);
+    } else {
+      phi = coneSwivel(phi0, c < 1 ? Math.acos(c) : 0, swivel, prevSwivel);
     }
   } else {
     tooHigh = A > yMax;
+    phi = coneSwivel(0, 0, swivel, prevSwivel);
   }
   let e = add(scale(u, Math.cos(phi)), scale(v, Math.sin(phi)));
   let Ed = add(scale(dir, ca), scale(e, sa));
@@ -432,7 +503,7 @@ export function solveWith(rig: ArmRig, goal: Goal, plan: ReachPlan, prev: ArmPos
   const Hneed = normalize(mul(goal.q, conj(curl.phone.q)));
   const wristFor = (H: Quat) => sub(goal.p, rotate(H, curl.phone.p));
   let H = prev ? prev.hand : Hneed;
-  let chain = solveChain(rig, wristFor(H), plan.swivel);
+  let chain = solveChain(rig, wristFor(H), plan.swivel, prev?.swivel);
   let x: number[] = [0, 0, 0];
   let raw: [number, number, number] = [0, 0, 0];
   const prevX = prev ? [prev.twist, prev.flex, prev.dev] : null;
@@ -443,7 +514,7 @@ export function solveWith(rig: ArmRig, goal: Goal, plan: ReachPlan, prev: ArmPos
     else if (prevX) x = fitWrist(chain.F0, Hneed, prevX, true);
     else x = fitWrist(chain.F0, Hneed, raw, false, coldIters);
     H = handOf(chain.F0, x);
-    if (pass === 0) chain = solveChain(rig, wristFor(H), plan.swivel);
+    if (pass === 0) chain = solveChain(rig, wristFor(H), plan.swivel, prev?.swivel);
   }
   const fore = mul(chain.F0, rotY(x[0]));
   const [elev, azim, humeral] = shoulderAngles(chain.U);
