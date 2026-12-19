@@ -24,5 +24,6 @@ describe("palette", () => {
     expect(token("--figure-fill-2")).toBe(DEFAULT_PALETTE.fill2);
     expect(token("--figure-skin")).toBe(DEFAULT_PALETTE.skin);
     expect(token("--figure-screen")).toBe(DEFAULT_PALETTE.screen);
+    expect(token("--figure-shadow")).toBe(DEFAULT_PALETTE.shadow);
   });
 });

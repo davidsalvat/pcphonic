@@ -65,11 +65,14 @@ export function scriptedPose(script: PoseScript, scene: Position, tMs: number): 
     }
     case "mixed": {
       const c = s % 12;
-      if (c < 4) q = mul(q, tilt());
+      // Continuous throughout (a real phone never jumps): tilts fading in and out, a half roll,
+      // a shake burst while rolling back.
+      const tilted = (k: number) => mul(rotX(20 * DEG * k * Math.sin(s * 2.1)), rotZ(15 * DEG * k * Math.sin(s * 1.3)));
+      if (c < 4) q = mul(q, tilted(Math.sin((Math.PI * c) / 4)));
       else if (c < 8) q = mul(q, rotZ(((c - 4) / 4) * Math.PI));
       else {
         motion = c < 10 ? 1 : 0;
-        q = mul(q, rotZ(Math.PI));
+        q = mul(q, rotZ(((12 - c) / 4) * Math.PI));
       }
       break;
     }

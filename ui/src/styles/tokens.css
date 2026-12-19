@@ -13,11 +13,13 @@
   --warn: #f2c94c;
   --bad: #eb5757;
   --figure: #c9d6e3;
-  /* The figure's flat fills: the room, its tops and seats, the person, the computer's screen. */
+  /* The figure's flat fills: the room, its tops and seats, the person, the computer's screen,
+     and the shadows under the furniture. */
   --figure-fill: #24354a;
   --figure-fill-2: #2c3f56;
   --figure-skin: #2a3d54;
   --figure-screen: #1e2d3f;
+  --figure-shadow: #000000;
   /* A faint lift under a hovered control, and the shadow under a menu that folds out. */
   --hover: rgb(255 255 255 / 0.05);
   --menu-shadow: 0 20px 40px -10px rgb(0 0 0 / 0.6);

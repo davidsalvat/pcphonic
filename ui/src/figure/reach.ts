@@ -323,11 +323,13 @@ export function followReach(rig: ArmRig, plan: ReachPlan, target: ReachPlan, dt:
  */
 const REPLAN = { residual: 20 * DEG, gap: 0.01, holdMs: 300, coolMs: 400, turn: 20 * DEG, better: 0.8 };
 /**
- * The fastest the elbow and the wrist move while following the phone (m/s): where the phone
- * asks for more (a hold it cannot keep, a joint at its limit), the arm catches up over a few
- * frames instead of jumping.
+ * The fastest the elbow and the wrist move while following the phone (m/s), where the solved
+ * arm may jump: for `CAP_MS` after a snap or a new reach, and while the phone asks for a
+ * hold the hand cannot keep (`REPLAN`'s residual or gap). There the arm catches up over a few
+ * frames. Holding the phone, the arm is the solved one: the hand never trails the phone.
  */
 const LIVE_SPEED = { elbow: 1.2, wrist: 1.6 };
+const CAP_MS = 150;
 
 /**
  * The hand following the live phone: the reach chosen when the hold starts, moved by springs
@@ -342,6 +344,8 @@ export class LiveReach {
   replans = 0;
   private badSince: number | null = null;
   private shown: ArmPose | null;
+  /** Until when the arm's speed is capped (after a snap or a new reach). */
+  private capUntil: number;
   private search: { steps: Generator<void, ReachPlan, void>; goal: Goal; pose: ArmPose } | null = null;
   private lookedAt: number;
   /** How far the phone has turned since the last look (radians, summed frame to frame). */
@@ -364,7 +368,9 @@ export class LiveReach {
     initial?: ReachPlan,
     shown?: ArmPose,
   ) {
-    this.shown = shown ?? null;
+    this.shown = shown && finitePose(shown) ? shown : null;
+    if (prev && !finitePose(prev)) prev = undefined;
+    this.capUntil = this.shown ? nowMs + CAP_MS : -1;
     this.plan = initial ?? chooseReach(rig, goal, prev, allowed, prevGrip);
     this.target = this.plan;
     this.lookedAt = nowMs;
@@ -376,11 +382,18 @@ export class LiveReach {
     const t = this.target;
     const settled = this.plan.grip === t.grip && this.plan.swivel === t.swivel && this.plan.from === null && this.plan.swivelVel === 0;
     if (this.prev && !settled) this.plan = followReach(rig, this.plan, t, dt);
-    const solved = solveArm(rig, goal, this.plan, this.prev ?? undefined, dt);
+    // A pose that went bad (it never should) is dropped: the next solve starts afresh.
+    if (this.prev && !finitePose(this.prev)) this.prev = null;
+    let solved = solveArm(rig, goal, this.plan, this.prev ?? undefined, dt);
+    if (!finitePose(solved)) solved = solveArm(rig, goal, this.plan, undefined, dt);
     const from = this.prev ?? this.shown;
     this.shown = null;
-    const pose = from ? limitSpeed(rig, from, solved, dt) : solved;
-    this.prev = pose;
+    const holding = solved.residual <= REPLAN.residual && solved.gap <= REPLAN.gap;
+    // A new reach is capped while the hand moves over to it (and `CAP_MS` at least).
+    const capped = nowMs < this.capUntil || !holding || (this.replans > 0 && !settled);
+    const limited = from && capped ? limitSpeed(rig, from, solved, dt) : solved;
+    const pose = finitePose(limited) ? limited : solved;
+    if (finitePose(pose)) this.prev = pose;
     this.turned += quatTurn(goal.q, this.lastQ);
     this.lastQ = goal.q;
     const bad = solved.residual > REPLAN.residual || solved.gap > REPLAN.gap;
@@ -406,6 +419,7 @@ export class LiveReach {
         if (clearlyBetter(rig, look.goal, this.target, r.value, look.pose)) {
           this.target = r.value;
           this.replans++;
+          this.capUntil = nowMs + CAP_MS;
         }
         break;
       }
@@ -419,11 +433,13 @@ export class LiveReach {
  * with the solver's residual and gap (what the phone asks for, not what is drawn).
  */
 function limitSpeed(rig: ArmRig, prev: ArmPose, next: ArmPose, dt: number): ArmPose {
+  // No time passed (the first frame after a pause): nothing to limit against.
+  if (!(dt > 0)) return next;
   const over = Math.max(
     len(sub(next.elbowP, prev.elbowP)) / (LIVE_SPEED.elbow * dt),
     len(sub(next.wristP, prev.wristP)) / (LIVE_SPEED.wrist * dt),
   );
-  if (over <= 1) return next;
+  if (!Number.isFinite(over) || over <= 1) return next;
   let k = 1 / over;
   let pose = armFromAngles(rig, blendAngles(prev, next, k));
   // The angles move the joints nearly in proportion; once more if not.
@@ -432,11 +448,17 @@ function limitSpeed(rig: ArmRig, prev: ArmPose, next: ArmPose, dt: number): ArmP
       len(sub(pose.elbowP, prev.elbowP)) / (LIVE_SPEED.elbow * dt),
       len(sub(pose.wristP, prev.wristP)) / (LIVE_SPEED.wrist * dt),
     );
-    if (o <= 1) break;
+    if (!Number.isFinite(o) || o <= 1) break;
     k /= o;
     pose = armFromAngles(rig, blendAngles(prev, next, k));
   }
   return { ...pose, residual: next.residual, gap: next.gap };
+}
+
+/** Whether every number of a pose is finite (a NaN must never be carried to the next frame). */
+function finitePose(p: ArmPose): boolean {
+  const n = [p.elev, p.azim, p.humeral, p.elbow, p.twist, p.flex, p.dev, ...p.elbowP, ...p.wristP, ...p.hand];
+  return n.every(Number.isFinite);
 }
 
 /** Joint angles part way (`t` 0-1) from `a` to `b`, the turning ones the short way. */

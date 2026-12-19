@@ -314,6 +314,47 @@ describe("live reach", () => {
     expect(prev.residual).toBeLessThan(10 * DEG);
   });
 
+  const finite = (p: ArmPose) =>
+    [...p.elbowP, ...p.wristP, ...p.hand, p.elev, p.azim, p.humeral, p.elbow, p.twist, p.flex, p.dev].every(Number.isFinite);
+
+  it("a_frame_with_no_time_keeps_a_still_arm", () => {
+    const rig = rigForHeight(175);
+    const goal = sceneGoal(rig, "hand");
+    const live = new LiveReach(rig, goal, gripsFor("hand"), 0);
+    const a = live.step(rig, goal, gripsFor("hand"), 0, 1 / 60);
+    for (let i = 0; i < 3; i++) {
+      const b = live.step(rig, goal, gripsFor("hand"), 16, 0);
+      expect(finite(b)).toBe(true);
+      expect(len(sub(b.wristP, a.wristP))).toBeLessThan(0.002);
+    }
+  });
+
+  it("after_a_pause_the_arm_carries_on", () => {
+    const rig = rigForHeight(175);
+    const goal = sceneGoal(rig, "ear");
+    const live = new LiveReach(rig, goal, gripsFor("ear"), 0);
+    for (let i = 0; i < 30; i++) live.step(rig, goal, gripsFor("ear"), i * 16.7, 1 / 60);
+    // The loop paused (Settings open): the first frame back has dt 0, then the phone moved.
+    live.step(rig, goal, gripsFor("ear"), 5000, 0);
+    const moved = { p: goal.p, q: mul(goal.q, fromAxisAngle([0, 0, 1], 20 * DEG)) };
+    let pose = live.step(rig, moved, gripsFor("ear"), 5016, 1 / 60);
+    for (let i = 2; i < 60; i++) pose = live.step(rig, moved, gripsFor("ear"), 5000 + i * 16.7, 1 / 60);
+    expect(finite(pose)).toBe(true);
+    expect(pose.residual).toBeLessThan(15 * DEG);
+  });
+
+  it("a_broken_pose_handed_on_is_ignored", () => {
+    const rig = rigForHeight(175);
+    const goal = sceneGoal(rig, "hand");
+    const good = new LiveReach(rig, goal, gripsFor("hand"), 0).step(rig, goal, gripsFor("hand"), 0, 1 / 60);
+    const broken: ArmPose = { ...good, elev: Number.NaN, elbowP: [Number.NaN, 0, 0], wristP: [Number.NaN, 0, 0] };
+    const live = new LiveReach(rig, goal, gripsFor("hand"), 0, broken, "portrait", undefined, broken);
+    let pose = live.step(rig, goal, gripsFor("hand"), 16, 1 / 60);
+    for (let i = 2; i < 10; i++) pose = live.step(rig, goal, gripsFor("hand"), i * 16.7, 1 / 60);
+    expect(finite(pose)).toBe(true);
+    expect(pose.residual).toBeLessThan(10 * DEG);
+  });
+
   it("re_plans_at_most_once_while_the_phone_stays_put", () => {
     const rig = rigForHeight(175);
     const rest = sceneGoal(rig, "ear");

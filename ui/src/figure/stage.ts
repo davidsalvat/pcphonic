@@ -126,7 +126,12 @@ export class Stage {
   }
 
   /** Dev only (smoke page): the drawn elbow, wrist and phone; GPU-synchronous timing. */
-  probe(): { elbow: [number, number, number]; wrist: [number, number, number]; phone: [number, number, number] } | null {
+  probe(): {
+    elbow: [number, number, number];
+    wrist: [number, number, number];
+    phone: [number, number, number];
+    holdGap: number;
+  } | null {
     return this.renderer?.probe() ?? null;
   }
 

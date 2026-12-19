@@ -13,6 +13,8 @@ export interface Palette {
   skin: string;
   /** The computer's screen (`--figure-screen`). */
   screen: string;
+  /** The soft shadows under the furniture (`--figure-shadow`, drawn faint). */
+  shadow: string;
 }
 
 export const DEFAULT_PALETTE: Readonly<Palette> = {
@@ -22,6 +24,7 @@ export const DEFAULT_PALETTE: Readonly<Palette> = {
   fill2: "#2c3f56",
   skin: "#2a3d54",
   screen: "#1e2d3f",
+  shadow: "#000000",
 };
 
 const TOKENS: Record<keyof Palette, string> = {
@@ -31,6 +34,7 @@ const TOKENS: Record<keyof Palette, string> = {
   fill2: "--figure-fill-2",
   skin: "--figure-skin",
   screen: "--figure-screen",
+  shadow: "--figure-shadow",
 };
 
 /** The palette as the tokens set it on `el` (each missing one: its default). */

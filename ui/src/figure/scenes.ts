@@ -41,10 +41,10 @@ export interface Room {
 }
 
 
-function shadow(r: number, noEdge: THREE.Object3D[]): THREE.Mesh {
+function shadow(r: number, noEdge: THREE.Object3D[], colour: string): THREE.Mesh {
   const m = new THREE.Mesh(
     new THREE.CircleGeometry(r, 48),
-    new THREE.MeshBasicMaterial({ color: "#000", transparent: true, opacity: 0.16, depthWrite: false }),
+    new THREE.MeshBasicMaterial({ color: new THREE.Color(colour), transparent: true, opacity: 0.16, depthWrite: false }),
   );
   m.rotation.x = -Math.PI / 2;
   noEdge.push(m);
@@ -128,7 +128,7 @@ export function buildRoom(a: Anchors, palette: Palette = DEFAULT_PALETTE): Room 
     table.position.set(hip.x, 0, deskZ);
   }
   desk.add(table);
-  const deskShadow = shadow(0.9, noEdge);
+  const deskShadow = shadow(0.9, noEdge, palette.shadow);
   deskShadow.position.set(hip.x, 0.002, hip.z - 0.35);
   desk.add(deskShadow);
 
@@ -158,7 +158,7 @@ export function buildRoom(a: Anchors, palette: Palette = DEFAULT_PALETTE): Room 
     book.position.set(0.14, nookY + 0.015, -0.13);
     book.rotation.y = 0.3;
     nook.add(book);
-    const sh = shadow(0.4, noEdge);
+    const sh = shadow(0.4, noEdge, palette.shadow);
     sh.position.y = 0.002;
     nook.add(sh);
   }

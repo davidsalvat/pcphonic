@@ -78,8 +78,17 @@
         let before: ReturnType<typeof stage.probe> = null;
         let worst = "";
         let t1 = 0;
+        // The drawn phone away from where the drawn hand holds it: the largest gap (mm) and the
+        // longest run of frames with it over 5 mm (ms).
+        const gap = { max: 0, run: 0, longest: 0 };
         const track = (s: FrameState | null) => {
           const now = stage.probe();
+          if (now) {
+            if (params.has("gaptrace") && now.holdGap > 0.005) worst += ` [${Math.round(t - t1)}ms gap=${(now.holdGap * 1000).toFixed(0)} live=${s?.arm.live.toFixed(2)} pt=${s?.arm.pathT.toFixed(2)}]`;
+            gap.max = Math.max(gap.max, now.holdGap * 1000);
+            gap.run = now.holdGap > 0.005 ? gap.run + FRAME : 0;
+            gap.longest = Math.max(gap.longest, gap.run);
+          }
           if (before && now && s?.personVisible && !s.cut) {
             for (const k of ["elbow", "wrist", "phone"] as const) {
               const d = Math.hypot(now[k][0] - before[k][0], now[k][1] - before[k][1], now[k][2] - before[k][2]);
@@ -96,6 +105,8 @@
         // While settled (after the first second) and over the change.
         for (; t < settle; t += FRAME) {
           feed(t);
+          // `&pause`: the loop paused (Settings open) every 2 s; the next frame has no time.
+          if (params.has("pause") && Math.round(t) % 2000 < FRAME) stage.pause();
           last = stage.frame(t, false);
           if (t >= 1000) track(last);
           else before = stage.probe();
@@ -116,7 +127,7 @@
         last = stage.frame(t);
         const mm = (x: number) => x.toFixed(1);
         readout = last
-          ? `${last.scene} ${last.clip} attach=${last.phoneAttach} alpha=${last.personAlpha.toFixed(2)} pocket-hidden=${stage.pocketHidden.toFixed(2)} max-step-mm elbow=${mm(steps.elbow)} wrist=${mm(steps.wrist)} phone=${mm(steps.phone)} ${worst}`
+          ? `${last.scene} ${last.clip} attach=${last.phoneAttach} alpha=${last.personAlpha.toFixed(2)} pocket-hidden=${stage.pocketHidden.toFixed(2)} max-step-mm elbow=${mm(steps.elbow)} wrist=${mm(steps.wrist)} phone=${mm(steps.phone)} hold-gap-mm=${mm(gap.max)} over-5mm-ms=${Math.round(gap.longest)} ${worst}`
           : "";
         document.title = "figure-ready";
         return;

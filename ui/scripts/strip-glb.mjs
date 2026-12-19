@@ -15,7 +15,6 @@ const KEEP = [
   "Sitting_Talking_Loop",
   "Sitting_Enter",
   "Sitting_Exit",
-  "Idle_Talking_Loop",
 ];
 const DROP_ATTRIBUTES = new Set(["TEXCOORD_0", "TEXCOORD_1"]);
 const MAX_BYTES = 3 * 1024 * 1024;

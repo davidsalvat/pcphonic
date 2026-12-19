@@ -82,6 +82,11 @@ const POCKET_SHOWN = 0.28;
 /** The glow of the pocketed phone, against the one in the hand (the mockup's). */
 const POCKET_GLOW = 0.25;
 const UP_V = new THREE.Vector3(0, 1, 0);
+/**
+ * In the pocket the phone is depth-tested as if this much nearer the camera: the trousers it
+ * pokes through around the lip never cover it, a hand or forearm in front of it still does.
+ */
+const POCKET_PULL_M = 0.025;
 /** How far the chair rolls back, and how far the standing person turns to the right. */
 const CHAIR_BACK = 0.55;
 const STAND_TURN = (-35 * Math.PI) / 180;
@@ -91,7 +96,6 @@ const HOLDING = /(upper_arm|forearm|hand|f_|thumb)[^L]*R$/;
 /** The clips the person plays (the GLB holds only these). */
 export const CLIPS = [
   "Idle_Loop",
-  "Idle_Talking_Loop",
   "Sitting_Idle_Loop",
   "Sitting_Talking_Loop",
   "Sitting_Enter",
@@ -219,9 +223,14 @@ export class FigureRenderer {
   private readonly phoneLines: THREE.LineSegments;
   private readonly lipLine: THREE.LineSegments;
   private pocketDrawn = false;
+  /** How far the phone is drawn nearer the camera than it is (m): see `POCKET_PULL_M`. */
+  private readonly pocketPull = { value: 0 };
 
   private body: Body | null = null;
   private seatedZ = 0;
+  private holdGap = 0;
+  /** The last frame drawn, to draw again when the person changes. */
+  private lastShown: { state: FrameState; glow: number } | null = null;
   /** Share of the pocketed phone's length inside the leg (smoke page, report). */
   pocketHidden = 0;
   private facing = 0;
@@ -322,7 +331,7 @@ export class FigureRenderer {
     );
     this.glow.renderOrder = 1;
     this.glow.scale.set(0.38, 0.38, 1);
-    const lineMat = () => new THREE.LineBasicMaterial({ color: new THREE.Color(lineColour), depthTest: false, transparent: true });
+    const lineMat = () => new THREE.LineBasicMaterial({ color: new THREE.Color(lineColour), transparent: true });
     this.phoneLines = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.BoxGeometry(1, 1, 1)), lineMat());
     (this.phoneLines.material as THREE.LineBasicMaterial).clippingPlanes = [this.lip];
     this.lipLine = new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(-0.5, 0, 0), new THREE.Vector3(0.5, 0, 0)]), lineMat());
@@ -330,6 +339,7 @@ export class FigureRenderer {
     this.gl.localClippingEnabled = true;
     this.lip.set(UP_V, 1e6);
     for (const m of [this.phoneBody, this.phoneIsland, this.phoneScreen]) (m.material as THREE.MeshBasicMaterial).clippingPlanes = [this.lip];
+    for (const m of [this.phoneBody, this.phoneIsland, this.phoneScreen, this.phoneLines, this.lipLine]) pullToCamera(m.material as THREE.Material, this.pocketPull);
     this.phone.add(this.phoneBody, this.phoneIsland, this.phoneScreen, this.glow, this.phoneLines, this.lipLine);
     this.scene.add(this.phone);
 
@@ -496,10 +506,14 @@ export class FigureRenderer {
     this.setPhoneSize(box);
     // The key poses are solved once per person: now, not in the first frame of a change.
     keyPath("table", "hand", rig);
-    // One unseen frame (the GPU's first draw of the skinned person is slow), drawn over by the
-    // first real one.
-    this.canvas.style.opacity = "0";
-    this.draw(1);
+    // Drawn now (the GPU's first draw of the skinned person is slow, so not in a frame of a
+    // change): the frame on screen again, with this person; before any frame, one unseen draw
+    // (the canvas is hidden until the first frame sets its opacity).
+    if (this.lastShown) this.render(this.lastShown.state, this.nowMs, 0, this.lastShown.glow);
+    else {
+      this.canvas.style.opacity = "0";
+      this.draw(1);
+    }
   }
 
   /** Path length between two scenes for this person (seconds), for the director. */
@@ -652,9 +666,9 @@ export class FigureRenderer {
   private setPocketDrawing(on: boolean): void {
     if (this.pocketDrawn === on) return;
     this.pocketDrawn = on;
-    // Depth testing is render state (no shader rebuild); the cut is always there, out of the
-    // way unless pocketed, so the shaders never change mid-run.
-    for (const m of [this.phoneBody, this.phoneIsland, this.phoneScreen]) (m.material as THREE.MeshBasicMaterial).depthTest = !on;
+    // The cut and the pull toward the camera are always in the shaders (so they never change
+    // mid-run), out of the way unless pocketed.
+    this.pocketPull.value = on ? POCKET_PULL_M : 0;
     if (!on) this.lip.set(UP_V, 1e6);
     this.phoneLines.visible = this.lipLine.visible = on;
   }
@@ -679,6 +693,7 @@ export class FigureRenderer {
   render(state: FrameState, nowMs: number, dt: number, glow = 1, draw = true): void {
     const body = this.body;
     if (!body) return;
+    if (draw) this.lastShown = { state, glow };
     const t0 = performance.now();
     this.nowMs = nowMs;
     const step = Math.min(0.1, Math.max(0, dt));
@@ -729,6 +744,13 @@ export class FigureRenderer {
     }
 
     this.placePhone(body, state, pose, liveGoal);
+    // How far the drawn phone is from where the drawn hand holds it (smoke page, report).
+    // Only while the live hold drives both (`arm.live` > 0): on a key-pose path the phone is
+    // carried where the hand took it, not at the grip's place.
+    this.holdGap =
+      state.phoneAttach === "hand" && pose && state.personVisible && state.arm.live > 0
+        ? len3(sub(add(pose.wristP, rotate(pose.hand, curl.phone.p)), this.phonePose.p))
+        : 0;
     this.lastAttach = state.phoneAttach;
     this.phone.visible = state.phoneVisible;
     // No glow through the trousers: in the pocket the phone shows only by its top edge.
@@ -994,8 +1016,9 @@ export class FigureRenderer {
   syncTiming = false;
 
   /** Dev only (smoke page): where the drawn elbow, wrist and phone are now. */
-  probe(): { elbow: Vec3; wrist: Vec3; phone: Vec3 } {
+  probe(): { elbow: Vec3; wrist: Vec3; phone: Vec3; holdGap: number } {
     return {
+      holdGap: this.holdGap,
       elbow: fv(this.need(B.foreR).getWorldPosition(new THREE.Vector3())),
       wrist: fv(this.need(B.handR).getWorldPosition(new THREE.Vector3())),
       phone: fv(this.phone.position),
@@ -1077,6 +1100,23 @@ export class FigureRenderer {
 }
 
 // ---- helpers ------------------------------------------------------------------------------
+
+/**
+ * Moves a material's depth (only) `pull.value` metres toward the camera along the view ray:
+ * the drawing lands on the same pixels, the clip planes see the real position.
+ */
+function pullToCamera(mat: THREE.Material, pull: { value: number }): void {
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uPull = pull;
+    shader.vertexShader = shader.vertexShader
+      .replace("void main() {", "uniform float uPull;\nvoid main() {")
+      .replace(
+        "#include <clipping_planes_vertex>",
+        "#include <clipping_planes_vertex>\n\tmvPosition.xyz += normalize( - mvPosition.xyz ) * uPull;\n\tgl_Position = projectionMatrix * mvPosition;",
+      );
+  };
+  mat.customProgramCacheKey = () => "pull-to-camera";
+}
 
 /** Frees the GPU side of everything under `root`: geometries, materials and their textures. */
 function disposeTree(root: THREE.Object3D): void {
