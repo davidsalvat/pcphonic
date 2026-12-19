@@ -512,13 +512,11 @@
     text-decoration: underline;
   }
 
-  /* The focus mark is a thick underline under the ink (after :hover, so it wins): a ring
-     around the button would reach past the column, where the ink already touches its edge. */
+  /* The focus ring (base.css: 2 px --accent) drawn 4 px inside the padded box: it hugs the
+     ink, and where the ink touches the column edge only the ring's own 2 px reach past it,
+     into the gutter. */
   .text:focus-visible {
-    outline-style: none;
-    text-decoration-line: underline;
-    text-decoration-thickness: 2px;
-    text-underline-offset: 4px;
+    outline-offset: -4px;
   }
 
   /* Ink to ink: 18 px from the question to "Sí", 22 px from "Sí" to "No" ("No" keeps its

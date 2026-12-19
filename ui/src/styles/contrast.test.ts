@@ -50,7 +50,7 @@ describe("contrast", () => {
   });
 
   it("focus_marks_stand_out_from_the_background", () => {
-    // Focus rings and the text buttons' focus underline are --accent on the page (3:1).
+    // Focus rings are --accent on the page (3:1).
     expect(ratio(token("accent"), token("bg"))).toBeGreaterThanOrEqual(3);
   });
 

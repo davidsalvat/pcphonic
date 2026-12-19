@@ -366,19 +366,19 @@ describe("Settings", () => {
       .filter((r): r is CSSStyleRule => r instanceof CSSStyleRule && re.test(r.selectorText));
 
   /* Known defect: the text buttons' focus ring was drawn on their padded box, which reaches
-     4 px past the column so the ink can sit on the edge, and stuck out of the column. The
-     ink stays on the edge; the focus mark is drawn under the ink (thick accent underline), so
-     nothing reaches past the column. "‹ Volver" keeps a ring, on its own box (the header
-     strip's room), not 2 px outside it. */
+     4 px past the column so the ink can sit on the edge, and stuck out 4 px. The ink stays on
+     the edge; the ring is drawn 4 px inside that box, so it hugs the ink and overhangs the
+     column by its own 2 px only (the gutter has room; only on keyboard focus). An underline
+     was tried and read as "chosen" (the segmented control's mark). "‹ Volver" keeps its
+     ring on its own box (the header strip's room), not 2 px outside it. */
   it("focus_marks_stay_inside_the_column", () => {
     setup();
     const text = rules(/^\.text(\.svelte-[\w-]+)?:focus-visible$/);
     expect(text).toHaveLength(1);
     const s = text[0].style;
-    expect(s.getPropertyValue("outline-style")).toBe("none");
-    expect(s.getPropertyValue("text-decoration-line")).toBe("underline");
-    expect(s.getPropertyValue("text-decoration-thickness")).toBe("2px");
-    expect(s.getPropertyValue("text-underline-offset")).toBe("4px");
+    expect(s.getPropertyValue("outline-style")).not.toBe("none");
+    expect(s.getPropertyValue("outline-offset")).toBe("-4px");
+    expect(s.getPropertyValue("text-decoration-line")).toBe("");
     const back = rules(/^\.back(\.svelte-[\w-]+)?:focus-visible$/);
     expect(back).toHaveLength(1);
     expect(back[0].style.getPropertyValue("outline-offset")).toBe("-2px");
