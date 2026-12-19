@@ -35,6 +35,12 @@ pub fn route_of(local: IpAddr, peer: IpAddr, interfaces: &[NetIf]) -> Route {
     if cable { Route::Cable } else { Route::Wifi }
 }
 
+/// The Mic owner's connection moved to another path: both ends known before and now, and
+/// either address changed (wifi to cable keeps the stream but not the addresses).
+pub fn new_path(before: Option<(IpAddr, IpAddr)>, now: Option<(IpAddr, IpAddr)>) -> bool {
+    matches!((before, now), (Some(b), Some(n)) if b != n)
+}
+
 /// A route in one byte, for an atomic (0: none known).
 pub fn encode_route(r: Option<Route>) -> u8 {
     match r {
@@ -161,6 +167,44 @@ mod tests {
             route_of(ip("10.120.7.20"), ip("10.120.7.1"), &[wifi]),
             Route::Wifi
         );
+    }
+
+    /// Review M2: IPv6 over tethering. Windows records the phone's link-local address as the
+    /// gateway: a phone connecting from it is the cable; an IPv4 peer seen in its IPv6-mapped
+    /// form too. A phone connecting from a global or unique-local IPv6 address shows wifi
+    /// (a known limit: the PC advertises IPv4 first, so phones use it).
+    #[test]
+    fn route_of_ipv6_tethering() {
+        let mut ifs = [tether(
+            "UsbNcm Host Device",
+            "192.168.42.10",
+            "192.168.42.129",
+        )];
+        ifs[0].addrs.push(ip("fe80::10"));
+        ifs[0].gateways.push(ip("fe80::1"));
+        assert_eq!(route_of(ip("fe80::10"), ip("fe80::1"), &ifs), Route::Cable);
+        assert_eq!(
+            route_of(
+                ip("::ffff:192.168.42.10"),
+                ip("::ffff:192.168.42.129"),
+                &ifs
+            ),
+            Route::Cable
+        );
+        ifs[0].addrs.push(ip("fd00::10"));
+        assert_eq!(route_of(ip("fd00::10"), ip("fd00::1:2"), &ifs), Route::Wifi);
+    }
+
+    #[test]
+    fn new_path_is_an_address_change_of_a_live_connection() {
+        let wifi = Some((ip("192.168.1.20"), ip("192.168.1.44")));
+        let cable = Some((ip("10.83.12.5"), ip("10.83.12.1")));
+        assert!(new_path(wifi, cable));
+        assert!(new_path(cable, wifi));
+        assert!(!new_path(wifi, wifi));
+        // A connection starting or ending is a session change, counted elsewhere.
+        assert!(!new_path(None, cable));
+        assert!(!new_path(wifi, None));
     }
 
     #[test]

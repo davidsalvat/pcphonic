@@ -46,7 +46,7 @@ use crate::netif::{self, NetIf};
 use crate::paths::DataDir;
 use crate::phones::{self, SeenOnDisk, printable_name};
 use crate::qr;
-use crate::route::{encode_route, route_of};
+use crate::route::{encode_route, new_path, route_of};
 use crate::run::{NetShared, SILENT_PHONE_US, end_phone_session};
 use crate::view::{Hint, PairingView};
 
@@ -331,6 +331,9 @@ pub struct Control {
     probed: Arc<AtomicBool>,
     /// The interfaces last listed (every 2 s), for the route.
     ifs: Vec<NetIf>,
+    /// The Mic owner's `(PC, phone)` addresses at the last route check, to notice a new
+    /// path (wifi to cable). Personal data: never logged.
+    mic_addrs: Option<(IpAddr, IpAddr)>,
 }
 
 impl Control {
@@ -363,6 +366,7 @@ impl Control {
             firewall: FirewallHint::new(Instant::now()),
             probed: s.probed,
             ifs: Vec::new(),
+            mic_addrs: None,
         }
     }
 
@@ -384,7 +388,7 @@ impl Control {
                 next_trust = now + TRUST_POLL;
                 self.poll_trust();
                 self.publish_quic_rtt();
-                self.publish_route();
+                self.publish_route(false);
                 self.maybe_firewall_hint();
             }
             if now >= next_addrs {
@@ -454,6 +458,9 @@ impl Control {
                 self.phone_heard();
                 self.print(&format!("Phone connected: {}", printable_name(&name)));
                 self.save_seen(&fp);
+                // The Mic owner's replacement connection (wifi to cable) keeps the stream with
+                // no Mic event: notice the new path now, not at the next poll.
+                self.mic_changed();
             }
             ServerEvent::Disconnected { fp, name } => {
                 self.print(&format!("Phone disconnected: {}", printable_name(&name)));
@@ -461,11 +468,11 @@ impl Control {
             }
             ServerEvent::MicStarted { .. } => {
                 self.print("The phone's microphone is on");
-                self.publish_route();
+                self.mic_changed();
             }
             ServerEvent::MicStopped { .. } => {
                 self.print("The phone's microphone is off");
-                self.publish_route();
+                self.mic_changed();
             }
         }
     }
@@ -548,15 +555,30 @@ impl Control {
         self.shared.quic_rtt_us.store(rtt, Ordering::Relaxed);
     }
 
+    /// The Mic owner or its connection changed: its round trip and route at once, so the window
+    /// never waits up to a second on unknown or stale values.
+    fn mic_changed(&mut self) {
+        self.publish_quic_rtt();
+        self.publish_route(true);
+    }
+
     /// The route of the Mic owner's connection (none without one): the cable when it arrived
-    /// on a phone's USB tethering adapter from the phone itself. The addresses are never
-    /// logged.
-    fn publish_route(&self) {
-        let route = self
-            .server
-            .mic_local_ip()
-            .zip(self.server.mic_peer_ip())
-            .map(|(local, peer)| route_of(local, peer, &self.ifs));
+    /// on a phone's USB tethering adapter from the phone itself. With `fresh`, an address no
+    /// listed interface has (a cable plugged in since the last listing) lists them again. A
+    /// new path bumps [`NetShared::path`]. The addresses are never logged.
+    fn publish_route(&mut self, fresh: bool) {
+        let addrs = self.server.mic_local_ip().zip(self.server.mic_peer_ip());
+        if new_path(self.mic_addrs, addrs) {
+            self.shared.path.fetch_add(1, Ordering::Relaxed);
+        }
+        self.mic_addrs = addrs;
+        if fresh
+            && let Some((local, _)) = addrs
+            && !self.ifs.iter().any(|i| i.addrs.contains(&local))
+        {
+            self.ifs = netif::list();
+        }
+        let route = addrs.map(|(local, peer)| route_of(local, peer, &self.ifs));
         self.shared
             .route
             .store(encode_route(route), Ordering::Relaxed);
@@ -586,7 +608,7 @@ impl Control {
         let ifs = netif::list();
         self.update_addresses(&ifs);
         self.update_pairing(&ifs);
-        let tether_default = netif::tether_carries_default_route(&ifs);
+        let tether_default = netif::tether_carries_default_route(&ifs, self.server.mic_peer_ip());
         if tether_default && !self.tether_default {
             self.print(CABLE_DATA_WARNING);
         }

@@ -40,13 +40,24 @@ describe("viewOf", () => {
   });
 
   it("weak_route_says_voice_may_cut", () => {
-    for (const bars of [0, 1] as const) {
-      expect(viewOf(snap({ bars }), false).lineKey).toBe("window.voiceMayCut");
-    }
+    expect(viewOf(snap({ bars: 1 }), false).lineKey).toBe("window.voiceMayCut");
     expect(viewOf(snap({ connection: "unstable", bars: 2 }), false).lineKey).toBe(
       "window.voiceMayCut",
     );
     expect(viewOf(snap({ bars: 2 }), false).lineKey).toBeNull();
+  });
+
+  /* Review I1: connected with 0 bars means the round trip is not known yet (the first moments
+     after connecting): neutral bars and no "voice may cut" warning on a link that may be fine. */
+  it("connected_before_the_round_trip_is_known_is_neutral", () => {
+    for (const route of ["wifi", "cable"] as const) {
+      const v = viewOf(snap({ bars: 0, route }), false);
+      expect(v.lineKey).toBeNull();
+      expect(v.bars).toBe(0);
+      expect(v.routeIcon).toBe(route);
+    }
+    // Unstable still warns, whatever the bars.
+    expect(viewOf(snap({ connection: "unstable", bars: 0 }), false).lineKey).toBe("window.voiceMayCut");
   });
 
   it("weak_cable_says_check_the_cable", () => {
