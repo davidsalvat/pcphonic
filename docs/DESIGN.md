@@ -282,15 +282,16 @@ They launch **on their own** when something fails (and also from "Something not 
 │  │                acoustic test signal; shared by both apps
 │  └─ diagnostics/  assistant checks (platform-independent)
 ├─ apps/
-│  ├─ desktop/      phase 1: headless receiver (WASAPI via cpal, VB-CABLE, measurements);
-│  │                later Tauri 2 (Windows): tray, window, loopback
+│  ├─ desktop/      receiver library (`ReceiverHandle`) + console tool (WASAPI via cpal, VB-CABLE, measurements)
+│  ├─ pc/           Tauri 2 (Windows): window and tray running the receiver in-process (minimal window: mic
+│  │                button with live level, connection bars, settings, pairing QR); loopback later
 │  └─ mobile/
 │     ├─ rust/      phone engine (cdylib): AAudio capture, UDP sender, clock-sync responder,
 │     │             UniFFI API (start / stop / stats); built with cargo-ndk (build-rust.ps1)
 │     └─ android/   Gradle project: Kotlin + Jetpack Compose shell. One activity (Start/Stop, status line,
 │                   permissions on demand) and one foreground service (type microphone) that owns the
 │                   Rust engine and the low-latency Wifi lock. Later: Google scanner, quick settings tile
-├─ ui/              desktop frontend (Svelte + TypeScript) for the Tauri app
+├─ ui/              desktop frontend (Svelte 5 + TypeScript) for apps/pc
 └─ tools/
    ├─ netsim/       network simulator (loss, jitter, reordering) for tests
    └─ latency-rig/  automatic end-to-end delay measurement

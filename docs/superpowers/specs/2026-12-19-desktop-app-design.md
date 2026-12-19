@@ -4,6 +4,18 @@ Status: approved by the controller under the user's standing go-ahead (2026-12-1
 phase designs. The user chose the colours, the line-art figure and the "live position as state"
 idea in conversation on 2026-12-19, and asked to bring this work ahead of phase 4 (speaker mode).
 
+> **Amendment (2026-12-19, after the device run).** The user's decisions D2, D3 and D5 supersede the parts of this
+> spec about the line-art figure, the Pose module and the visible position title:
+> - D2: the 3D drawing (scene, figure, phone) and the visible position title are removed. Position detection stays
+>   internal, only to choose the voice profile. The Pose module (phone orientation at 30 Hz, phone shape) was removed
+>   end to end to save battery and code; `crates/proto` is identical to main (`PROTO_MINOR` 1).
+> - D3: the mic button rests on the raised blue background and fills green from the bottom with the voice level
+>   (orange when muted), large and centred in a smaller 420x480 window.
+> - D5: settings say "Opciones avanzadas", have no height setting and no Discord wording (PCphonic is a microphone for
+>   all of Windows); the "pocket" manual position choice is gone (a saved one falls back to Auto).
+>
+> Measurements: `docs/measurements/2026-12-desktop-app.md`.
+
 ## 1. Intent
 
 Today the PC side is a console program. The user wants a real window that a non-technical person
