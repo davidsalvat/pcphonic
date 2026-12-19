@@ -3,13 +3,14 @@ import {
   type BoneSample,
   type Capsule,
   ISLAND_BUMP_M,
+  SKIN_M,
   fitCapsules,
   phonePoints,
   pushOut,
   updateCapsules,
 } from "./capsules";
-import { fromAxisAngle, type Quat, rotate, type Vec3 } from "./orient";
-import { phoneBox } from "./phone";
+import { fromAxisAngle, mul, type Quat, rotate, type Vec3 } from "./orient";
+import { type PhoneBox, phoneBox } from "./phone";
 
 const IDENTITY: Quat = [1, 0, 0, 0];
 
@@ -17,10 +18,12 @@ const sub = (a: Vec3, b: Vec3): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 const add = (a: Vec3, b: Vec3): Vec3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
 const len = (v: Vec3) => Math.hypot(v[0], v[1], v[2]);
 
-/** A sphere capsule (both ends at `c`). */
-function sphere(bone: string, c: Vec3, r: number): Capsule {
-  return { bone, a: [...c], b: [...c], r, aLocal: [...c], bLocal: [...c] };
+function cap(bone: string, a: Vec3, b: Vec3, r: number): Capsule {
+  return { bone, a: [...a], b: [...b], r, aLocal: [...a], bLocal: [...b] };
 }
+
+/** A sphere capsule (both ends at `c`). */
+const sphere = (bone: string, c: Vec3, r: number) => cap(bone, c, c, r);
 
 /** World positions of the phone's sample points after moving the pose by `t`. */
 function placed(points: Vec3[], p: Vec3, q: Quat, t: Vec3): Vec3[] {
@@ -32,20 +35,69 @@ function clearance(points: Vec3[], c: Vec3, r: number): number {
   return Math.min(...points.map((v) => len(sub(v, c)) - r));
 }
 
+function segDist(x: Vec3, a: Vec3, b: Vec3): number {
+  const ab = sub(b, a);
+  const l2 = ab[0] ** 2 + ab[1] ** 2 + ab[2] ** 2;
+  let t = l2 > 0 ? ((x[0] - a[0]) * ab[0] + (x[1] - a[1]) * ab[1] + (x[2] - a[2]) * ab[2]) / l2 : 0;
+  t = Math.max(0, Math.min(1, t));
+  return len(sub(x, [a[0] + ab[0] * t, a[1] + ab[1] * t, a[2] + ab[2] * t]));
+}
+
+/** A dense grid over the whole surface of the phone's box, in its own frame. */
+function denseBox(box: PhoneBox, n = 24): Vec3[] {
+  const out: Vec3[] = [];
+  const h = [box.w / 2, box.h / 2, box.d / 2];
+  for (let axis = 0; axis < 3; axis++) {
+    const [u, v] = [(axis + 1) % 3, (axis + 2) % 3];
+    for (const side of [-1, 1]) {
+      for (let i = 0; i <= n; i++) {
+        for (let j = 0; j <= n; j++) {
+          const p: Vec3 = [0, 0, 0];
+          p[axis] = side * h[axis];
+          p[u] = -h[u] + (2 * h[u] * i) / n;
+          p[v] = -h[v] + (2 * h[v] * j) / n;
+          out.push(p);
+        }
+      }
+    }
+  }
+  return out;
+}
+
+/** Smallest distance from the phone (dense surface grid and sample points) to any capsule. */
+function residual(points: Vec3[], p: Vec3, q: Quat, t: Vec3, caps: Capsule[]): number {
+  let worst = Number.POSITIVE_INFINITY;
+  for (const w of placed(points, p, q, t)) {
+    for (const c of caps) worst = Math.min(worst, segDist(w, c.a, c.b) - c.r);
+  }
+  return worst;
+}
+
 describe("fitCapsules", () => {
   it("fit_cylinder_of_points_gives_its_radius", () => {
+    // Radii spread over 0.04-0.06: the fit must be their 72nd percentile.
     const vertices: Vec3[] = [];
+    const radii: number[] = [];
     for (let i = 0; i < 20; i++) {
       for (let k = 0; k < 16; k++) {
         const ang = (k / 16) * 2 * Math.PI;
-        vertices.push([0.05 * Math.cos(ang), 1 + 0.3 * (i / 19), 0.05 * Math.sin(ang)]);
+        const r = 0.04 + (0.02 * (((i * 16 + k) * 37) % 101)) / 100;
+        radii.push(r);
+        vertices.push([r * Math.cos(ang), 1 + 0.3 * (i / 19), r * Math.sin(ang)]);
       }
     }
-    const bones: BoneSample[] = [{ name: "spine", head: [0, 1, 0], tail: [0, 1.3, 0], vertices }];
+    radii.sort((a, b) => a - b);
+    const at = (radii.length - 1) * 0.72;
+    const lo = Math.floor(at);
+    const p72 = radii[lo] + (radii[lo + 1] - radii[lo]) * (at - lo);
+    const bones: BoneSample[] = [
+      { name: "spine", head: [0, 1, 0], tail: [0, 1.3, 0], vertices, bindQ: IDENTITY },
+    ];
     const caps = fitCapsules(bones);
     expect(caps).toHaveLength(1);
     expect(caps[0].bone).toBe("spine");
-    expect(Math.abs(caps[0].r - 0.05) / 0.05).toBeLessThan(0.05);
+    expect(Math.abs(caps[0].r - p72)).toBeLessThan(1e-12);
+    expect(Math.abs(caps[0].r - 0.05) / 0.05).toBeLessThan(0.2);
   });
 
   it("leaf_bone_gets_a_sphere_at_the_centroid", () => {
@@ -59,34 +111,60 @@ describe("fitCapsules", () => {
         0.09 * Math.sin(u) * Math.sin(v),
       ]);
     }
-    const [cap] = fitCapsules([{ name: "head", head: [0, 1.5, 0], tail: null, vertices }]);
-    expect(len(sub(cap.a, [0, 1.6, 0]))).toBeLessThan(0.005);
-    expect(cap.a).toEqual(cap.b);
-    expect(Math.abs(cap.r - 0.09)).toBeLessThan(0.0045);
+    const [c] = fitCapsules([
+      { name: "head", head: [0, 1.5, 0], tail: null, vertices, bindQ: IDENTITY },
+    ]);
+    expect(len(sub(c.a, [0, 1.6, 0]))).toBeLessThan(0.005);
+    expect(c.a).toEqual(c.b);
+    expect(Math.abs(c.r - 0.09)).toBeLessThan(0.0045);
   });
 
   it("bone_with_too_few_vertices_gets_no_capsule", () => {
     const vertices: Vec3[] = Array.from({ length: 7 }, (_, i) => [0.01 * i, 0, 0] as Vec3);
-    expect(fitCapsules([{ name: "toe", head: [0, 0, 0], tail: [0.1, 0, 0], vertices }])).toEqual([]);
+    const bone = { name: "toe", head: [0, 0, 0] as Vec3, tail: [0.1, 0, 0] as Vec3, vertices };
+    expect(fitCapsules([{ ...bone, bindQ: IDENTITY }])).toEqual([]);
   });
 });
 
 describe("updateCapsules", () => {
-  it("update_capsules_moves_rigidly", () => {
+  function armVertices(): Vec3[] {
     const vertices: Vec3[] = [];
     for (let i = 0; i < 10; i++) {
       for (let k = 0; k < 8; k++) {
         const ang = (k / 8) * 2 * Math.PI;
-        vertices.push([0.2 * (i / 9), 0.04 * Math.cos(ang), 0.04 * Math.sin(ang)]);
+        vertices.push([0.1 + 0.2 * (i / 9), 0.5 + 0.04 * Math.cos(ang), 0.04 * Math.sin(ang)]);
       }
     }
-    const caps = fitCapsules([
-      { name: "arm", head: [0, 0, 0], tail: [0.2, 0, 0], vertices, bindQ: IDENTITY },
-    ]);
+    return vertices;
+  }
+  const head: Vec3 = [0.1, 0.5, 0];
+  const tail: Vec3 = [0.3, 0.5, 0];
+
+  it("update_capsules_moves_rigidly", () => {
+    const caps = fitCapsules([{ name: "arm", head, tail, vertices: armVertices(), bindQ: IDENTITY }]);
     const q = fromAxisAngle([0, 0, 1], Math.PI / 2);
     updateCapsules(caps, new Map([["arm", { p: [1, 1, 1] as Vec3, q }]]));
     expect(len(sub(caps[0].a, [1, 1, 1]))).toBeLessThan(1e-9);
     expect(len(sub(caps[0].b, [1, 1.2, 1]))).toBeLessThan(1e-9);
+  });
+
+  it("bind_pose_transform_keeps_the_capsule_in_place", () => {
+    const bindQ = fromAxisAngle([0.6, 0, 0.8], 1.1);
+    const caps = fitCapsules([{ name: "arm", head, tail, vertices: armVertices(), bindQ }]);
+    const [a, b] = [[...caps[0].a] as Vec3, [...caps[0].b] as Vec3];
+    updateCapsules(caps, new Map([["arm", { p: head, q: bindQ }]]));
+    expect(len(sub(caps[0].a, a))).toBeLessThan(1e-12);
+    expect(len(sub(caps[0].b, b))).toBeLessThan(1e-12);
+  });
+
+  it("rotated_bone_moves_its_capsule_from_the_bind_pose", () => {
+    const bindQ = fromAxisAngle([0, 1, 0], 0.4);
+    const caps = fitCapsules([{ name: "arm", head, tail, vertices: armVertices(), bindQ }]);
+    // Turn the bone 90° about +Z (around its head) and move its head to (0, 1, 0).
+    const r = fromAxisAngle([0, 0, 1], Math.PI / 2);
+    updateCapsules(caps, new Map([["arm", { p: [0, 1, 0] as Vec3, q: mul(r, bindQ) }]]));
+    expect(len(sub(caps[0].a, [0, 1, 0]))).toBeLessThan(1e-12);
+    expect(len(sub(caps[0].b, [0, 1.2, 0]))).toBeLessThan(1e-12);
   });
 });
 
@@ -102,15 +180,20 @@ describe("phonePoints", () => {
       expect(z).toBeLessThanOrEqual(box.d / 2 + eps);
       expect(z).toBeGreaterThanOrEqual(-box.d / 2 - ISLAND_BUMP_M - eps);
     }
+    // The camera island: upper area, top-left seen from the back (+X with the screen at +Z).
     const island = pts.filter((v) => v[2] < -box.d / 2 - eps);
     expect(island).toHaveLength(4);
-    for (const v of island) expect(v[1]).toBeGreaterThan(0);
+    for (const v of island) {
+      expect(v[1]).toBeGreaterThan(0);
+      expect(v[0]).toBeGreaterThan(0);
+    }
   });
 });
 
 describe("pushOut", () => {
   const box = phoneBox(null);
   const pts = phonePoints(box);
+  const dense = [...denseBox(box), ...pts];
 
   it("push_out_of_sphere_is_minimal", () => {
     // Phone standing on its bottom edge, half of its height inside the sphere.
@@ -118,7 +201,8 @@ describe("pushOut", () => {
     const r = 0.1;
     const q = fromAxisAngle([1, 0, 0], Math.PI / 2); // device +Y → scene +Z
     const p: Vec3 = [0, 0, r];
-    const t = pushOut(pts, { p, q }, [sphere("chest", c, r)], new Set());
+    const { t, clear } = pushOut(pts, { p, q }, [sphere("chest", c, r)], new Set());
+    expect(clear).toBe(true);
     expect(Math.abs(t[0])).toBeLessThan(1e-9);
     expect(Math.abs(t[1])).toBeLessThan(1e-9);
     expect(Math.abs(t[2] - box.h / 2)).toBeLessThanOrEqual(0.001);
@@ -131,23 +215,26 @@ describe("pushOut", () => {
     const q = fromAxisAngle([0.6, 0.8, 0], 0.7);
     const pose = { p: [0.05, 0.02, 0.03] as Vec3, q };
     const before = { p: [...pose.p], q: [...pose.q] };
-    const t = pushOut(pts, pose, [sphere("chest", [0, 0, 0], 0.1)], new Set());
+    const caps = [sphere("chest", [0, 0, 0], 0.1)];
+    const { t, clear } = pushOut(pts, pose, caps, new Set());
     expect(pose).toEqual(before);
     expect(t).toHaveLength(3);
     expect(len(t)).toBeGreaterThan(0);
+    expect(clear).toBe(true);
     // The pushed phone, same orientation, is outside.
-    expect(clearance(placed(pts, pose.p, q, t), [0, 0, 0], 0.1)).toBeGreaterThanOrEqual(0);
+    expect(residual(dense, pose.p, q, t, caps)).toBeGreaterThanOrEqual(0);
   });
 
   it("excluded_bones_do_not_push", () => {
     const hand = sphere("hand_r", [0, 0, 0], 0.05);
-    const t = pushOut(pts, { p: [0, 0, 0], q: IDENTITY }, [hand], new Set(["hand_r"]));
-    expect(t).toEqual([0, 0, 0]);
+    const out = pushOut(pts, { p: [0, 0, 0], q: IDENTITY }, [hand], new Set(["hand_r"]));
+    expect(out).toEqual({ t: [0, 0, 0], clear: true });
   });
 
   it("no_contact_returns_zero", () => {
-    const t = pushOut(pts, { p: [1, 0, 0], q: IDENTITY }, [sphere("head", [0, 0, 0], 0.09)], new Set());
-    expect(t).toEqual([0, 0, 0]);
+    const head = [sphere("head", [0, 0, 0], 0.09)];
+    const out = pushOut(pts, { p: [1, 0, 0], q: IDENTITY }, head, new Set());
+    expect(out).toEqual({ t: [0, 0, 0], clear: true });
   });
 
   it("ear_target_rests_on_head", () => {
@@ -156,16 +243,65 @@ describe("pushOut", () => {
     // Screen (+Z) toward the head, the phone's centre 1 cm inside the head's surface.
     const q = fromAxisAngle([0, 1, 0], -Math.PI / 2); // device +Z → scene −X
     const p: Vec3 = [c[0] + r - 0.01, c[1], c[2]];
-    const t = pushOut(pts, { p, q }, [sphere("head", c, r)], new Set());
-    const gap = clearance(placed(pts, p, q, t), c, r);
+    const { t, clear } = pushOut(pts, { p, q }, [sphere("head", c, r)], new Set());
+    expect(clear).toBe(true);
+    const gap = clearance(placed(dense, p, q, t), c, r);
     expect(gap).toBeGreaterThanOrEqual(0);
     expect(gap).toBeLessThanOrEqual(0.002);
   });
 
   it("degenerate_input_is_bounded", () => {
-    const nan = pushOut(pts, { p: [Number.NaN, 0, 0], q: IDENTITY }, [sphere("a", [0, 0, 0], 1)], new Set());
-    expect(nan).toEqual([0, 0, 0]);
+    const big = [sphere("a", [0, 0, 0], 1)];
+    const nan = pushOut(pts, { p: [Number.NaN, 0, 0], q: IDENTITY }, big, new Set());
+    expect(nan).toEqual({ t: [0, 0, 0], clear: false });
     const huge = pushOut(pts, { p: [0, 0, 0], q: IDENTITY }, [sphere("a", [0, 0, 0], 50)], new Set());
-    expect(len(huge)).toBeLessThanOrEqual(0.5 + 1e-12);
+    expect(len(huge.t)).toBeLessThanOrEqual(0.5 + 1e-12);
+    expect(huge.clear).toBe(false);
+  });
+
+  it("arm_on_the_phone_axis_exits_sideways", () => {
+    // An arm along the phone's width, through its centre (and 0.1 µm off it).
+    const arm = [cap("arm", [-0.3, 0, 0], [0.3, 0, 0], 0.04)];
+    for (const y of [0, 1e-7]) {
+      const p: Vec3 = [0, y, 0];
+      const { t, clear } = pushOut(pts, { p, q: IDENTITY }, arm, new Set());
+      expect(clear).toBe(true);
+      expect(Math.abs(t[0])).toBeLessThan(1e-9); // never slides along the arm
+      expect(len(t)).toBeLessThanOrEqual(0.04 + box.d / 2 + ISLAND_BUMP_M + SKIN_M + 1e-6);
+      expect(residual(dense, p, IDENTITY, t, arm)).toBeGreaterThanOrEqual(0);
+    }
+  });
+
+  it("torso_through_the_phone_exits_sideways", () => {
+    const torso = [cap("torso", [0, 1.0, 0], [0, 1.4, 0], 0.15)];
+    const p: Vec3 = [0, 1.2, 0];
+    const { t, clear } = pushOut(pts, { p, q: IDENTITY }, torso, new Set());
+    expect(clear).toBe(true);
+    expect(Math.abs(t[1])).toBeLessThan(1e-9); // not out of the end cap
+    expect(len(t)).toBeLessThanOrEqual(0.15 + box.d / 2 + ISLAND_BUMP_M + SKIN_M + 1e-6);
+    expect(residual(dense, p, IDENTITY, t, torso)).toBeGreaterThanOrEqual(0);
+  });
+
+  it("wedge_between_two_capsules_gets_out", () => {
+    // Torso and upper arm touching (no gap); the phone wedged in the armpit.
+    const torso = cap("torso", [0, 1.0, 0], [0, 1.4, 0], 0.15);
+    const arm = cap("arm", [0.2, 1.05, 0], [0.2, 1.35, 0], 0.05);
+    const p: Vec3 = [0.15, 1.2, 0];
+    for (const q of [fromAxisAngle([0, 1, 0], Math.PI / 2), IDENTITY]) {
+      const { t, clear } = pushOut(pts, { p, q }, [torso, arm], new Set());
+      expect(clear).toBe(true);
+      expect(len(t)).toBeLessThanOrEqual(0.5);
+      expect(residual(dense, p, q, t, [torso, arm])).toBeGreaterThanOrEqual(-SKIN_M);
+    }
+  });
+
+  it("thin_forearm_across_the_screen_pushes", () => {
+    // A forearm through the lower screen, perpendicular to it, between the sample points.
+    const fore = [cap("fore", [0, -0.04, -0.2], [0, -0.04, 0.2], 0.035)];
+    const p: Vec3 = [0, 0, 0];
+    const { t, clear } = pushOut(pts, { p, q: IDENTITY }, fore, new Set());
+    expect(len(t)).toBeGreaterThan(0);
+    expect(clear).toBe(true);
+    expect(residual(dense, p, IDENTITY, t, fore)).toBeGreaterThanOrEqual(0);
   });
 });
