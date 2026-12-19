@@ -2,7 +2,7 @@
 
 use crate::state::{AccessState, DeviceRecord, GrantRecord, STATE_VERSION, SharedApp};
 use crate::{
-    AccessError, AdminPublicKey, AppGrants, AppId, AppIdentity, DeviceKey, DisplayName,
+    AccessError, AdminPublicKey, AppCheck, AppGrants, AppId, AppIdentity, DeviceKey, DisplayName,
     InputPolicy, InputRights, Role, ViewPolicy,
 };
 
@@ -156,6 +156,42 @@ impl Access {
         }
         self.state.grants.retain(|g| g.app != app);
         Ok(())
+    }
+
+    /// Checks the executable the desktop just found for a shared application (called each time it
+    /// finds the shared process). `Updated` keeps the grants; `AskAgain` turns every `Yes` for this
+    /// application into `Ask`, so the PC asks again before anything runs unattended. Both store
+    /// `seen` as the new identity.
+    ///
+    /// # Errors
+    /// [`AccessError::UnknownApp`].
+    pub fn pc_check_app(
+        &mut self,
+        app: AppId,
+        seen: &AppIdentity,
+    ) -> Result<AppCheck, AccessError> {
+        let shared = self
+            .state
+            .apps
+            .iter_mut()
+            .find(|a| a.id == app)
+            .ok_or(AccessError::UnknownApp)?;
+        let check = shared.identity.compare(seen);
+        if check == AppCheck::Same {
+            return Ok(check);
+        }
+        shared.identity = seen.clone();
+        if check == AppCheck::AskAgain {
+            for record in self.state.grants.iter_mut().filter(|g| g.app == app) {
+                let g = &mut record.grants;
+                if g.view == ViewPolicy::Yes {
+                    g.view = ViewPolicy::Ask;
+                }
+                let yes = g.kinds_with(InputPolicy::Yes);
+                g.set_kinds(yes, InputPolicy::Ask);
+            }
+        }
+        Ok(check)
     }
 
     pub(crate) fn app(&self, app: AppId) -> Option<&SharedApp> {

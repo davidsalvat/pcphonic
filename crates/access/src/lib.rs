@@ -18,7 +18,7 @@ mod state;
 pub mod timing;
 
 pub use access::Access;
-pub use app::{AppId, AppIdentity};
+pub use app::{AppCheck, AppId, AppIdentity};
 pub use device::{AdminPublicKey, DeviceKey, DisplayName, Role};
 pub use error::{AccessError, Refusal};
 pub use rights::{AppGrants, InputPolicy, InputRights, ViewPolicy};

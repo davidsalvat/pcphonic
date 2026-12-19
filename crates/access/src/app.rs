@@ -32,6 +32,39 @@ impl AppIdentity {
     pub(crate) fn path(&self) -> &str {
         &self.path
     }
+
+    /// Compares the stored identity (`self`) with the executable just found (`seen`):
+    /// a moved executable, a changed signer, a signature gained or lost, or an unsigned file whose
+    /// content changed asks again on the PC; a signed file updated by the same signer keeps its
+    /// grants.
+    #[must_use]
+    pub fn compare(&self, seen: &AppIdentity) -> AppCheck {
+        if self.path != seen.path {
+            return AppCheck::AskAgain;
+        }
+        match (&self.signer, &seen.signer) {
+            (Some(a), Some(b)) if a == b => {
+                if self.hash == seen.hash {
+                    AppCheck::Same
+                } else {
+                    AppCheck::Updated
+                }
+            }
+            (None, None) if self.hash == seen.hash => AppCheck::Same,
+            _ => AppCheck::AskAgain,
+        }
+    }
+}
+
+/// The result of checking a shared application's executable against the stored identity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AppCheck {
+    /// Nothing changed.
+    Same,
+    /// Same path and signer, new content (a game update): grants kept, hash replaced.
+    Updated,
+    /// Anything else: every `Yes` grant for this application becomes `Ask`.
+    AskAgain,
 }
 
 fn normalize_path(path: &str) -> String {
