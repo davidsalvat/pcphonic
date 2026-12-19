@@ -9,11 +9,17 @@
 //! UI (after Windows Hello where §6.6 asks for it), never from a network message handler. This is
 //! how "roles only change on the PC" is kept (§6.4): no message a phone sends can reach them.
 
+mod access;
+mod app;
 mod device;
 mod error;
 mod rights;
+mod state;
 pub mod timing;
 
-pub use device::{DeviceKey, DisplayName, Role};
+pub use access::Access;
+pub use app::{AppId, AppIdentity};
+pub use device::{AdminPublicKey, DeviceKey, DisplayName, Role};
 pub use error::{AccessError, Refusal};
 pub use rights::{AppGrants, InputPolicy, InputRights, ViewPolicy};
+pub use state::{AccessState, DeviceRecord, GrantRecord, Revocation, STATE_VERSION, SharedApp};
