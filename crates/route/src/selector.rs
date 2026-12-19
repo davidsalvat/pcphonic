@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use crate::flow::{Flow, PathKind, path_allowed};
 use crate::measure::PathStats;
-use crate::score::best;
+use crate::score::{best, clearly_better};
 
 /// The current candidates of the flow's pair and their measurements. A path not in the map is not a candidate:
 /// removing a path (cable unplugged, hotspot stopped) is its absence.
@@ -25,6 +25,18 @@ pub const PROBE_STALLED_INTERVAL_US: u64 = 1_000_000;
 pub const ACTIVE_FEED_INTERVAL_US: u64 = 50_000;
 /// No reply on the active path for this long (5 missed reports): it is dead, fail over at once.
 pub const ACTIVE_DEAD_US: u64 = 250_000;
+/// While a path is active, every other candidate is re-probed this often (4 tiny probes a second, §18.3 "re-probed at a
+/// low rate").
+pub const PROBE_SLOW_INTERVAL_US: u64 = 250_000;
+/// A better path must stay clearly better at every poll for this long before a switch starts (§18.3 "for a few
+/// seconds").
+pub const SUSTAIN_US: u64 = 3_000_000;
+/// After any switch completes, no quality switch starts for this long: the hysteresis window against flapping.
+pub const MIN_DWELL_US: u64 = 10_000_000;
+/// No first arrival on the new path within this long: the switch is aborted.
+pub const SWITCH_TIMEOUT_US: u64 = 1_000_000;
+/// A path whose switch was aborted is not a quality candidate for this long (it is still measured).
+pub const FAILED_SWITCH_BACKOFF_US: u64 = 30_000_000;
 
 /// Where the flow is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,6 +85,16 @@ pub struct PathSelector {
     state: SelectorState,
     /// The initial path given to `new` still has to be announced.
     announce_initial: bool,
+    /// When the last switch (initial, better or failover) completed.
+    last_switch_done_us: u64,
+    /// The candidate clearly better than the active path, and since when it has been at every poll.
+    better: Option<(PathKind, u64)>,
+    /// Paths whose switch was aborted, and until when they are not quality candidates (at most one entry per path).
+    backoff: Vec<(PathKind, u64)>,
+    /// The `since_us` of the active path a switch started from, restored if the switch is aborted.
+    from_since_us: u64,
+    /// The first arrival on the new path of the current switch was reported.
+    arrived: bool,
 }
 
 impl PathSelector {
@@ -93,6 +115,11 @@ impl PathSelector {
             flow,
             state,
             announce_initial: initial.is_some(),
+            last_switch_done_us: now_us,
+            better: None,
+            backoff: Vec::new(),
+            from_since_us: now_us,
+            arrived: false,
         }
     }
 
@@ -135,7 +162,9 @@ impl PathSelector {
                     Some(PROBE_STALLED_INTERVAL_US)
                 }
             }
-            SelectorState::Active { .. } | SelectorState::Switching { .. } => None,
+            SelectorState::Active { .. } | SelectorState::Switching { .. } => {
+                Some(PROBE_SLOW_INTERVAL_US)
+            }
         }
     }
 
@@ -149,8 +178,22 @@ impl PathSelector {
             && stats.throughput_kbps.is_none()
     }
 
-    /// Reports the first arrival (video: the first complete intra-refreshed frame) on `path`.
-    pub fn on_first_arrival(&mut self, _path: PathKind, _now_us: u64) {}
+    /// Reports the first arrival on `path`: for video the first complete intra-refreshed frame decoded from it (§18.3),
+    /// for other kinds the first packet. During a switch to `path`, the next `poll` completes the switch and releases
+    /// the old path; any other report is ignored.
+    pub fn on_first_arrival(&mut self, path: PathKind, _now_us: u64) {
+        if let SelectorState::Switching { to, .. } = self.state
+            && to == path
+        {
+            self.arrived = true;
+        }
+    }
+
+    fn backed_off(&self, path: PathKind, now_us: u64) -> bool {
+        self.backoff
+            .iter()
+            .any(|&(p, until)| p == path && now_us < until)
+    }
 
     /// Advances the state machine at `now_us` with the pair's current candidates, appending what the caller must do.
     pub fn poll(&mut self, now_us: u64, stats: &StatsMap, out: &mut Vec<SelectorOutput>) {
@@ -174,10 +217,112 @@ impl PathSelector {
                 if is_dead(path, since_us, now_us, stats) {
                     out.push(SelectorOutput::Release(path));
                     self.fail_over(Some(path), now_us, stats, out);
+                } else {
+                    self.poll_quality(now_us, path, since_us, stats, out);
                 }
             }
-            SelectorState::Switching { .. } => {}
+            SelectorState::Switching { from, to, since_us } => {
+                self.poll_switching(now_us, from, to, since_us, stats, out)
+            }
         }
+    }
+
+    /// Hysteresis: a quality switch starts only when one candidate has been clearly better at every poll for
+    /// [`SUSTAIN_US`] and the last switch completed at least [`MIN_DWELL_US`] ago.
+    fn poll_quality(
+        &mut self,
+        now_us: u64,
+        path: PathKind,
+        since_us: u64,
+        stats: &StatsMap,
+        out: &mut Vec<SelectorOutput>,
+    ) {
+        self.backoff.retain(|&(_, until)| now_us < until);
+        let spec = &self.flow.spec;
+        let cand = stats.get(&path).and_then(|active| {
+            best(
+                spec,
+                stats
+                    .iter()
+                    .filter(|&(p, s)| *p != path && clearly_better(spec, (*p, s), (path, active)))
+                    .map(|(p, s)| (*p, s)),
+                |p| self.backed_off(p, now_us),
+            )
+        });
+        self.better = match (cand, self.better) {
+            (Some(c), Some((b, since))) if b == c => Some((b, since)),
+            (Some(c), _) => Some((c, now_us)),
+            (None, _) => None,
+        };
+        if let Some((to, better_since)) = self.better
+            && now_us.saturating_sub(better_since) >= SUSTAIN_US
+            && now_us.saturating_sub(self.last_switch_done_us) >= MIN_DWELL_US
+        {
+            out.push(SelectorOutput::Carry(to));
+            self.better = None;
+            self.arrived = false;
+            self.from_since_us = since_us;
+            self.state = SelectorState::Switching {
+                from: path,
+                to,
+                since_us: now_us,
+            };
+        }
+    }
+
+    /// Make-before-break: both paths carry the flow until the first arrival on the new one; then the old one is
+    /// released. The switch is aborted if the new path leaves or stays silent for [`SWITCH_TIMEOUT_US`]; if the old
+    /// path dies meanwhile, the new one takes over at once.
+    fn poll_switching(
+        &mut self,
+        now_us: u64,
+        from: PathKind,
+        to: PathKind,
+        since_us: u64,
+        stats: &StatsMap,
+        out: &mut Vec<SelectorOutput>,
+    ) {
+        let from_dead = is_dead(from, self.from_since_us, now_us, stats);
+        let to_gone = !stats.contains_key(&to);
+        if from_dead && is_dead(to, since_us, now_us, stats) {
+            out.push(SelectorOutput::Release(from));
+            out.push(SelectorOutput::Release(to));
+            out.push(SelectorOutput::Stalled);
+            self.state = SelectorState::Probing {
+                since_us: now_us,
+                stalled: true,
+            };
+        } else if to_gone
+            || (!self.arrived && !from_dead && now_us.saturating_sub(since_us) >= SWITCH_TIMEOUT_US)
+        {
+            out.push(SelectorOutput::Release(to));
+            self.backoff.retain(|&(p, _)| p != to);
+            self.backoff
+                .push((to, now_us.saturating_add(FAILED_SWITCH_BACKOFF_US)));
+            // `from` is alive here: both dead was handled above, and a timeout with `from` dead completes on `to`.
+            self.state = SelectorState::Active {
+                path: from,
+                since_us: self.from_since_us,
+            };
+        } else if self.arrived || from_dead {
+            let reason = if self.arrived {
+                SwitchReason::Better
+            } else {
+                SwitchReason::Failover
+            };
+            out.push(SelectorOutput::Release(from));
+            out.push(SelectorOutput::Switched {
+                from: Some(from),
+                to,
+                reason,
+            });
+            self.state = SelectorState::Active {
+                path: to,
+                since_us: now_us,
+            };
+            self.last_switch_done_us = now_us;
+        }
+        self.arrived &= matches!(self.state, SelectorState::Switching { .. });
     }
 
     fn poll_probing(
@@ -214,6 +359,8 @@ impl PathSelector {
                     path,
                     since_us: now_us,
                 };
+                self.last_switch_done_us = now_us;
+                self.better = None;
             }
             None if deadline && !stalled => {
                 out.push(SelectorOutput::Stalled);
@@ -247,6 +394,8 @@ impl PathSelector {
                     path: to,
                     since_us: now_us,
                 };
+                self.last_switch_done_us = now_us;
+                self.better = None;
             }
             None => {
                 out.push(SelectorOutput::Stalled);
@@ -533,5 +682,262 @@ mod tests {
         let s = PathSelector::new(c, None, 0);
         assert_eq!(s.probe_interval(PathKind::ViaDevice(TV), 0), None);
         assert!(!s.wants_burst(A, &PathStats::default()));
+    }
+
+    // --- Re-probing, hysteresis and make-before-break ---
+
+    const T0: u64 = 10_000_000;
+
+    /// A and B both alive at `now` with the given p95 (ms).
+    fn ab(now: u64, a_ms: u64, b_ms: u64) -> StatsMap {
+        map(&[
+            (A, stats(10, a_ms, 0, now, None)),
+            (B, stats(10, b_ms, 0, now, None)),
+        ])
+    }
+
+    /// Active on A from 0 (40 ms), B clearly better (10 ms) from `T0`, switch started at `T0 + 3 s`.
+    fn switching_a_to_b() -> (PathSelector, u64) {
+        let mut s = active_on_a();
+        assert_eq!(poll(&mut s, T0, &ab(T0, 40, 10)), vec![]);
+        let start = T0 + SUSTAIN_US;
+        assert_eq!(
+            poll(&mut s, start, &ab(start, 40, 10)),
+            vec![SelectorOutput::Carry(B)]
+        );
+        (s, start)
+    }
+
+    #[test]
+    fn alternatives_reprobed_every_250ms() {
+        let s = active_on_a();
+        assert_eq!(s.probe_interval(A, 1_000), None);
+        assert_eq!(s.probe_interval(B, 1_000), Some(250_000));
+    }
+
+    #[test]
+    fn switches_only_after_3s_clearly_better() {
+        let mut s = active_on_a();
+        assert_eq!(poll(&mut s, T0, &ab(T0, 40, 10)), vec![]);
+        let t = T0 + 2_999_999;
+        assert_eq!(poll(&mut s, t, &ab(t, 40, 10)), vec![]);
+        let t = T0 + 3_000_000;
+        assert_eq!(
+            poll(&mut s, t, &ab(t, 40, 10)),
+            vec![SelectorOutput::Carry(B)]
+        );
+        assert_eq!(
+            s.state(),
+            SelectorState::Switching {
+                from: A,
+                to: B,
+                since_us: t
+            }
+        );
+    }
+
+    #[test]
+    fn sustain_restarts_when_candidate_dips() {
+        let mut s = active_on_a();
+        assert_eq!(poll(&mut s, T0, &ab(T0, 40, 10)), vec![]);
+        let t = T0 + 1_000_000;
+        assert_eq!(poll(&mut s, t, &ab(t, 40, 40)), vec![]);
+        let t = T0 + 1_500_000;
+        assert_eq!(poll(&mut s, t, &ab(t, 40, 10)), vec![]);
+        let t = T0 + 3_000_000;
+        assert_eq!(poll(&mut s, t, &ab(t, 40, 10)), vec![]);
+        let t = T0 + 4_500_000;
+        assert_eq!(
+            poll(&mut s, t, &ab(t, 40, 10)),
+            vec![SelectorOutput::Carry(B)]
+        );
+    }
+
+    #[test]
+    fn no_better_switch_within_10s_of_last_switch() {
+        let mut s = active_on_a();
+        assert_eq!(poll(&mut s, 1, &ab(1, 40, 10)), vec![]);
+        let t = 9_999_999;
+        assert_eq!(poll(&mut s, t, &ab(t, 40, 10)), vec![]);
+        let t = 10_000_000;
+        assert_eq!(
+            poll(&mut s, t, &ab(t, 40, 10)),
+            vec![SelectorOutput::Carry(B)]
+        );
+    }
+
+    #[test]
+    fn make_before_break_keeps_old_until_first_arrival() {
+        let (mut s, start) = switching_a_to_b();
+        assert_eq!(s.carried().collect::<Vec<_>>(), vec![A, B]);
+        assert_eq!(s.probe_interval(B, start), None);
+        let t = start + 20_000;
+        assert_eq!(poll(&mut s, t, &ab(t, 40, 10)), vec![]);
+        s.on_first_arrival(B, t);
+        let t = t + 10_000;
+        assert_eq!(
+            poll(&mut s, t, &ab(t, 40, 10)),
+            vec![
+                SelectorOutput::Release(A),
+                SelectorOutput::Switched {
+                    from: Some(A),
+                    to: B,
+                    reason: SwitchReason::Better
+                },
+            ]
+        );
+        assert_eq!(s.carried().collect::<Vec<_>>(), vec![B]);
+        assert_eq!(
+            s.state(),
+            SelectorState::Active {
+                path: B,
+                since_us: t
+            }
+        );
+    }
+
+    #[test]
+    fn arrival_on_wrong_path_is_ignored() {
+        let (mut s, start) = switching_a_to_b();
+        s.on_first_arrival(C, start);
+        s.on_first_arrival(A, start);
+        let t = start + 10_000;
+        assert_eq!(poll(&mut s, t, &ab(t, 40, 10)), vec![]);
+        assert!(matches!(s.state(), SelectorState::Switching { .. }));
+    }
+
+    #[test]
+    fn switch_times_out_after_1s_and_backs_off_30s() {
+        let (mut s, start) = switching_a_to_b();
+        let t = start + 999_999;
+        assert_eq!(poll(&mut s, t, &ab(t, 40, 10)), vec![]);
+        let t = start + 1_000_000;
+        assert_eq!(
+            poll(&mut s, t, &ab(t, 40, 10)),
+            vec![SelectorOutput::Release(B)]
+        );
+        assert_eq!(
+            s.state(),
+            SelectorState::Active {
+                path: A,
+                since_us: 0
+            }
+        );
+        let mut next_carry = None;
+        let mut t = t;
+        while t < start + 40_000_000 {
+            t += 100_000;
+            let out = poll(&mut s, t, &ab(t, 40, 10));
+            if out.contains(&SelectorOutput::Carry(B)) {
+                next_carry = Some(t);
+                break;
+            }
+            assert_eq!(out, vec![]);
+        }
+        assert!(
+            next_carry.is_some_and(|c| c >= start + 31_000_000),
+            "{next_carry:?}"
+        );
+    }
+
+    #[test]
+    fn to_path_removed_aborts_switch() {
+        let (mut s, start) = switching_a_to_b();
+        let t = start + 10_000;
+        let a_only = map(&[(A, stats(10, 40, 0, t, None))]);
+        assert_eq!(poll(&mut s, t, &a_only), vec![SelectorOutput::Release(B)]);
+        assert_eq!(
+            s.state(),
+            SelectorState::Active {
+                path: A,
+                since_us: 0
+            }
+        );
+        s.on_first_arrival(B, t);
+        assert_eq!(poll(&mut s, t + 1, &a_only), vec![]);
+    }
+
+    #[test]
+    fn old_path_dying_mid_switch_completes_on_new() {
+        let (mut s, start) = switching_a_to_b();
+        let t = start + 10_000;
+        let b_only = map(&[(B, stats(10, 10, 0, t, None))]);
+        assert_eq!(
+            poll(&mut s, t, &b_only),
+            vec![
+                SelectorOutput::Release(A),
+                SelectorOutput::Switched {
+                    from: Some(A),
+                    to: B,
+                    reason: SwitchReason::Failover
+                },
+            ]
+        );
+        assert_eq!(
+            s.state(),
+            SelectorState::Active {
+                path: B,
+                since_us: t
+            }
+        );
+    }
+
+    #[test]
+    fn both_paths_dead_mid_switch_stalls() {
+        let (mut s, start) = switching_a_to_b();
+        let t = start + 10_000;
+        assert_eq!(
+            poll(&mut s, t, &map(&[])),
+            vec![
+                SelectorOutput::Release(A),
+                SelectorOutput::Release(B),
+                SelectorOutput::Stalled
+            ]
+        );
+        assert_eq!(
+            s.state(),
+            SelectorState::Probing {
+                since_us: t,
+                stalled: true
+            }
+        );
+        assert_eq!(poll(&mut s, t + 1, &map(&[])), vec![]);
+        let c = map(&[(C, stats(10, 10, 0, t, None))]);
+        assert_eq!(poll(&mut s, t + 2, &c), initial(C));
+    }
+
+    #[test]
+    fn both_paths_silent_mid_switch_stalls() {
+        let (mut s, start) = switching_a_to_b();
+        // Neither path has replied since the switch started: both dead 250 ms later.
+        let silent = ab(start - ACTIVE_DEAD_US, 40, 10);
+        let t = start + ACTIVE_DEAD_US;
+        assert_eq!(
+            poll(&mut s, t, &silent),
+            vec![
+                SelectorOutput::Release(A),
+                SelectorOutput::Release(B),
+                SelectorOutput::Stalled
+            ]
+        );
+    }
+
+    #[test]
+    fn video_relay_active_moves_to_direct_after_sustain() {
+        let relay = PathKind::ViaDevice(PHONE);
+        let k = Some(20_000);
+        let m = |now| {
+            map(&[
+                (relay, stats(10, 2, 0, now, k)),
+                (A, stats(10, 12, 0, now, k)),
+            ])
+        };
+        let mut s = PathSelector::new(flow(FlowKind::Video), Some(relay), 0);
+        poll(&mut s, 0, &m(0));
+        assert_eq!(poll(&mut s, T0, &m(T0)), vec![]);
+        assert!(s.wants_burst(A, &PathStats::default()));
+        assert!(!s.wants_burst(relay, &PathStats::default()));
+        let t = T0 + SUSTAIN_US;
+        assert_eq!(poll(&mut s, t, &m(t)), vec![SelectorOutput::Carry(A)]);
     }
 }

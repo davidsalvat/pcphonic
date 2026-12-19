@@ -116,10 +116,8 @@ impl PathMeter {
         // At most MAX_SAMPLES (256) samples: every count fits a u32.
         let replies = u32::try_from(n).unwrap_or(u32::MAX);
         let jitter_us = (n >= 2).then(|| jitter_sum / (n as u64 - 1));
-        let p95_rtt_us = (n > 0).then(|| {
-            rtts.sort_unstable();
-            rtts[(95 * n).div_ceil(100) - 1]
-        });
+        // Nearest rank: the ceil(0.95 n)-th smallest (selection, no full sort).
+        let p95_rtt_us = (n > 0).then(|| *rtts.select_nth_unstable((95 * n).div_ceil(100) - 1).1);
         let total = u64::from(replies) + u64::from(lost);
         // lost <= total, so the ratio is at most 1000 and fits a u16.
         let loss_permille = (u64::from(lost) * 1000)
