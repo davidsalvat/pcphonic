@@ -17,7 +17,8 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use anyhow::Context as _;
-use pcphonic_dsp::voice::{ProfileId, VoiceCommand, lin_to_db};
+use pcphonic_dsp::voice::auto::CLOSE_VOICE_EXIT_DBFS;
+use pcphonic_dsp::voice::{Posture, ProfileId, VoiceCommand, lin_to_db};
 use pcphonic_engine::{Stats, load_f32};
 use pcphonic_proto::{Majors, PcId, QUIC_PORT, SUPPORTED_MAJORS};
 use pcphonic_transport::{MIC_RESERVE_TIMEOUT, Server, ServerOptions, TrustState, WindowTiming};
@@ -209,6 +210,46 @@ pub fn position_of(profile: ProfileId, pocket: bool) -> Position {
     }
 }
 
+/// The phone is in a pocket: near, held and the voice muffled or quiet (below
+/// [`CLOSE_VOICE_EXIT_DBFS`] on the speech-level meter). The same condition the automatic voice
+/// profile uses to refuse Ear (`pcphonic_dsp::voice::auto`, Task 14 device run D1): there it
+/// gives Hand, here the window draws the pocket.
+pub fn pocket_situation(near: bool, posture: Posture, muffled: bool) -> bool {
+    near && posture == Posture::Handheld && muffled
+}
+
+/// Follows [`pocket_situation`] from the phone's latest sensor state and the speech level, the
+/// way the automatic profile does: the voice is judged only on speech (a pause keeps the last
+/// judgment) and only near and held; a Moving moment (walking with the phone in a pocket) keeps
+/// the answer; anything else forgets the voice.
+#[derive(Debug, Default)]
+struct PocketWatch {
+    /// The last speech heard near and held was muffled (`None`: none heard).
+    muffled: Option<bool>,
+    pocket: bool,
+}
+
+impl PocketWatch {
+    /// `speech_dbfs`: the speech-level meter (NaN when there was no speech).
+    fn update(&mut self, near: Option<bool>, posture: Option<Posture>, speech_dbfs: f32) -> bool {
+        match (near, posture) {
+            (Some(true), Some(Posture::Handheld)) => {
+                if speech_dbfs.is_finite() {
+                    self.muffled = Some(speech_dbfs < CLOSE_VOICE_EXIT_DBFS);
+                }
+                self.pocket = pocket_situation(true, Posture::Handheld, self.muffled == Some(true));
+            }
+            // Walking with the phone in a pocket (or at the ear): no change.
+            (Some(true), Some(Posture::Moving)) => {}
+            _ => {
+                self.muffled = None;
+                self.pocket = false;
+            }
+        }
+        self.pocket
+    }
+}
+
 /// The voice profile for a position the user chose (a pocket is processed as Hand).
 fn profile_for(p: Position) -> ProfileId {
     match p {
@@ -302,6 +343,7 @@ struct UiObserver {
     speaking: Speaking,
     numbers: Numbers,
     last_tick_us: Option<u64>,
+    pocket: PocketWatch,
 }
 
 impl UiObserver {
@@ -312,6 +354,7 @@ impl UiObserver {
             speaking: Speaking::default(),
             numbers: Numbers::default(),
             last_tick_us: None,
+            pocket: PocketWatch::default(),
         }
     }
 }
@@ -345,8 +388,16 @@ impl StatsObserver for UiObserver {
             self.speaking = Speaking::default();
             false
         };
+        // The pocket: near, held and a muffled voice (the condition the automatic profile uses
+        // to refuse Ear), from the phone's sensor events and the voice stage's speech level. Only
+        // when the automatic choice is on: a position the user picked is shown as picked.
+        let (near, posture) = shared.phone_sensors();
+        let pocket = self
+            .pocket
+            .update(near, posture, load_f32(&stats.voice.speech_rms_dbfs_1s))
+            && !self.ui.chosen_by_user.load(Ordering::Relaxed);
         let position = if session && voice {
-            stats.voice.profile().map(|p| position_of(p, false))
+            stats.voice.profile().map(|p| position_of(p, pocket))
         } else {
             None
         };
@@ -982,6 +1033,50 @@ mod tests {
         ] {
             assert_eq!(profile_for(position_of(p, false)), p);
         }
+    }
+
+    #[test]
+    fn pocket_situation_needs_all_three() {
+        assert!(pocket_situation(true, Posture::Handheld, true));
+        for (near, posture, muffled) in [
+            (false, Posture::Handheld, true),
+            (true, Posture::Handheld, false),
+            (true, Posture::LyingStill, true),
+            (true, Posture::Moving, true),
+            (false, Posture::LyingStill, false),
+        ] {
+            assert!(
+                !pocket_situation(near, posture, muffled),
+                "{near} {posture:?} {muffled}"
+            );
+        }
+    }
+
+    /// The window's pocket follows the phone's sensors and the speech level: near, held and a
+    /// voice below the close-voice exit level; a pause in the speech or a Moving moment (walking)
+    /// keeps it; a close voice, far, or lying flat ends it.
+    #[test]
+    fn pocket_watch_follows_sensors_and_voice() {
+        let mut w = PocketWatch::default();
+        let held = Some(Posture::Handheld);
+        // Nothing known yet.
+        assert!(!w.update(None, None, f32::NAN));
+        // Near and held, no speech yet: not known to be muffled.
+        assert!(!w.update(Some(true), held, f32::NAN));
+        // A muffled voice: a pocket.
+        assert!(w.update(Some(true), held, -40.0));
+        // A pause, then walking: still the pocket.
+        assert!(w.update(Some(true), held, f32::NAN));
+        assert!(w.update(Some(true), Some(Posture::Moving), -40.0));
+        // A close voice: the ear, not a pocket.
+        assert!(!w.update(Some(true), held, -30.0));
+        assert!(w.update(Some(true), held, -36.5));
+        // Out of the pocket: far, or lying flat, forgets the voice.
+        assert!(!w.update(Some(false), held, -40.0));
+        assert!(!w.update(Some(true), held, f32::NAN));
+        assert!(w.update(Some(true), held, -45.0));
+        assert!(!w.update(Some(true), Some(Posture::LyingStill), -45.0));
+        assert!(!w.update(Some(true), held, f32::NAN));
     }
 
     #[test]

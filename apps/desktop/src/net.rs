@@ -34,7 +34,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use pcphonic_engine::{NetEvent, NetSide};
 use pcphonic_proto::control::MAX_ADDRESSES;
-use pcphonic_proto::{MAX_PAIRING_ADDRS, Majors, ModuleOpen, PairingInfo, PcId};
+use pcphonic_proto::{Datagram, MAX_PAIRING_ADDRS, Majors, ModuleOpen, PairingInfo, PcId};
 use pcphonic_transport::mdns::Advertiser;
 use pcphonic_transport::{
     Congestion, MicSink, Server, ServerEvent, TrustState, TrustedPhone, WindowClosed, run_responder,
@@ -103,6 +103,8 @@ impl EngineSink {
 impl MicSink for EngineSink {
     fn stream_started(&mut self, open: &ModuleOpen) {
         self.streaming = false;
+        // A new stream: the last one's proximity and posture no longer hold.
+        self.shared.phone_sensors.store(0, Ordering::Relaxed);
         if self.net.start_stream(open) {
             self.shared.session.fetch_add(1, Ordering::Relaxed);
             self.shared.connected.store(true, Ordering::Relaxed);
@@ -124,6 +126,12 @@ impl MicSink for EngineSink {
                 }
             }
             NetEvent::Pong => self.shared.publish_clock(&self.net),
+            // Also kept here for the window's pocket (the voice stage has its own copy).
+            NetEvent::MicEvent => {
+                if let Ok(Datagram::MicEvent(e)) = pcphonic_proto::datagram::decode(dg) {
+                    self.shared.note_phone_event(&e);
+                }
+            }
             _ => {}
         }
     }

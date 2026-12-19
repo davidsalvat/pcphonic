@@ -26,11 +26,15 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use anyhow::{Context as _, bail};
 use cpal::traits::{DeviceTrait, StreamTrait};
 use cpal::{FromSample, OutputCallbackInfo, SampleFormat, SizedSample};
-use pcphonic_dsp::voice::{ProfileId, QUIET_SPEECH_DBFS, VoiceCommand, VoiceConfig, lin_to_db};
+use pcphonic_dsp::voice::{
+    Posture, ProfileId, QUIET_SPEECH_DBFS, VoiceCommand, VoiceConfig, lin_to_db,
+};
 use pcphonic_engine::{
     AudioSide, AutoSwitch, NetEvent, NetSide, ReceiverConfig, Stats, VoiceStage, VoiceStats,
     VoiceWaker, load_f32, receiver, receiver_with_voice,
 };
+use pcphonic_proto::MicEvent;
+use pcphonic_proto::datagram::{event_kind, posture};
 use pcphonic_proto::wire::{
     DEFAULT_PORT, MAX_DATAGRAM, MAX_FRAME_SAMPLES, Packet, SAMPLE_RATE, encode,
 };
@@ -74,6 +78,13 @@ const DRIFT_WINDOW: usize = 300;
 /// Seconds of points before a drift estimate is shown.
 const DRIFT_MIN_POINTS: usize = 10;
 
+/// `NetShared::phone_sensors` bits 0-1: proximity unknown (0), far, near.
+const NEAR_MASK: u8 = 0b11;
+const NEAR_FAR: u8 = 1;
+const NEAR_NEAR: u8 = 2;
+/// Bits 2-3: the posture value + 1 (0: unknown).
+const POSTURE_SHIFT: u32 = 2;
+
 /// What the network side publishes for the stats loop.
 #[derive(Debug)]
 pub struct NetShared {
@@ -93,6 +104,9 @@ pub struct NetShared {
     /// How the Mic owner's connection reaches this PC, for the window's route icon (written by
     /// the control thread every second): [`crate::route::encode_route`].
     pub route: AtomicU8,
+    /// The phone's latest proximity and posture events of this stream, packed (see
+    /// [`NetShared::note_phone_event`]), for the window's pocket; 0 when none.
+    pub phone_sensors: AtomicU8,
 }
 
 impl Default for NetShared {
@@ -104,6 +118,7 @@ impl Default for NetShared {
 impl NetShared {
     pub fn new() -> Self {
         Self {
+            phone_sensors: AtomicU8::new(0),
             route: AtomicU8::new(0),
             connected: AtomicBool::new(false),
             session: AtomicU64::new(0),
@@ -113,6 +128,42 @@ impl NetShared {
             quic_rtt_us: AtomicI64::new(-1),
             quiet: AtomicBool::new(false),
         }
+    }
+
+    /// Takes a phone sensor event (a `MicEvent`, as the voice stage gets it) into
+    /// `phone_sensors`: proximity and posture only; anything else, or an unknown value, is
+    /// ignored. Written by the QUIC sink only (one writer).
+    pub fn note_phone_event(&self, e: &MicEvent) {
+        let s = self.phone_sensors.load(Ordering::Relaxed);
+        let s = match (e.kind, e.value) {
+            (event_kind::PROXIMITY, 0) => (s & !NEAR_MASK) | NEAR_FAR,
+            (event_kind::PROXIMITY, 1) => (s & !NEAR_MASK) | NEAR_NEAR,
+            (event_kind::POSTURE, v) => match u8::try_from(v) {
+                Ok(p @ (posture::HANDHELD | posture::LYING_STILL | posture::MOVING)) => {
+                    (s & NEAR_MASK) | ((p + 1) << POSTURE_SHIFT)
+                }
+                _ => return,
+            },
+            _ => return,
+        };
+        self.phone_sensors.store(s, Ordering::Relaxed);
+    }
+
+    /// The phone's latest proximity and posture (`None` until an event says).
+    pub fn phone_sensors(&self) -> (Option<bool>, Option<Posture>) {
+        let s = self.phone_sensors.load(Ordering::Relaxed);
+        let near = match s & NEAR_MASK {
+            NEAR_FAR => Some(false),
+            NEAR_NEAR => Some(true),
+            _ => None,
+        };
+        let posture = match (s >> POSTURE_SHIFT).checked_sub(1) {
+            Some(posture::HANDHELD) => Some(Posture::Handheld),
+            Some(posture::LYING_STILL) => Some(Posture::LyingStill),
+            Some(posture::MOVING) => Some(Posture::Moving),
+            _ => None,
+        };
+        (near, posture)
     }
 
     /// Publishes the engine's clock-sync state (drift and the round trip of the sample in use).
@@ -1369,6 +1420,40 @@ fn stats_loop(
 mod tests {
     use super::*;
     use pcphonic_proto::wire::{AudioHeader, encode_audio};
+
+    #[test]
+    fn phone_sensors_keep_the_latest_proximity_and_posture() {
+        let shared = NetShared::new();
+        assert_eq!(shared.phone_sensors(), (None, None));
+        let ev = |kind, value| MicEvent {
+            event_seq: 0,
+            capture_time_us: 0,
+            kind,
+            value,
+        };
+        shared.note_phone_event(&ev(event_kind::PROXIMITY, 1));
+        assert_eq!(shared.phone_sensors(), (Some(true), None));
+        shared.note_phone_event(&ev(event_kind::POSTURE, i16::from(posture::HANDHELD)));
+        assert_eq!(
+            shared.phone_sensors(),
+            (Some(true), Some(Posture::Handheld))
+        );
+        shared.note_phone_event(&ev(event_kind::PROXIMITY, 0));
+        shared.note_phone_event(&ev(event_kind::POSTURE, i16::from(posture::MOVING)));
+        assert_eq!(shared.phone_sensors(), (Some(false), Some(Posture::Moving)));
+        // Unknown kinds and values (a newer phone), and handling spans, change nothing.
+        for (kind, value) in [
+            (event_kind::POSTURE, 9),
+            (event_kind::PROXIMITY, 2),
+            (event_kind::HANDLING, 1),
+            (77, 1),
+        ] {
+            shared.note_phone_event(&ev(kind, value));
+        }
+        assert_eq!(shared.phone_sensors(), (Some(false), Some(Posture::Moving)));
+        shared.note_phone_event(&ev(event_kind::POSTURE, i16::from(posture::LYING_STILL)));
+        assert_eq!(shared.phone_sensors().1, Some(Posture::LyingStill));
+    }
 
     fn renderer(channels: usize, max_frames: usize) -> (NetSide, Renderer) {
         let (net, audio, _stats) = receiver(ReceiverConfig {
