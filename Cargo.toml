@@ -23,6 +23,8 @@ tracing = "0.1"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 rcgen = { version = "0.14", default-features = false, features = ["ring", "crypto"] }
 subtle = "2.6"
+# Administrator proofs (crates/access): ECDSA P-256 verification.
+ring = "0.17.14"
 getrandom = "0.4"
 zeroize = "1"
 serde = { version = "1", features = ["derive"] }

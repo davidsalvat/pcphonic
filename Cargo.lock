@@ -3146,6 +3146,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "pcphonic-access"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.4.4",
+ "ring",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "pcphonic-desktop"
 version = "0.1.0"
 dependencies = [
@@ -3211,6 +3222,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "pcphonic-input"
+version = "0.1.0"
+dependencies = [
+ "allocation-counter",
+ "proptest",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "pcphonic-mobile"
 version = "0.1.0"
 dependencies = [
@@ -3257,6 +3277,14 @@ dependencies = [
  "base64 0.22.1",
  "proptest",
  "sha2 0.10.9",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "pcphonic-route"
+version = "0.1.0"
+dependencies = [
+ "proptest",
  "thiserror 2.0.21",
 ]
 
