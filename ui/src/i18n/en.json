@@ -2,7 +2,7 @@
   "app": { "name": "PCphonic" },
   "tray": { "open": "Open", "quit": "Quit" },
   "startError": {
-    "cableMissing": "Something is missing on your computer for Discord to hear you.",
+    "cableMissing": "Something Discord needs to hear you is missing. Reinstall PCphonic.",
     "alreadyOpen": "PCphonic is already open in another window. Close it and try again.",
     "other": "PCphonic could not start. Close the app and open it again."
   },

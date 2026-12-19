@@ -56,6 +56,10 @@ export interface PhoneEntry {
 
 export type Unsubscribe = () => void;
 
+export interface HintKey {
+  key: "hint.noNetwork" | "hint.firewallMaybe" | "hint.noPhoneYet";
+}
+
 export interface StartError {
   key: "startError.cableMissing" | "startError.alreadyOpen" | "startError.other";
 }
@@ -75,6 +79,9 @@ export interface Bridge {
   pairingUri(): Promise<string | null>;
   /** Why the PC side could not start (an i18n key under `startError.`), or null. */
   startError(): Promise<StartError | null>;
+  /** The last hint the PC side gave (an i18n key under `hint.`), or null; the `hint` event
+      says new ones as they come. */
+  hint(): Promise<HintKey | null>;
   onStartError(cb: (e: StartError) => void): Unsubscribe;
 }
 

@@ -30,7 +30,7 @@ use tauri::ipc::Channel;
 use tauri::{AppHandle, Emitter as _, Manager as _, RunEvent, State, WebviewWindowBuilder, Wry};
 use tracing::warn;
 
-use crate::bridge::{Bridge, Emit, StartError, TrayState, tray_state};
+use crate::bridge::{Bridge, Emit, HintKey, StartError, TrayState, tray_state};
 
 /// The window's label in `tauri.conf.json`.
 const MAIN: &str = "main";
@@ -127,6 +127,11 @@ fn phone_shape(app: State<'_, Arc<App>>) -> Option<PhoneShapeInfo> {
 #[tauri::command]
 fn pairing_uri(app: State<'_, Arc<App>>) -> Option<String> {
     app.bridge.pairing_uri()
+}
+
+#[tauri::command]
+fn hint(app: State<'_, Arc<App>>) -> Option<HintKey> {
+    app.bridge.hint()
 }
 
 #[tauri::command]
@@ -308,6 +313,7 @@ fn run() -> anyhow::Result<()> {
             pairing_uri,
             subscribe_pose,
             start_error,
+            hint,
         ])
         .build(tauri::generate_context!())
         .context("the window could not be opened")?;

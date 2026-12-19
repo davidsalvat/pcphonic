@@ -2,7 +2,7 @@
   "app": { "name": "PCphonic" },
   "tray": { "open": "Abrir", "quit": "Salir" },
   "startError": {
-    "cableMissing": "Falta una pieza en el ordenador para que Discord te oiga.",
+    "cableMissing": "Falta una pieza para que Discord te oiga. Vuelve a instalar PCphonic.",
     "alreadyOpen": "PCphonic ya está abierto en otra ventana. Ciérrala y vuelve a intentarlo.",
     "other": "PCphonic no ha podido arrancar. Cierra la app y vuelve a abrirla."
   },

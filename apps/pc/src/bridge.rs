@@ -97,13 +97,26 @@ pub fn hint_key(hint: Hint) -> &'static str {
 pub struct AppView {
     /// The pairing link on screen (a single-use secret: never logged).
     uri: Mutex<Option<String>>,
+    /// The last hint, for a window that was not listening when it was said.
+    hint: Mutex<Option<Hint>>,
     out: Arc<dyn Emit>,
+}
+
+/// A hint for the window (`{ key }`, an i18n key).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct HintKey {
+    pub key: &'static str,
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 impl AppView {
     pub fn new(out: Arc<dyn Emit>) -> Self {
         Self {
             uri: Mutex::new(None),
+            hint: Mutex::new(None),
             out,
         }
     }
@@ -114,6 +127,13 @@ impl AppView {
             Ok(u) => u.clone(),
             Err(poisoned) => poisoned.into_inner().clone(),
         }
+    }
+
+    /// The last hint said, kept until a newer one replaces it. The only one cleared by itself is
+    /// `hint.noNetwork`: a code on screen means there is a network again. `hint.noPhoneYet` stays
+    /// after a phone connects; the window shows hints only while it is searching.
+    pub fn hint(&self) -> Option<HintKey> {
+        lock(&self.hint).map(|h| HintKey { key: hint_key(h) })
     }
 
     fn set(&self, uri: Option<&str>) {
@@ -127,6 +147,12 @@ impl AppView {
 
 impl PairingView for AppView {
     fn show(&self, uri: &str) {
+        {
+            let mut hint = lock(&self.hint);
+            if *hint == Some(Hint::NoNetwork) {
+                *hint = None;
+            }
+        }
         self.set(Some(uri));
     }
 
@@ -135,6 +161,7 @@ impl PairingView for AppView {
     }
 
     fn say(&self, hint: Hint) {
+        *lock(&self.hint) = Some(hint);
         self.out.emit("hint", json!(hint_key(hint)));
     }
 }
@@ -234,6 +261,11 @@ impl Bridge {
         self.view.uri()
     }
 
+    /// The last hint (see [`AppView::hint`]).
+    pub fn hint(&self) -> Option<HintKey> {
+        self.view.hint()
+    }
+
     pub fn latest_pose(&self) -> Option<PoseReading> {
         self.with(ReceiverHandle::latest_pose).flatten()
     }
@@ -325,6 +357,33 @@ mod tests {
         );
         assert_eq!(parse_position("Ear"), None);
         assert_eq!(parse_position(""), None);
+    }
+
+    #[test]
+    fn last_hint_is_kept_for_the_window() {
+        let view = AppView::new(Arc::new(Recorder::default()));
+        assert_eq!(view.hint(), None);
+        // Said before the window listens: still there when it asks.
+        view.say(Hint::NoNetwork);
+        assert_eq!(
+            view.hint(),
+            Some(HintKey {
+                key: "hint.noNetwork"
+            })
+        );
+        // A code on screen needs a network: that hint is no longer true.
+        view.show("https://pcphonic.app/p#abc");
+        assert_eq!(view.hint(), None);
+        // A newer hint replaces the older one; hiding the code keeps it.
+        view.say(Hint::FirewallMaybe);
+        view.say(Hint::NoPhoneYet);
+        view.hide();
+        assert_eq!(
+            view.hint(),
+            Some(HintKey {
+                key: "hint.noPhoneYet"
+            })
+        );
     }
 
     #[test]

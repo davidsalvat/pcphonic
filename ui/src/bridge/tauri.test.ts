@@ -99,3 +99,12 @@ describe("tauriBridge start error", () => {
     expect(got).toEqual(["startError.cableMissing"]);
   });
 });
+
+describe("tauriBridge hint", () => {
+  afterEach(() => clearMocks());
+
+  it("last_hint_can_be_asked_for", async () => {
+    recordIPC({ hint: { key: "hint.noPhoneYet" } });
+    await expect(tauriBridge().hint()).resolves.toEqual({ key: "hint.noPhoneYet" });
+  });
+});
