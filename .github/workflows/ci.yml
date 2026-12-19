@@ -24,9 +24,10 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
-      # cpal (apps/desktop) builds alsa-sys on Linux, which needs the ALSA headers.
+      # cpal (apps/desktop) builds alsa-sys on Linux, which needs the ALSA headers; Tauri (apps/pc)
+      # needs WebKitGTK, the tray (appindicator), xdo and rsvg headers.
       - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev pkg-config
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev pkg-config libwebkit2gtk-4.1-dev libxdo-dev libayatana-appindicator3-dev librsvg2-dev
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - uses: taiki-e/install-action@nextest

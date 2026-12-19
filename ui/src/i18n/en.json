@@ -1,5 +1,11 @@
 {
   "app": { "name": "PCphonic" },
+  "tray": { "open": "Open", "quit": "Quit" },
+  "hint": {
+    "noNetwork": "Connect your computer to your wifi to see the code.",
+    "firewallMaybe": "Windows may be blocking PCphonic. Set your wifi as a private network.",
+    "noPhoneYet": "Open PCphonic on your phone."
+  },
   "position": {
     "ear": "At your ear",
     "hand": "In your hand",

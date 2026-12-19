@@ -1,0 +1,40 @@
+[package]
+name = "pcphonic-pc"
+description = "PCphonic for Windows: the window, the tray icon and the receiver in one process (Tauri 2)"
+version.workspace = true
+edition.workspace = true
+# Tauri 2.13 needs Rust 1.92 (the rest of the workspace builds with 1.89).
+rust-version = "1.92"
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "PCphonic"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2.8.1", features = [] }
+
+[dependencies]
+pcphonic-desktop = { path = "../desktop" }
+# `tray-icon`: the status icon and its menu; `image-png`: the tray PNGs.
+tauri = { version = "2.13.1", features = ["tray-icon", "image-png"] }
+# A second launch focuses the window that is already open (spec §6).
+tauri-plugin-single-instance = "2.5.5"
+# The system language, for the tray menu's words.
+sys-locale = "0.3.2"
+serde_json = "1"
+anyhow = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[dev-dependencies]
+tempfile = "3"
+pcphonic-proto = { path = "../../crates/proto" }
+
+[features]
+# `cargo tauri build` turns this on: the frontend is embedded and served without a dev server.
+custom-protocol = ["tauri/custom-protocol"]
+
+[lints]
+workspace = true
