@@ -26,7 +26,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use anyhow::{Context as _, bail};
 use cpal::traits::{DeviceTrait, StreamTrait};
 use cpal::{FromSample, OutputCallbackInfo, SampleFormat, SizedSample};
-use pcphonic_dsp::voice::{VoiceCommand, VoiceConfig, lin_to_db};
+use pcphonic_dsp::voice::{ProfileId, QUIET_SPEECH_DBFS, VoiceCommand, VoiceConfig, lin_to_db};
 use pcphonic_engine::{
     AudioSide, NetEvent, NetSide, ReceiverConfig, Stats, VoiceStage, VoiceStats, VoiceWaker,
     load_f32, receiver, receiver_with_voice,
@@ -846,9 +846,6 @@ pub fn next_streak(streak: u32, second: Option<bool>) -> u32 {
     }
 }
 
-/// Speech quieter than this (input RMS over the speech of the last second, dBFS) makes a quiet
-/// second (spec §8, 3a.7).
-const QUIET_SPEECH_DBFS: f32 = -45.0;
 /// A larger share of clipped input samples in that speech makes a clipping second (0.1 %).
 const CLIPPING_RATIO: f32 = 0.001;
 
@@ -865,9 +862,16 @@ pub struct VoiceChecks {
 impl VoiceChecks {
     /// One second of the voice stage: `speech` is its speech level (dBFS) and clipped share
     /// over the last second, each NaN when there was no speech, or `None` when no phone is
-    /// sending (the runs start over). Returns the problems raised this second: each one once
-    /// per run.
-    pub fn second(&mut self, speech: Option<(f32, f32)>) -> Vec<&'static str> {
+    /// sending (the runs start over). `profile` is the profile in effect: speech quieter than
+    /// [`QUIET_SPEECH_DBFS`] (the automatic profile's own threshold) makes a quiet second,
+    /// except in Far, the profile for quiet speech on a table, where the second is fine (spec
+    /// §8 3a.7, final review I1). Returns the problems raised this second: each one once per
+    /// run.
+    pub fn second(
+        &mut self,
+        speech: Option<(f32, f32)>,
+        profile: Option<ProfileId>,
+    ) -> Vec<&'static str> {
         let Some((level, clip_ratio)) = speech else {
             *self = Self {
                 seen: std::mem::take(&mut self.seen),
@@ -879,7 +883,7 @@ impl VoiceChecks {
         let finite = |v: f32| v.is_finite().then_some(v);
         self.quiet_secs = next_streak(
             self.quiet_secs,
-            finite(level).map(|l| l < QUIET_SPEECH_DBFS),
+            finite(level).map(|l| l < QUIET_SPEECH_DBFS && profile != Some(ProfileId::Far)),
         );
         self.clipping_secs = next_streak(
             self.clipping_secs,
@@ -1066,7 +1070,7 @@ fn stats_loop(
                     load_f32(&v.speech_clip_ratio_1s),
                 )
             });
-            for id in checks.second(speech) {
+            for id in checks.second(speech, v.profile()) {
                 println!("Voice check: {id}");
             }
         }
@@ -1328,8 +1332,15 @@ mod tests {
     }
 
     fn checks_over(seconds: &[Option<(f32, f32)>]) -> Vec<Vec<&'static str>> {
+        checks_in(seconds, Some(pcphonic_dsp::voice::ProfileId::Hand))
+    }
+
+    fn checks_in(
+        seconds: &[Option<(f32, f32)>],
+        profile: Option<pcphonic_dsp::voice::ProfileId>,
+    ) -> Vec<Vec<&'static str>> {
         let mut c = VoiceChecks::default();
-        seconds.iter().map(|s| c.second(*s)).collect()
+        seconds.iter().map(|s| c.second(*s, profile)).collect()
     }
 
     #[test]
@@ -1366,11 +1377,49 @@ mod tests {
         assert!(edge.iter().all(Vec::is_empty), "{edge:?}");
     }
 
+    /// Final review I1: a phone lying on the table with quiet speech goes to Far, which is the
+    /// answer to quiet speech; the quiet check must not then ask the user to move the phone.
+    /// The same quiet speech in Hand still raises it. One second is 100 frames.
+    #[test]
+    fn voice_quiet_is_not_raised_in_far_but_is_in_hand() {
+        use pcphonic_dsp::voice::{AutoProfile, Posture, ProfileId, SensorState};
+        let quiet = QUIET_SPEECH_DBFS - 3.0;
+        let on_table = SensorState {
+            posture: Some(Posture::LyingStill),
+            ..SensorState::default()
+        };
+        let mut auto = AutoProfile::new();
+        let mut checks = VoiceChecks::default();
+        let mut now = 0;
+        let mut raised = Vec::new();
+        for _ in 0..30 {
+            for _ in 0..100 {
+                auto.update(&on_table, 0.0, quiet, now);
+                now += 1;
+            }
+            raised.extend(checks.second(Some((quiet, 0.0)), Some(auto.current())));
+        }
+        assert_eq!(auto.current(), ProfileId::Far);
+        assert!(raised.is_empty(), "{raised:?}");
+        // The user chose Far: the same.
+        let far = vec![Some((quiet, 0.0)); 30];
+        assert!(
+            checks_in(&far, Some(ProfileId::Far))
+                .iter()
+                .all(Vec::is_empty)
+        );
+        // In Hand (or before the stage set a profile), the same speech raises it at 10 s.
+        for profile in [Some(ProfileId::Hand), None] {
+            let raised = checks_in(&far, profile);
+            assert_eq!(raised[9], vec!["voice_quiet"], "{profile:?}");
+        }
+    }
+
     #[test]
     fn voice_checks_remember_every_problem_seen() {
         let mut c = VoiceChecks::default();
         for _ in 0..10 {
-            c.second(Some((-50.0, 0.01)));
+            c.second(Some((-50.0, 0.01)), None);
         }
         // In the order they were first raised: clipping after 5 s, quiet after 10 s.
         assert_eq!(c.seen(), ["voice_clipping", "voice_quiet"]);
