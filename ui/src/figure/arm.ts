@@ -222,7 +222,7 @@ export function rigForHeight(heightCm: number, box: PhoneBox = XIAOMI_14T_PRO): 
  * back 14 mm under the envelope's surface. Two thirds of it (all but the top edge and the camera
  * island beside it) are inside the leg's envelope.
  */
-function pocketPose(thigh: Capsule, box: PhoneBox): Goal {
+export function pocketPose(thigh: Capsule, box: PhoneBox): Goal {
   const k = thigh.r / 0.075;
   const t = unit(sub(thigh.b, thigh.a));
   const side = 20 * DEG;
