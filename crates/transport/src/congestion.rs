@@ -39,8 +39,8 @@ struct Shared {
 }
 
 /// The scheduler's and the tests' view of one connection's [`FloorController`]. Every clone of a
-/// controller (quinn clones it for `Connection::congestion_state` and for a NAT rebinding) shares
-/// it; a new controller (a migration to another address) has its own.
+/// controller (quinn clones it for `Connection::congestion_state`) shares it; a new controller (a
+/// migration, including a port change on a dual-stack socket) has its own.
 #[derive(Clone, Debug)]
 pub struct FloorHandle(Arc<Shared>);
 
@@ -116,6 +116,7 @@ impl ControllerFactory for FloorFactory {
             inner: Cubic::new(Arc::clone(&self.inner), now, current_mtu),
             floor: self.floor,
             in_flight: 0,
+            batch: None,
             shared: Arc::new(Shared {
                 video_floor: AtomicU64::new(0),
                 in_flight: AtomicU64::new(0),
@@ -135,6 +136,10 @@ pub struct FloorController {
     floor: u64,
     /// Bytes in flight (see [`FloorHandle::in_flight`]).
     in_flight: u64,
+    /// The `now` and `bytes` of the last [`Controller::on_sent`]: quinn passes the length of the
+    /// whole transmit buffer so far, which grows across the segments and coalesced packets of one
+    /// `poll_transmit` call (one `now`), so only the growth is new bytes.
+    batch: Option<(Instant, u64)>,
     shared: Arc<Shared>,
 }
 
@@ -164,7 +169,12 @@ impl FloorController {
 impl Controller for FloorController {
     fn on_sent(&mut self, now: Instant, bytes: u64, last_packet_number: u64) {
         self.inner.on_sent(now, bytes, last_packet_number);
-        self.in_flight = self.in_flight.saturating_add(bytes);
+        let new = match self.batch {
+            Some((at, len)) if at == now && bytes >= len => bytes - len,
+            _ => bytes,
+        };
+        self.batch = Some((now, bytes));
+        self.in_flight = self.in_flight.saturating_add(new);
         self.publish_in_flight();
         let headroom = self.window().saturating_sub(self.in_flight);
         self.shared
@@ -193,6 +203,7 @@ impl Controller for FloorController {
         self.inner
             .on_end_acks(now, in_flight, app_limited, largest_packet_num_acked);
         self.in_flight = in_flight;
+        self.batch = None;
         self.publish_in_flight();
     }
 
@@ -394,18 +405,40 @@ mod shared_tests {
         let h = floor_controller(c.clone_box()).handle();
         assert_eq!(h.in_flight(), 0);
         assert_eq!(h.min_headroom(), u64::MAX);
+        let t1 = t0 + Duration::from_millis(1);
         c.on_sent(t0, 1_000, 1);
-        c.on_sent(t0, 1_200, 2);
+        c.on_sent(t1, 1_200, 2);
         assert_eq!(h.in_flight(), 2_200);
         assert_eq!(h.min_headroom(), FLOOR_WINDOW - 2_200);
         // quinn's own figure after the acks wins.
         c.on_end_acks(t0, 1_200, false, Some(1));
         assert_eq!(h.in_flight(), 1_200);
-        c.on_sent(t0, 100, 3);
+        c.on_sent(t1, 100, 3);
         assert_eq!(h.in_flight(), 1_300);
         assert_eq!(h.min_headroom(), FLOOR_WINDOW - 2_200);
         // Filling the window shows as no headroom, never as a wrap.
         c.on_sent(t0, 2 * FLOOR_WINDOW, 4);
         assert_eq!(h.min_headroom(), 0);
+    }
+
+    #[test]
+    fn one_transmit_batch_counts_each_segment_once() {
+        // quinn passes the transmit buffer length so far: three 1 200-byte segments of one
+        // poll_transmit call arrive as 1 200, 2 400 and 3 600 at the same instant.
+        let t0 = Instant::now();
+        let mut c = congested(t0);
+        let h = floor_controller(c.clone_box()).handle();
+        for (n, len) in [1_200, 2_400, 3_600].into_iter().enumerate() {
+            c.on_sent(t0, len, n as u64);
+        }
+        assert_eq!(h.in_flight(), 3_600);
+        // The next call starts a new buffer.
+        let t1 = t0 + Duration::from_millis(1);
+        c.on_sent(t1, 1_200, 3);
+        assert_eq!(h.in_flight(), 4_800);
+        // After acks, a new buffer at the same instant counts whole.
+        c.on_end_acks(t1, 0, false, Some(3));
+        c.on_sent(t1, 1_200, 4);
+        assert_eq!(h.in_flight(), 1_200);
     }
 }

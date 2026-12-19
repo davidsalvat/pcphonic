@@ -74,11 +74,17 @@ restore the 64 KiB floor. With no video the controller behaves exactly as today.
 
 **Mechanism.** `FloorController` gets an `Arc` of shared atomics, created per controller by `FloorFactory::build`:
 the extra floor (written by the scheduler, read by `window()`), and published diagnostics: bytes in flight (quinn's
-figure at each `on_end_acks`, plus `on_sent` bytes since) and the smallest headroom `window − in_flight` seen after a
+figure at each `on_end_acks`, plus the bytes sent since: quinn passes `on_sent` the transmit buffer length so far, which grows across the
+segments of one `poll_transmit`, so only the growth at the same instant counts; ACK-only packets count, so the figure
+errs high and the headroom low, never the other way) and the smallest headroom `window − in_flight` seen after a
 send. `congestion::floor_handle(&Connection)` reaches it through `Connection::congestion_state()` (a clone that shares
 the `Arc`; one allocation, never on an audio thread). A migration to a new IP builds a new controller; the scheduler
 re-attaches on every `set_video_rate` (the rate controller calls it every 50–100 ms), so the raised floor follows
-within one report. `Congestion::Default` (comparison runs) has no handle: the scheduler then just does not raise a
+within one report. The PC and phone sockets are dual-stack, so quinn builds a new controller even for a port change.
+When path validation fails, quinn restores the previous path with its old controller; if video closed in between,
+that controller keeps a raised floor. That is harmless: a floor only allows bytes in flight, and without video the
+Mic never fills even the voice floor. A `close_video` racing a `send_video` or two `set_video_rate` calls can leave a
+stale floor until the next rate report, which corrects it. `Congestion::Default` (comparison runs) has no handle: the scheduler then just does not raise a
 floor.
 
 **Real time.** `window()` adds one relaxed atomic load; `on_sent`/`on_end_acks` add a few relaxed atomic stores.
