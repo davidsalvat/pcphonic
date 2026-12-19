@@ -18,6 +18,11 @@ pub struct Context {
     pub phone_vpn_active: Option<bool>,
     pub pc_vpn_active: Option<bool>,
     pub virtual_mic_installed: Option<bool>,
+    /// Whether the PC answered at all during this search: any probe reply or TLS response.
+    pub pc_answered: Option<bool>,
+    /// How long USB tethering has been on without any answer from the PC on that link
+    /// (`None` when tethering is off).
+    pub tether_silent_secs: Option<u32>,
 }
 
 /// Action the app can offer with a button.

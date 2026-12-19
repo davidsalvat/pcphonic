@@ -8,6 +8,13 @@
       "message": "El móvil y el ordenador están en redes diferentes.",
       "fix": "Conectar con cable"
     },
+    "router_isolation": {
+      "message": "Tu router no deja que tus aparatos se hablen.",
+      "fix": "Conectar con cable"
+    },
+    "charge_only_cable": {
+      "message": "Este cable parece que solo carga. Prueba con otro."
+    },
     "vpn_active": {
       "message": "Tienes una VPN activa y puede bloquear la conexión."
     },

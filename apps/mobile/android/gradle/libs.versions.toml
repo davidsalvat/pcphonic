@@ -11,6 +11,15 @@ coreKtx = "1.20.0"
 lifecycle = "2.11.1"
 # Needed by the UniFFI Kotlin bindings of the Rust engine.
 jna = "5.19.1"
+# Google code scanner: reads the QR code without the camera permission (Play Services UI).
+playServicesCodeScanner = "16.1.0"
+# ModuleInstallClient (downloads the scanner module) and GoogleApiAvailability.
+playServicesBase = "18.11.1"
+# Play services bring an old androidx.fragment transitively; the activity-result API needs >= 1.3.
+fragment = "1.9.2"
+# JVM unit tests. org.json: Android's copy is a stub on the JVM, the real one runs the tests.
+junit = "4.13.2"
+orgJson = "20261213"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
@@ -20,6 +29,11 @@ androidx-compose-bom = { group = "androidx.compose", name = "compose-bom", versi
 androidx-compose-ui = { group = "androidx.compose.ui", name = "ui" }
 androidx-compose-material3 = { group = "androidx.compose.material3", name = "material3" }
 jna = { group = "net.java.dev.jna", name = "jna", version.ref = "jna" }
+play-services-code-scanner = { group = "com.google.android.gms", name = "play-services-code-scanner", version.ref = "playServicesCodeScanner" }
+play-services-base = { group = "com.google.android.gms", name = "play-services-base", version.ref = "playServicesBase" }
+androidx-fragment = { group = "androidx.fragment", name = "fragment", version.ref = "fragment" }
+junit = { group = "junit", name = "junit", version.ref = "junit" }
+org-json = { group = "org.json", name = "json", version.ref = "orgJson" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

@@ -1,17 +1,21 @@
-//! `pcphonic-desktop run`: phone microphone over UDP → jitter buffer → "CABLE Input".
+//! `pcphonic-desktop run`: phone microphone → jitter buffer → "CABLE Input".
+//!
+//! The audio side is the same for both transports; this module holds it and the phase-1 UDP
+//! path (`--transport udp-legacy`, measurement only). The QUIC path is in [`crate::net`].
 //!
 //! Threads:
 //! - **audio** (WASAPI, owned by `cpal`, raised to MMCSS by cpal's `realtime` feature): drains
 //!   the ring into the jitter buffer and writes samples ([`Renderer`]). Real-time rules apply.
-//! - **net**: blocking `recv` (100 ms timeout) → `NetSide::on_datagram`; answers discovery and
-//!   sends the clock-sync pings (10/s for 5 s after a phone appears, then 2/s). It is the only
-//!   thread that calls `recv` on the socket.
+//! - **net**: phase 1: blocking `recv` (100 ms timeout) → `NetSide::on_datagram`; answers
+//!   discovery and sends the clock-sync pings (10/s for 5 s after a phone appears, then 2/s).
+//!   Phase 2: the QUIC server's tokio tasks ([`crate::net`]).
 //! - **main**: once per second takes the stats, prints a line, appends a CSV row and feeds the
 //!   drift estimators; on Ctrl+C stops everything and writes the summary.
 
 use std::fs::{self, File};
 use std::io::{BufWriter, Write as _};
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::thread;
@@ -25,16 +29,18 @@ use pcphonic_proto::wire::{
     DEFAULT_PORT, MAX_DATAGRAM, MAX_FRAME_SAMPLES, Packet, SAMPLE_RATE, encode,
 };
 use pcphonic_sync::DriftEstimator;
-use pcphonic_transport::{UdpLink, reply_to_hello};
+use pcphonic_transport::legacy::{UdpLink, reply_to_hello};
 use tracing::{info, warn};
 
 use crate::cli::RunArgs;
 use crate::clock::{self, PcClock};
 use crate::devices::{self, Direction};
 use crate::health::StreamHealth;
+use crate::instance::InstanceLock;
+use crate::paths::DataDir;
 use crate::report::{self, Snapshot};
 
-const FRAME_LEN: usize = MAX_FRAME_SAMPLES;
+pub const FRAME_LEN: usize = MAX_FRAME_SAMPLES;
 /// Jitter-buffer capacity (and ring size between the net and audio threads), in frames.
 const CAPACITY_FRAMES: usize = 32;
 /// Output samples between sample-level drift corrections (corrects up to ±1 000 ppm).
@@ -44,7 +50,7 @@ const PING_FAST: Duration = Duration::from_millis(100);
 const PING_SLOW: Duration = Duration::from_millis(500);
 const FAST_PING_PERIOD: Duration = Duration::from_secs(5);
 /// No audio for this long means the phone is gone (it may have died without sending Stop).
-const SILENT_PHONE_US: u64 = 3_000_000;
+pub const SILENT_PHONE_US: u64 = 3_000_000;
 /// Without any hello or audio for this long, print [`NO_PHONE_HINT`] once.
 const NO_PHONE_HINT_AFTER: Duration = Duration::from_secs(15);
 const NO_PHONE_HINT: &str = "No phone yet. Check that this wifi is set to Private and that the \
@@ -55,28 +61,44 @@ const DRIFT_WINDOW: usize = 300;
 /// Seconds of points before a drift estimate is shown.
 const DRIFT_MIN_POINTS: usize = 10;
 
-/// What the net thread publishes for the stats loop.
+/// What the network side publishes for the stats loop.
 #[derive(Debug)]
-struct NetShared {
-    connected: AtomicBool,
+pub struct NetShared {
+    pub connected: AtomicBool,
     /// Bumped when a phone session starts or ends; the stats loop resets its estimators on change.
-    session: AtomicU64,
-    last_audio_us: AtomicU64,
+    pub session: AtomicU64,
+    pub last_audio_us: AtomicU64,
     /// `f64` bits of the clock drift in ppm; NaN when unknown.
-    clock_drift_bits: AtomicU64,
+    pub clock_drift_bits: AtomicU64,
     /// Round trip of the clock-sync sample in use, or -1.
-    clock_rtt_us: AtomicI64,
+    pub clock_rtt_us: AtomicI64,
+    /// QUIC's own round-trip estimate on the streaming connection, or -1 (CSV comparison only).
+    pub quic_rtt_us: AtomicI64,
+    /// The pairing code is on screen: the per-second line is not printed (it would scroll the
+    /// code away). The CSV is still written.
+    pub quiet: AtomicBool,
 }
 
 impl NetShared {
-    fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             connected: AtomicBool::new(false),
             session: AtomicU64::new(0),
             last_audio_us: AtomicU64::new(0),
             clock_drift_bits: AtomicU64::new(f64::NAN.to_bits()),
             clock_rtt_us: AtomicI64::new(-1),
+            quic_rtt_us: AtomicI64::new(-1),
+            quiet: AtomicBool::new(false),
         }
+    }
+
+    /// Publishes the engine's clock-sync state (drift and the round trip of the sample in use).
+    pub fn publish_clock(&self, net: &NetSide) {
+        let drift = net.clock_drift_ppm().unwrap_or(f64::NAN);
+        self.clock_drift_bits
+            .store(drift.to_bits(), Ordering::Relaxed);
+        let rtt = net.clock_offset_us().map_or(-1, |(_, rtt)| rtt);
+        self.clock_rtt_us.store(rtt, Ordering::Relaxed);
     }
 }
 
@@ -144,12 +166,17 @@ impl Renderer {
     }
 }
 
-pub fn run(args: &RunArgs, stop: &Arc<AtomicBool>) -> anyhow::Result<()> {
-    if args.frame_ms != 10 {
-        bail!("only 10 ms frames are supported in phase 1");
-    }
+/// The VB-CABLE devices, checked before anything is opened.
+pub struct Devices {
+    out_dev: cpal::Device,
+    out_name: String,
+    out_mix: cpal::SupportedStreamConfig,
+    cap_name: String,
+}
 
-    // 1. Devices first: a setup problem exits with code 2 before anything is opened.
+/// Step 1 of `run`/`pair`: VB-CABLE present at 48 kHz on both ends. A setup problem is a
+/// [`devices::SetupError`] (exit code 2) before any lock, socket or stream is opened.
+pub fn check_devices() -> anyhow::Result<Devices> {
     let host = cpal::default_host();
     let outputs = devices::list(&host, Direction::Output)?;
     let out_name = devices::cable_playback(&devices::names(&outputs))?.to_owned();
@@ -163,27 +190,38 @@ pub fn run(args: &RunArgs, stop: &Arc<AtomicBool>) -> anyhow::Result<()> {
         devices::take(inputs, &cap_name).context("the VB-CABLE recording device disappeared")?;
     let cap_mix = devices::mix_config(&cap_dev, Direction::Input)?;
     devices::check_rate(&cap_name, cap_mix.sample_rate())?;
+    Ok(Devices {
+        out_dev,
+        out_name,
+        out_mix,
+        cap_name,
+    })
+}
 
-    // 2. Engine and socket.
-    let cfg = ReceiverConfig {
+/// The receiver halves for `args`.
+pub fn engine(args: &RunArgs) -> anyhow::Result<(NetSide, AudioSide, Arc<Stats>)> {
+    if args.frame_ms != 10 {
+        bail!("only 10 ms frames are supported");
+    }
+    Ok(receiver(ReceiverConfig {
         frame_len: FRAME_LEN,
         target_frames: usize::from(args.target_frames),
         capacity_frames: CAPACITY_FRAMES,
         correction_interval: CORRECTION_INTERVAL,
-    };
-    let (net, audio, stats) = receiver(cfg);
-    let link = UdpLink::bind(args.port).with_context(|| {
-        format!(
-            "cannot listen on UDP port {}: is another pcphonic-desktop running?",
-            args.port
-        )
-    })?;
-    if args.port != DEFAULT_PORT {
-        warn!("not the default port: the phone only looks for {DEFAULT_PORT}");
-    }
+    }))
+}
 
-    // 3. Output stream on VB-CABLE.
-    let stream_cfg = devices::low_latency_config(&out_mix);
+/// The running output stream on VB-CABLE and the PC clock anchored to it.
+pub struct Output {
+    stream: cpal::Stream,
+    stream_cfg: cpal::StreamConfig,
+    pub health: Arc<StreamHealth>,
+    pub clock: PcClock,
+}
+
+/// Opens and starts the output stream on "CABLE Input" (never another device).
+pub fn start_output(devs: &Devices, audio: AudioSide, args: &RunArgs) -> anyhow::Result<Output> {
+    let stream_cfg = devices::low_latency_config(&devs.out_mix);
     let health = Arc::new(StreamHealth::default());
     let renderer = Renderer::new(
         audio,
@@ -193,32 +231,179 @@ pub fn run(args: &RunArgs, stop: &Arc<AtomicBool>) -> anyhow::Result<()> {
         Arc::clone(&health),
     );
     let stream = build_output(
-        &out_dev,
+        &devs.out_dev,
         &stream_cfg,
-        out_mix.sample_format(),
+        devs.out_mix.sample_format(),
         renderer,
         &health,
     )?;
     stream
         .play()
         .context("cannot start the VB-CABLE output stream")?;
-    let pc_clock = PcClock::anchored(stream.now());
+    let clock = PcClock::anchored(stream.now());
     info!(
-        device = %out_name,
+        device = %devs.out_name,
         channels = stream_cfg.channels,
-        format = %out_mix.sample_format(),
+        format = %devs.out_mix.sample_format(),
         buffer = ?stream_cfg.buffer_size,
         target_frames = args.target_frames,
-        "playing into VB-CABLE; Discord should use \"{cap_name}\" as its microphone"
+        "playing into VB-CABLE; Discord should use \"{}\" as its microphone",
+        devs.cap_name
     );
     health.wait_for_callbacks(Duration::from_secs(1));
     println!("VB-CABLE output: {}", health.sizes_text());
+    Ok(Output {
+        stream,
+        stream_cfg,
+        health,
+        clock,
+    })
+}
+
+/// The per-second CSV of a session.
+pub struct Recording {
+    csv: BufWriter<File>,
+    csv_path: PathBuf,
+    stamp: String,
+    started: Instant,
+}
+
+impl Recording {
+    pub fn start(out_dir: &std::path::Path) -> anyhow::Result<Self> {
+        fs::create_dir_all(out_dir)
+            .with_context(|| format!("cannot create {}", out_dir.display()))?;
+        let unix = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let stamp = report::utc_stamp(unix);
+        let csv_path = out_dir.join(format!("{stamp}.csv"));
+        let mut csv = BufWriter::new(
+            File::create(&csv_path)
+                .with_context(|| format!("cannot create {}", csv_path.display()))?,
+        );
+        writeln!(csv, "{}", report::CSV_HEADER)?;
+        info!("per-second rows go to {}", csv_path.display());
+        Ok(Self {
+            csv,
+            csv_path,
+            stamp,
+            started: Instant::now(),
+        })
+    }
+
+    /// The stats loop on this thread until Ctrl+C or the output stream dies. Sets `stop` in
+    /// the second case so the network side ends too.
+    pub fn record(
+        &mut self,
+        stats: &Stats,
+        shared: &NetShared,
+        output: &Output,
+        stop: &AtomicBool,
+    ) -> anyhow::Result<Vec<Snapshot>> {
+        let rows = stats_loop(
+            stats,
+            shared,
+            &output.health,
+            output.clock,
+            self.started,
+            stop,
+            &mut self.csv,
+        )?;
+        if output.health.fatal().is_some() {
+            stop.store(true, Ordering::Relaxed);
+        }
+        Ok(rows)
+    }
+
+    /// Stops the output, prints the summary and writes the session JSON. `transport` describes
+    /// the connection in the JSON's config.
+    pub fn finish(
+        mut self,
+        args: &RunArgs,
+        devs: &Devices,
+        output: Output,
+        rows: &[Snapshot],
+        transport: serde_json::Value,
+    ) -> anyhow::Result<()> {
+        let Output {
+            stream,
+            stream_cfg,
+            health,
+            ..
+        } = output;
+        let fatal = health.fatal();
+        drop(stream);
+        self.csv.flush()?;
+        let seconds = self.started.elapsed().as_secs_f64();
+        let summary = report::summarize(rows, seconds, u64::from(args.target_frames));
+        println!("{}", report::summary_text(&summary));
+        let json_path = args.out_dir.join(format!("{}.json", self.stamp));
+        let json = serde_json::json!({
+            "kind": "run",
+            "started_utc": self.stamp,
+            "config": {
+                "frame_ms": args.frame_ms,
+                "target_frames": args.target_frames,
+                "capacity_frames": CAPACITY_FRAMES,
+                "correction_interval": CORRECTION_INTERVAL,
+                "output_device": devs.out_name,
+                "output_channels": stream_cfg.channels,
+                "output_format": devs.out_mix.sample_format().to_string(),
+                "output_buffer": format!("{:?}", stream_cfg.buffer_size),
+                "output_ring_frames": health.ring_frames(),
+                "output_callback_frames": health.callback_frames(),
+                "transport": transport,
+            },
+            "audio_stream_errors": health.errors(),
+            "realtime_denied": health.realtime_denied(),
+            "stopped_by": fatal.map_or_else(
+                || "ctrl+c".to_owned(),
+                |k| format!("output stream error: {k}"),
+            ),
+            "summary": summary,
+        });
+        fs::write(&json_path, serde_json::to_string_pretty(&json)?)
+            .with_context(|| format!("cannot write {}", json_path.display()))?;
+        println!(
+            "Wrote {} and {}",
+            self.csv_path.display(),
+            json_path.display()
+        );
+        if let Some(kind) = fatal {
+            bail!("the VB-CABLE output stopped ({kind})");
+        }
+        Ok(())
+    }
+}
+
+/// The phase-1 path (`--transport udp-legacy`): plain UDP, no pairing, no encryption. Kept only
+/// to compare latencies until task 8b.
+pub fn run_legacy(args: &RunArgs, dir: &DataDir, stop: &Arc<AtomicBool>) -> anyhow::Result<()> {
+    // 1. Devices first: a setup problem exits with code 2 before anything is opened.
+    let devs = check_devices()?;
+    let _instance = InstanceLock::acquire(dir)?;
+
+    // 2. Engine and socket.
+    let (net, audio, stats) = engine(args)?;
+    let link = UdpLink::bind(args.port).with_context(|| {
+        format!(
+            "cannot listen on UDP port {}: is another program using it?",
+            args.port
+        )
+    })?;
+    if args.port != DEFAULT_PORT {
+        warn!("not the default port: the phone only looks for {DEFAULT_PORT}");
+    }
+
+    // 3. Output stream on VB-CABLE.
+    let output = start_output(&devs, audio, args)?;
 
     // 4. Net thread.
     let shared = Arc::new(NetShared::new());
     let net_thread = {
         let shared = Arc::clone(&shared);
         let stop = Arc::clone(stop);
+        let pc_clock = output.clock;
         thread::Builder::new()
             .name("pcphonic-net".into())
             .spawn(move || net_loop(net, &link, pc_clock, &shared, &stop))
@@ -226,67 +411,20 @@ pub fn run(args: &RunArgs, stop: &Arc<AtomicBool>) -> anyhow::Result<()> {
     };
 
     // 5. Stats loop on this thread until Ctrl+C.
-    fs::create_dir_all(&args.out_dir)
-        .with_context(|| format!("cannot create {}", args.out_dir.display()))?;
-    let unix = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
-    let stamp = report::utc_stamp(unix);
-    let csv_path = args.out_dir.join(format!("{stamp}.csv"));
-    let mut csv = BufWriter::new(
-        File::create(&csv_path).with_context(|| format!("cannot create {}", csv_path.display()))?,
-    );
-    writeln!(csv, "{}", report::CSV_HEADER)?;
-    info!("per-second rows go to {}", csv_path.display());
-
-    let started = Instant::now();
-    let rows = stats_loop(&stats, &shared, &health, pc_clock, started, stop, &mut csv)?;
-    let fatal = health.fatal();
-    if fatal.is_some() {
-        // Let the net thread finish too.
-        stop.store(true, Ordering::Relaxed);
-    }
+    let mut rec = Recording::start(&args.out_dir)?;
+    let rows = rec.record(&stats, &shared, &output, stop)?;
 
     // 6. Shutdown.
-    drop(stream);
     if net_thread.join().is_err() {
         warn!("the network thread panicked");
     }
-    csv.flush()?;
-    let seconds = started.elapsed().as_secs_f64();
-    let summary = report::summarize(&rows, seconds, u64::from(args.target_frames));
-    println!("{}", report::summary_text(&summary));
-    let json_path = args.out_dir.join(format!("{stamp}.json"));
-    let json = serde_json::json!({
-        "kind": "run",
-        "started_utc": stamp,
-        "config": {
-            "frame_ms": args.frame_ms,
-            "target_frames": args.target_frames,
-            "capacity_frames": CAPACITY_FRAMES,
-            "correction_interval": CORRECTION_INTERVAL,
-            "output_device": out_name,
-            "output_channels": stream_cfg.channels,
-            "output_format": out_mix.sample_format().to_string(),
-            "output_buffer": format!("{:?}", stream_cfg.buffer_size),
-            "output_ring_frames": health.ring_frames(),
-            "output_callback_frames": health.callback_frames(),
-        },
-        "audio_stream_errors": health.errors(),
-        "realtime_denied": health.realtime_denied(),
-        "stopped_by": fatal.map_or_else(
-            || "ctrl+c".to_owned(),
-            |k| format!("output stream error: {k}"),
-        ),
-        "summary": summary,
-    });
-    fs::write(&json_path, serde_json::to_string_pretty(&json)?)
-        .with_context(|| format!("cannot write {}", json_path.display()))?;
-    println!("Wrote {} and {}", csv_path.display(), json_path.display());
-    if let Some(kind) = fatal {
-        bail!("the VB-CABLE output stopped ({kind})");
-    }
-    Ok(())
+    rec.finish(
+        args,
+        &devs,
+        output,
+        &rows,
+        serde_json::json!({ "kind": "udp-legacy" }),
+    )
 }
 
 fn build_output(
@@ -437,12 +575,7 @@ fn net_loop(
             next_ping = Instant::now() + every;
         }
 
-        let drift = net.clock_drift_ppm().unwrap_or(f64::NAN);
-        shared
-            .clock_drift_bits
-            .store(drift.to_bits(), Ordering::Relaxed);
-        let rtt = net.clock_offset_us().map_or(-1, |(_, rtt)| rtt);
-        shared.clock_rtt_us.store(rtt, Ordering::Relaxed);
+        shared.publish_clock(&net);
     }
 
     // Ctrl+C: tell the phone (best effort) so it goes back to searching at once.
@@ -458,7 +591,7 @@ fn net_loop(
 
 /// The phone stopped or went silent: the engine stops playing and counting, and the stats loop
 /// starts its estimators over (a returning phone must not stretch them across the gap).
-fn end_phone_session(net: &mut NetSide, shared: &NetShared) {
+pub fn end_phone_session(net: &mut NetSide, shared: &NetShared) {
     net.end_session();
     shared.connected.store(false, Ordering::Relaxed);
     shared.session.fetch_add(1, Ordering::Relaxed);
@@ -668,10 +801,13 @@ fn stats_loop(
             drift_audio_ppm: est.audio_drift.ppm(),
             drift_buffer_ppm: est.buffer_drift.ppm(),
             clock_rtt_us: (rtt >= 0).then_some(rtt),
+            quic_rtt_us: Some(shared.quic_rtt_us.load(Ordering::Relaxed)).filter(|v| *v >= 0),
             target_frames: stats.target_frames.load(Ordering::Relaxed),
         };
         prev = now;
-        println!("{}", report::line(&snap));
+        if !shared.quiet.load(Ordering::Relaxed) {
+            println!("{}", report::line(&snap));
+        }
         writeln!(csv, "{}", report::csv_row(&snap))?;
         csv.flush()?;
         rows.push(snap);
@@ -731,9 +867,14 @@ mod tests {
         }
         let mut out = vec![0.0f32; 480 * 2];
         r.render(&mut out, 1_000_000, 10_000);
-        let played = out.chunks_exact(2).filter(|f| f[0] > 0.99).count();
+        let played = out
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .filter(|f| f[0] > 0.99)
+            .count();
         assert!(played > 0, "audio reached the output");
-        assert!(out.chunks_exact(2).all(|f| f[0] == f[1]));
+        assert!(out.as_chunks::<2>().0.iter().all(|f| f[0] == f[1]));
     }
 
     #[test]
@@ -747,7 +888,7 @@ mod tests {
         r.render(&mut out, 1_000_000, 10_000);
         let played = out.iter().filter(|&&s| s == 1_000).count();
         assert!(played >= 480 * 2, "played {played}");
-        assert!(out.chunks_exact(2).all(|f| f[0] == f[1]));
+        assert!(out.as_chunks::<2>().0.iter().all(|f| f[0] == f[1]));
     }
 
     #[test]

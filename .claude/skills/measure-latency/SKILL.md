@@ -3,16 +3,32 @@ name: measure-latency
 description: Measures the end-to-end PC ↔ phone delay and compares it with the project budget. Use it after changing anything in the audio path, the transport or the buffer.
 ---
 
-Phase 1 (phone microphone → PC → VB-CABLE). Three measurements, all from `pcphonic-desktop`
-(see `/dev-desktop` for setup). Spec: `docs/superpowers/specs/2026-12-18-phase1-latency-prototype-design.md` §6.
+Phone microphone → PC → VB-CABLE. Spec: `docs/superpowers/specs/2026-12-18-phase1-latency-prototype-design.md` §6
+(methods) and `docs/superpowers/specs/2026-12-18-phase2-secure-connection-design.md` §10.5 (phase-2 gates).
+
+**Phase 2, step 0: automated transport comparison (8a, no phone, no sound, unattended).** After any
+change to the transport, quinn settings, congestion control or the datagram path, run
+`cargo nextest run -p pcphonic-transport --test compare --run-ignored only --no-capture`
+(~8 min; ignored in normal test runs). It streams 30 s of 10 ms frames per scenario (clean, 1 % loss,
+5 ± 3 ms jitter, 100 ms clumps every 1 s, 2 s blackhole) through the loopback relay over phase-1
+UDP, QUIC + floor and QUIC default Cubic, prints a table and the §10.5 8a verdict, writes
+`target/measurements/phase2-8a.json` and fails if a criterion fails. Run it twice; both must pass.
+Keep the PC otherwise idle while it runs (it measures real time). Record results like
+`docs/measurements/2026-12-phase2.md` §8a.
+
+The device measurements below are all from `pcphonic-desktop` (see `/dev-desktop` for setup).
+Since phase 2, `run` uses the encrypted QUIC connection by default; the hidden
+`--transport udp-legacy` (phase-1 baseline) and `--cc floor|default` exist for 8b comparisons
+until task 8b removes them.
 
 1. **Method A, per-stage timestamps (always on).** Run `cargo run -p pcphonic-desktop --release -- run`
-   with the phone streaming. Each second it prints capture→send, network, jitter wait, output and
+   with the phone streaming (over QUIC). Each second it prints capture→send, network, jitter wait, output and
    total (p50/p95/p99/max), loss, late, silence frames, drift corrections, three drift estimates
    (system clocks, phone audio vs PC, phone audio vs VB-CABLE) and the clock-sync round trip.
    Ctrl+C writes `target/measurements/<UTC timestamp>.csv` (per second) and `.json` (summary,
    including total p95 in the first and last minute). VB-CABLE's own delay is not included here.
-2. **Method B, acoustic (on demand).** Keep `run` going in one terminal, put the phone next to the
+2. **Method B, acoustic (on demand, only with the user present and their go-ahead in that
+   session; never unattended or in automated runs).** Keep `run` going in one terminal, put the phone next to the
    PC speaker, then in another terminal:
    `cargo run -p pcphonic-desktop --release -- measure acoustic --runs 20`
    It plays a 1–8 kHz, 50 ms chirp on the default speakers every 1.5 s and finds it in

@@ -7,7 +7,7 @@ use crate::{Check, Context, Fix, Outcome};
 
 pub struct SameNetwork;
 
-fn same_subnet(a: (Ipv4Addr, Ipv4Addr), b: (Ipv4Addr, Ipv4Addr)) -> bool {
+pub(crate) fn same_subnet(a: (Ipv4Addr, Ipv4Addr), b: (Ipv4Addr, Ipv4Addr)) -> bool {
     let mask = u32::from(a.1) & u32::from(b.1);
     u32::from(a.0) & mask == u32::from(b.0) & mask
 }
@@ -59,6 +59,29 @@ mod tests {
     fn guest_network() {
         let c = ctx([192, 168, 2, 30], &[[192, 168, 1, 20]]);
         assert!(matches!(SameNetwork.run(&c), Outcome::Problem { .. }));
+    }
+
+    /// The phone knows only the PC's addresses, not its masks: it passes each one with mask
+    /// `255.255.255.255`, so the test becomes "PC address inside the phone's subnet".
+    #[test]
+    fn same_network_with_pc_host_masks() {
+        const HOST: Ipv4Addr = Ipv4Addr::new(255, 255, 255, 255);
+        let phone = Some((Ipv4Addr::new(192, 168, 1, 30), M24));
+        let inside = Context {
+            phone_net: phone,
+            pc_nets: vec![
+                (Ipv4Addr::new(10, 0, 0, 2), HOST),
+                (Ipv4Addr::new(192, 168, 1, 20), HOST),
+            ],
+            ..Context::default()
+        };
+        assert_eq!(SameNetwork.run(&inside), Outcome::Ok);
+        let outside = Context {
+            phone_net: phone,
+            pc_nets: vec![(Ipv4Addr::new(192, 168, 2, 20), HOST)],
+            ..Context::default()
+        };
+        assert!(matches!(SameNetwork.run(&outside), Outcome::Problem { .. }));
     }
 
     #[test]

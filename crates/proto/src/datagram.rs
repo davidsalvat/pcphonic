@@ -1,0 +1,353 @@
+//! Phase-2 QUIC datagrams (§4.4), little-endian.
+//!
+//! Every datagram is `module u8, kind u8, body`. There is no magic or version per datagram: the
+//! ALPN and `Hello` fix the format for the whole connection. Decoding never allocates and never
+//! panics on arbitrary input; the Mic payload is borrowed from the receive buffer.
+//!
+//! | module | kind | body |
+//! |---|---|---|
+//! | 0 Control | 0 ClockPing | `id u32, t0 u64` |
+//! | 0 Control | 1 ClockPong | `id u32, t0 u64, t1 u64, t2 u64` |
+//! | 1 Mic | 0 Frame | `seq u32, capture_time_us u64, send_time_us u64, codec u8, samples u16`, payload |
+
+use crate::ModuleId;
+use crate::cursor::{Reader, Writer};
+use crate::wire::MAX_FRAME_SAMPLES;
+
+/// Mic codec: raw PCM, `samples × i16` little-endian.
+pub const CODEC_PCM_I16LE: u8 = 0;
+/// Mic frame header: `module, kind` (2) + 23 bytes of fields.
+pub const MIC_HEADER_LEN: usize = 25;
+
+const CONTROL: u8 = ModuleId::Control as u8;
+const MIC: u8 = ModuleId::Mic as u8;
+const KIND_CLOCK_PING: u8 = 0;
+const KIND_CLOCK_PONG: u8 = 1;
+const KIND_MIC_FRAME: u8 = 0;
+
+/// Metadata of one Mic frame. The sample rate is fixed per session by `ModuleOpen`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MicHeader {
+    pub seq: u32,
+    /// Phone monotonic clock, microseconds, first sample at the microphone.
+    pub capture_time_us: u64,
+    /// Phone monotonic clock, microseconds, when the datagram was sent.
+    pub send_time_us: u64,
+    pub codec: u8,
+    /// Number of samples in the payload.
+    pub samples: u16,
+}
+
+/// A decoded datagram. Borrows from the receive buffer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Datagram<'a> {
+    ClockPing {
+        id: u32,
+        t0: u64,
+    },
+    ClockPong {
+        id: u32,
+        t0: u64,
+        t1: u64,
+        t2: u64,
+    },
+    /// For [`CODEC_PCM_I16LE`] the payload is exactly `samples × 2` bytes; for any other codec it
+    /// is the rest of the datagram, left to the codec to check.
+    MicFrame {
+        header: MicHeader,
+        payload: &'a [u8],
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum DatagramError {
+    #[error("datagram truncated")]
+    Truncated,
+    /// Unknown or unopened module/kind: the receiver counts it and drops it.
+    #[error("unknown datagram module {module} kind {kind}")]
+    Unknown { module: u8, kind: u8 },
+    #[error("payload length does not match the sample count")]
+    LengthMismatch,
+    #[error("too many samples in one frame")]
+    TooManySamples,
+    #[error("output buffer too small")]
+    BufferTooSmall,
+}
+
+/// Decodes one datagram. Trailing bytes after a clock datagram are ignored; a PCM Mic frame must
+/// be exactly as long as its sample count says.
+pub fn decode(buf: &[u8]) -> Result<Datagram<'_>, DatagramError> {
+    use DatagramError::Truncated;
+    let mut r = Reader::new(buf);
+    let module = r.u8().ok_or(Truncated)?;
+    let kind = r.u8().ok_or(Truncated)?;
+    match (module, kind) {
+        (CONTROL, KIND_CLOCK_PING) => Ok(Datagram::ClockPing {
+            id: r.u32().ok_or(Truncated)?,
+            t0: r.u64().ok_or(Truncated)?,
+        }),
+        (CONTROL, KIND_CLOCK_PONG) => Ok(Datagram::ClockPong {
+            id: r.u32().ok_or(Truncated)?,
+            t0: r.u64().ok_or(Truncated)?,
+            t1: r.u64().ok_or(Truncated)?,
+            t2: r.u64().ok_or(Truncated)?,
+        }),
+        (MIC, KIND_MIC_FRAME) => {
+            let header = MicHeader {
+                seq: r.u32().ok_or(Truncated)?,
+                capture_time_us: r.u64().ok_or(Truncated)?,
+                send_time_us: r.u64().ok_or(Truncated)?,
+                codec: r.u8().ok_or(Truncated)?,
+                samples: r.u16().ok_or(Truncated)?,
+            };
+            if usize::from(header.samples) > MAX_FRAME_SAMPLES {
+                return Err(DatagramError::TooManySamples);
+            }
+            let payload = r.rest();
+            if header.codec == CODEC_PCM_I16LE && payload.len() != usize::from(header.samples) * 2 {
+                return Err(DatagramError::LengthMismatch);
+            }
+            Ok(Datagram::MicFrame { header, payload })
+        }
+        (module, kind) => Err(DatagramError::Unknown { module, kind }),
+    }
+}
+
+/// Encodes a PCM Mic frame straight from `i16` samples (no intermediate buffer) and returns the
+/// number of bytes written. `h.samples` must equal `pcm.len()` and `h.codec` must be
+/// [`CODEC_PCM_I16LE`] (another codec's payload cannot be PCM): otherwise `LengthMismatch`.
+pub fn encode_mic(h: &MicHeader, pcm: &[i16], out: &mut [u8]) -> Result<usize, DatagramError> {
+    if pcm.len() > MAX_FRAME_SAMPLES || usize::from(h.samples) > MAX_FRAME_SAMPLES {
+        return Err(DatagramError::TooManySamples);
+    }
+    if pcm.len() != usize::from(h.samples) || h.codec != CODEC_PCM_I16LE {
+        return Err(DatagramError::LengthMismatch);
+    }
+    let mut w = Writer::new(out);
+    let written = (|| {
+        w.put(&[MIC, KIND_MIC_FRAME])?;
+        w.put(&h.seq.to_le_bytes())?;
+        w.put(&h.capture_time_us.to_le_bytes())?;
+        w.put(&h.send_time_us.to_le_bytes())?;
+        w.put(&[h.codec])?;
+        w.put(&h.samples.to_le_bytes())?;
+        for s in pcm {
+            w.put(&s.to_le_bytes())?;
+        }
+        Some(())
+    })();
+    written.ok_or(DatagramError::BufferTooSmall)?;
+    Ok(w.len())
+}
+
+/// Encodes a ClockPing (PC → phone) and returns the number of bytes written.
+pub fn encode_clock_ping(id: u32, t0: u64, out: &mut [u8]) -> Result<usize, DatagramError> {
+    let mut w = Writer::new(out);
+    let written = (|| {
+        w.put(&[CONTROL, KIND_CLOCK_PING])?;
+        w.put(&id.to_le_bytes())?;
+        w.put(&t0.to_le_bytes())
+    })();
+    written.ok_or(DatagramError::BufferTooSmall)?;
+    Ok(w.len())
+}
+
+/// Encodes a ClockPong (phone → PC) and returns the number of bytes written.
+pub fn encode_clock_pong(
+    id: u32,
+    t0: u64,
+    t1: u64,
+    t2: u64,
+    out: &mut [u8],
+) -> Result<usize, DatagramError> {
+    let mut w = Writer::new(out);
+    let written = (|| {
+        w.put(&[CONTROL, KIND_CLOCK_PONG])?;
+        w.put(&id.to_le_bytes())?;
+        w.put(&t0.to_le_bytes())?;
+        w.put(&t1.to_le_bytes())?;
+        w.put(&t2.to_le_bytes())
+    })();
+    written.ok_or(DatagramError::BufferTooSmall)?;
+    Ok(w.len())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::wire::{MAX_FRAME_SAMPLES, pcm_samples};
+    use proptest::prelude::*;
+
+    fn hdr(samples: u16) -> MicHeader {
+        MicHeader {
+            seq: 7,
+            capture_time_us: 1_000_000,
+            send_time_us: 1_000_250,
+            codec: CODEC_PCM_I16LE,
+            samples,
+        }
+    }
+
+    fn mic(n: usize) -> Vec<u8> {
+        let pcm: Vec<i16> = (0..n as i16).collect();
+        let mut out = [0u8; 1200];
+        let len = encode_mic(&hdr(n as u16), &pcm, &mut out).unwrap();
+        out[..len].to_vec()
+    }
+
+    #[test]
+    fn ten_ms_mic_frame_is_985_bytes() {
+        assert_eq!(mic(480).len(), 985);
+        assert_eq!(MIC_HEADER_LEN, 25);
+    }
+
+    #[test]
+    fn ping_pong_round_trip() {
+        let mut out = [0u8; 64];
+        let n = encode_clock_ping(9, 123, &mut out).unwrap();
+        assert_eq!(n, 14);
+        assert_eq!(
+            decode(&out[..n]),
+            Ok(Datagram::ClockPing { id: 9, t0: 123 })
+        );
+        let n = encode_clock_pong(9, 123, 456, 789, &mut out).unwrap();
+        assert_eq!(n, 30);
+        assert_eq!(
+            decode(&out[..n]),
+            Ok(Datagram::ClockPong {
+                id: 9,
+                t0: 123,
+                t1: 456,
+                t2: 789
+            })
+        );
+    }
+
+    #[test]
+    fn unknown_module_or_kind_is_error_not_panic() {
+        assert_eq!(
+            decode(&[3, 0, 1, 2, 3]),
+            Err(DatagramError::Unknown { module: 3, kind: 0 })
+        );
+        assert_eq!(
+            decode(&[1, 9]),
+            Err(DatagramError::Unknown { module: 1, kind: 9 })
+        );
+        assert_eq!(
+            decode(&[0, 2]),
+            Err(DatagramError::Unknown { module: 0, kind: 2 })
+        );
+    }
+
+    #[test]
+    fn payload_shorter_or_longer_than_samples_is_length_mismatch() {
+        let mut d = mic(4);
+        d.push(0);
+        assert_eq!(decode(&d), Err(DatagramError::LengthMismatch));
+        let d = mic(4);
+        assert_eq!(
+            decode(&d[..d.len() - 1]),
+            Err(DatagramError::LengthMismatch)
+        );
+        let mut out = [0u8; 1200];
+        assert_eq!(
+            encode_mic(&hdr(5), &[0i16; 4], &mut out),
+            Err(DatagramError::LengthMismatch)
+        );
+    }
+
+    #[test]
+    fn too_many_samples() {
+        let mut d = mic(4);
+        // samples is the last field of the 25-byte header.
+        d[23..25].copy_from_slice(&(MAX_FRAME_SAMPLES as u16 + 1).to_le_bytes());
+        assert_eq!(decode(&d), Err(DatagramError::TooManySamples));
+        let pcm = vec![0i16; MAX_FRAME_SAMPLES + 1];
+        let mut out = [0u8; 2000];
+        assert_eq!(
+            encode_mic(&hdr(pcm.len() as u16), &pcm, &mut out),
+            Err(DatagramError::TooManySamples)
+        );
+    }
+
+    #[test]
+    fn truncated_at_every_length() {
+        let d = mic(16);
+        for len in 0..MIC_HEADER_LEN {
+            assert_eq!(
+                decode(&d[..len]),
+                Err(DatagramError::Truncated),
+                "prefix {len}"
+            );
+        }
+        for len in MIC_HEADER_LEN..d.len() {
+            assert_eq!(
+                decode(&d[..len]),
+                Err(DatagramError::LengthMismatch),
+                "prefix {len}"
+            );
+        }
+        let mut out = [0u8; 64];
+        for n in [
+            encode_clock_ping(1, 2, &mut out).unwrap(),
+            encode_clock_pong(1, 2, 3, 4, &mut out).unwrap(),
+        ] {
+            let d = out[..n].to_vec();
+            for len in 0..n {
+                // A zero-length prefix has no module byte either: still truncated.
+                assert_eq!(
+                    decode(&d[..len]),
+                    Err(DatagramError::Truncated),
+                    "prefix {len}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn small_buffer_is_reported() {
+        let mut out = [0u8; 13];
+        assert_eq!(
+            encode_clock_ping(1, 2, &mut out),
+            Err(DatagramError::BufferTooSmall)
+        );
+        let mut out = [0u8; 30];
+        assert_eq!(
+            encode_mic(&hdr(4), &[0i16; 4], &mut out),
+            Err(DatagramError::BufferTooSmall)
+        );
+    }
+
+    proptest! {
+        #[test]
+        fn mic_round_trip(
+            seq in any::<u32>(),
+            capture in any::<u64>(),
+            send in any::<u64>(),
+            pcm in proptest::collection::vec(any::<i16>(), 0..=MAX_FRAME_SAMPLES),
+        ) {
+            let h = MicHeader {
+                seq,
+                capture_time_us: capture,
+                send_time_us: send,
+                codec: CODEC_PCM_I16LE,
+                samples: pcm.len() as u16,
+            };
+            let mut out = [0u8; 1200];
+            let n = encode_mic(&h, &pcm, &mut out).unwrap();
+            prop_assert_eq!(n, MIC_HEADER_LEN + pcm.len() * 2);
+            match decode(&out[..n]).unwrap() {
+                Datagram::MicFrame { header, payload } => {
+                    prop_assert_eq!(header, h);
+                    prop_assert_eq!(pcm_samples(payload).collect::<Vec<_>>(), pcm);
+                }
+                other => prop_assert!(false, "unexpected {other:?}"),
+            }
+        }
+
+        #[test]
+        fn random_bytes_never_panic(bytes in proptest::collection::vec(any::<u8>(), 0..1600)) {
+            let _ = decode(&bytes);
+        }
+    }
+}

@@ -1,4 +1,8 @@
-//! Network side of the phone engine: two threads over one UDP socket.
+//! The phase-1 engine (developer menu `DevTransport::UdpLegacy`, kept for the A/B comparison
+//! and deleted with all phase-1 UDP code after task 8b): plain, unencrypted UDP, no pairing.
+//! Behaviour unchanged from phase 1.
+//!
+//! Two threads over one UDP socket:
 //!
 //! - **Receive thread** ([`run_receiver`]): the only caller of [`UdpLink::recv`] (it sets the
 //!   read timeout on the shared socket on every call). While no computer is known it runs
@@ -10,18 +14,189 @@
 //!
 //! Neither thread logs addresses, the session id or the device name.
 
+use std::collections::hash_map::RandomState;
+use std::hash::BuildHasher;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::thread;
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use pcphonic_engine::SendSide;
+use pcphonic_engine::{SendSide, sender};
 use pcphonic_proto::Packet;
-use pcphonic_proto::wire::{MAX_DATAGRAM, decode, encode};
-use pcphonic_transport::{UdpLink, find_pc_at};
+use pcphonic_proto::wire::{MAX_DATAGRAM, MAX_DEVICE_NAME, decode, encode};
+use pcphonic_transport::legacy::{UdpLink, find_pc_at};
 use tracing::{debug, info, warn};
 
+use crate::api::{EngineError, EngineState, InputPreset, truncate_name};
+use crate::capture::{self, CallbackState, CaptureCounters, CaptureInfo};
 use crate::clock;
+use crate::mic::RING_FRAMES;
+
+/// A running phase-1 engine.
+pub struct LegacyEngine {
+    shared: Arc<Shared>,
+    counters: Arc<CaptureCounters>,
+    info: CaptureInfo,
+    capture: capture::CaptureHandle,
+    send_thread: JoinHandle<()>,
+    recv_thread: JoinHandle<()>,
+    /// Kept to send the final `Stop`.
+    link: UdpLink,
+    session_id: u64,
+}
+
+/// Counters for `stats`.
+pub struct LegacyStats {
+    pub state: EngineState,
+    pub frames_sent: u64,
+    pub overruns: u64,
+    pub exclusive_granted: bool,
+    pub burst_frames: u32,
+    pub timestamp_fallbacks: u64,
+}
+
+fn random_session_id() -> u64 {
+    // `RandomState` is seeded from the OS random source; good enough to tell sessions apart.
+    RandomState::new().hash_one(clock::now_us())
+}
+
+impl LegacyEngine {
+    /// Opens the microphone, then searches the computer at `discovery_target` (the LAN
+    /// broadcast address in production) and sends it the audio.
+    pub fn start(
+        preset: InputPreset,
+        frame_len: usize,
+        device_name: &str,
+        discovery_target: SocketAddr,
+    ) -> Result<Self, EngineError> {
+        let net = |e: &dyn std::fmt::Display| EngineError::Network(e.to_string());
+        let link = UdpLink::bind(0).map_err(|e| net(&e))?;
+        let send_link = link.try_clone().map_err(|e| net(&e))?;
+        let recv_link = link.try_clone().map_err(|e| net(&e))?;
+
+        let (capture_side, mut send_side) = sender(frame_len, RING_FRAMES);
+        let shared = Arc::new(Shared::default());
+        let send_shared = Arc::clone(&shared);
+        let send_thread = thread::Builder::new()
+            .name("pcphonic-send".into())
+            .spawn(move || run_sender(&send_link, &mut send_side, &send_shared))
+            .map_err(|e| net(&e))?;
+        let stop_sender = |shared: &Shared, send_thread: JoinHandle<()>| {
+            shared.stop.store(true, Ordering::Relaxed);
+            send_thread.thread().unpark();
+            let _ = send_thread.join();
+        };
+
+        let counters = Arc::new(CaptureCounters::default());
+        let state = CallbackState::new(
+            capture_side,
+            frame_len,
+            send_thread.thread().clone(),
+            Arc::clone(&counters),
+        );
+        let capture = match capture::open(preset, state, Arc::clone(&counters)) {
+            Ok(c) => c,
+            Err(e) => {
+                stop_sender(&shared, send_thread);
+                return Err(e);
+            }
+        };
+        let info = capture.info;
+
+        let session_id = random_session_id();
+        let cfg = SessionConfig {
+            session_id,
+            device_name: truncate_name(device_name, MAX_DEVICE_NAME).to_owned(),
+            discovery_target,
+            peer_timeout: PEER_TIMEOUT,
+        };
+        let recv_shared = Arc::clone(&shared);
+        let recv_thread = match thread::Builder::new()
+            .name("pcphonic-recv".into())
+            .spawn(move || run_receiver(&recv_link, &cfg, &recv_shared))
+        {
+            Ok(h) => h,
+            Err(e) => {
+                capture.stop();
+                stop_sender(&shared, send_thread);
+                return Err(net(&e));
+            }
+        };
+        info!(
+            exclusive = info.exclusive_granted,
+            burst_frames = info.burst_frames,
+            preset = ?preset,
+            "phase-1 engine started"
+        );
+        Ok(Self {
+            shared,
+            counters,
+            info,
+            capture,
+            send_thread,
+            recv_thread,
+            link,
+            session_id,
+        })
+    }
+
+    pub fn state(&self) -> EngineState {
+        if self.counters.failed.load(Ordering::Relaxed) {
+            EngineState::Failed
+        } else if self.shared.peer.get().is_some() {
+            EngineState::Streaming
+        } else {
+            EngineState::Searching
+        }
+    }
+
+    pub fn stats(&self) -> LegacyStats {
+        LegacyStats {
+            state: self.state(),
+            frames_sent: self.shared.frames_sent.load(Ordering::Relaxed),
+            overruns: self.shared.overruns.load(Ordering::Relaxed),
+            exclusive_granted: self.info.exclusive_granted,
+            burst_frames: self.info.burst_frames,
+            timestamp_fallbacks: self.counters.timestamp_fallbacks.load(Ordering::Relaxed),
+        }
+    }
+
+    /// Stops the microphone, then the threads, then tells the computer (best effort).
+    pub fn shutdown(self) {
+        let stats = self.stats();
+        // First the microphone, so the callback stops queueing frames and waking the sender.
+        self.capture.stop();
+        self.shared.stop.store(true, Ordering::Relaxed);
+        self.send_thread.thread().unpark();
+        if self.send_thread.join().is_err() {
+            warn!("the send thread panicked");
+        }
+        if self.recv_thread.join().is_err() {
+            warn!("the receive thread panicked");
+        }
+        if let Some(pc) = self.shared.peer.get() {
+            let mut out = [0u8; MAX_DATAGRAM];
+            if let Ok(n) = encode(
+                &Packet::Stop {
+                    session_id: self.session_id,
+                },
+                &mut out,
+            ) && let Err(e) = self.link.send_to(&out[..n], pc)
+            {
+                warn!("cannot tell the computer that the phone stopped: {e}");
+            }
+        }
+        info!(
+            frames_sent = stats.frames_sent,
+            overruns = stats.overruns,
+            encode_failures = self.shared.encode_failures.load(Ordering::Relaxed),
+            send_errors = self.shared.send_errors.load(Ordering::Relaxed),
+            timestamp_fallbacks = stats.timestamp_fallbacks,
+            "phase-1 engine stopped"
+        );
+    }
+}
 
 /// Interval between discovery hellos (spec §5.2).
 pub const HELLO_EVERY: Duration = Duration::from_millis(500);
@@ -215,7 +390,7 @@ pub fn run_sender(link: &UdpLink, send: &mut SendSide, shared: &Shared) {
 mod tests {
     use super::*;
     use pcphonic_engine::sender;
-    use pcphonic_transport::reply_to_hello;
+    use pcphonic_transport::legacy::reply_to_hello;
     use std::sync::Arc;
 
     fn loopback(link: &UdpLink) -> SocketAddr {

@@ -1,6 +1,6 @@
 [package]
 name = "pcphonic-desktop"
-description = "Phase-1 headless PC receiver: phone mic over UDP into VB-CABLE, with latency measurement"
+description = "Headless PC receiver: phone mic over QUIC (phase-1 UDP for measurement) into VB-CABLE, with latency measurement"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,7 +9,8 @@ publish = false
 
 [dependencies]
 pcphonic-engine = { path = "../../crates/engine" }
-pcphonic-transport = { path = "../../crates/transport" }
+# `mdns`: the PC advertises itself on the local network (spec §5.2).
+pcphonic-transport = { path = "../../crates/transport", features = ["mdns"] }
 pcphonic-proto = { path = "../../crates/proto" }
 pcphonic-sync = { path = "../../crates/sync" }
 cpal = { version = "0.18", features = ["realtime"] }
@@ -22,6 +23,42 @@ ctrlc = "3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rtrb.workspace = true
+zeroize.workspace = true
+# %APPDATA%\PCphonic (spec §8.2).
+directories = "6"
+# QR in the terminal and as a PNG (spec §3, §8.1). Only the `image` renderer, PNG only.
+qrcode = { version = "0.15", default-features = false, features = ["std", "image"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+# The QUIC server runs on a 2-worker runtime (spec §4.1).
+tokio = { workspace = true, features = ["rt-multi-thread", "net", "time", "sync"] }
+# Interfaces, gateways and the default route, for advertised addresses and cable mode (spec §6).
+# Only `gateway`: the Android/Apple extras are not used.
+netdev = { version = "0.48", default-features = false, features = ["gateway"] }
 
-[lints]
-workspace = true
+# DPAPI for the identity key at rest (spec §3.4), `src/secure_store.rs`; the interface metric and
+# the elevated relaunch of `cable protect` (spec §6), `src/cable.rs`. Nothing else uses `unsafe`.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Security_Cryptography",
+    "Win32_Foundation",
+    "Win32_NetworkManagement_IpHelper",
+    # Ndis + WinSock: field types of MIB_IPINTERFACE_ROW (`cable protect`).
+    "Win32_NetworkManagement_Ndis",
+    "Win32_Networking_WinSock",
+    "Win32_UI_Shell",
+    # Registry: SHELLEXECUTEINFOW (the elevated relaunch) is only defined with it.
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+] }
+
+[dev-dependencies]
+tempfile = "3"
+
+# Not `workspace = true`: the workspace forbids `unsafe`, and DPAPI and `cable protect` need it in
+# isolated, commented modules (`#[allow(unsafe_code)]` there only). Otherwise the same as the
+# workspace.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+unwrap_used = "deny"

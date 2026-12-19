@@ -3,7 +3,9 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use pcphonic_proto::datagram::encode_mic;
 use pcphonic_proto::wire::{AudioHeader, MAX_FRAME_SAMPLES, SAMPLE_RATE, encode_audio};
+use pcphonic_proto::{CODEC_PCM_I16LE, MicHeader};
 use rtrb::{Consumer, Producer, RingBuffer};
 
 use crate::frame::Frame;
@@ -101,6 +103,28 @@ impl SendSide {
         }
     }
 
+    /// Phase 2: encodes the next queued frame as a QUIC Mic datagram (`MicHeader`, PCM codec)
+    /// into `out`, stamping `now_us` (phone clock) as its send time. A 480-sample frame is
+    /// 985 bytes. Returns the datagram length, or `None` when nothing is queued or `out` is too
+    /// small (the frame is then lost and counted in [`SendSide::encode_failures`]).
+    pub fn next_mic_datagram(&mut self, now_us: u64, out: &mut [u8]) -> Option<usize> {
+        self.buf = self.consumer.pop().ok()?;
+        let header = MicHeader {
+            seq: self.buf.seq,
+            capture_time_us: self.buf.capture_time_us,
+            send_time_us: now_us,
+            codec: CODEC_PCM_I16LE,
+            samples: self.buf.len,
+        };
+        match encode_mic(&header, self.buf.pcm(), out) {
+            Ok(n) => Some(n),
+            Err(_) => {
+                self.encode_failures += 1;
+                None
+            }
+        }
+    }
+
     /// Frames popped but lost because `out` was too small or the frame could not be encoded.
     pub fn encode_failures(&self) -> u64 {
         self.encode_failures
@@ -166,6 +190,40 @@ mod tests {
         cap.push_samples(&[0; 480], 0);
         let mut small = [0u8; 10];
         assert_eq!(send.next_datagram(0, &mut small), None);
+        assert_eq!(send.encode_failures(), 1);
+    }
+
+    #[test]
+    fn next_mic_datagram_is_985_bytes_for_480_samples() {
+        use pcphonic_proto::datagram::decode as decode_dg;
+        use pcphonic_proto::{CODEC_PCM_I16LE, Datagram};
+        let (mut cap, mut send) = sender(480, 4);
+        let pcm: Vec<i16> = (0..480).map(|i| i as i16 - 240).collect();
+        cap.push_samples(&pcm, 7_000);
+        cap.push_samples(&pcm, 17_000);
+        let mut out = [0u8; 1500];
+        let n = send.next_mic_datagram(9_000, &mut out).unwrap();
+        assert_eq!(n, 985);
+        let Ok(Datagram::MicFrame { header, payload }) = decode_dg(&out[..n]) else {
+            panic!("not a Mic frame");
+        };
+        assert_eq!(header.seq, 0);
+        assert_eq!(header.capture_time_us, 7_000);
+        assert_eq!(header.send_time_us, 9_000);
+        assert_eq!(header.codec, CODEC_PCM_I16LE);
+        assert_eq!(header.samples, 480);
+        let back: Vec<i16> = pcm_samples(payload).collect();
+        assert_eq!(back, pcm);
+        // The next frame carries the next sequence number; then the ring is empty.
+        let n = send.next_mic_datagram(19_000, &mut out).unwrap();
+        let Ok(Datagram::MicFrame { header, .. }) = decode_dg(&out[..n]) else {
+            panic!("not a Mic frame");
+        };
+        assert_eq!((header.seq, header.capture_time_us), (1, 17_000));
+        assert_eq!(send.next_mic_datagram(20_000, &mut out), None);
+        // Too small an output buffer loses the frame and counts it.
+        cap.push_samples(&pcm, 27_000);
+        assert_eq!(send.next_mic_datagram(30_000, &mut out[..984]), None);
         assert_eq!(send.encode_failures(), 1);
     }
 

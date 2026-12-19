@@ -40,6 +40,9 @@ pub struct Snapshot {
     pub target_frames: u64,
     /// Whole frames skipped inside pauses to drain excess delay (not dropouts).
     pub frames_skipped_quiet: u64,
+    /// QUIC's own round-trip estimate on the streaming connection (comparison only; the clock
+    /// sync uses its own pings). Unknown over the phase-1 transport.
+    pub quic_rtt_us: Option<i64>,
 }
 
 pub const CSV_HEADER: &str = "elapsed_s,connected,\
@@ -50,7 +53,7 @@ output_count,output_p50_us,output_p95_us,output_p99_us,output_max_us,\
 total_count,total_p50_us,total_p95_us,total_p99_us,total_max_us,\
 received,lost,late,duplicate,silence_frames,frames_shed,resyncs,samples_dropped,samples_duplicated,\
 ignored,ring_full,depth_frames,drift_clock_ppm,drift_audio_ppm,drift_buffer_ppm,clock_rtt_us,\
-target_frames,frames_skipped_quiet";
+target_frames,frames_skipped_quiet,quic_rtt_us";
 
 fn ms(us: u64) -> f64 {
     us as f64 / 1000.0
@@ -152,6 +155,7 @@ pub fn csv_row(p: &Snapshot) -> String {
     cols.push(p.clock_rtt_us.map_or_else(String::new, |v| v.to_string()));
     cols.push(p.target_frames.to_string());
     cols.push(p.frames_skipped_quiet.to_string());
+    cols.push(p.quic_rtt_us.map_or_else(String::new, |v| v.to_string()));
     cols.join(",")
 }
 
@@ -535,16 +539,32 @@ mod tests {
         let mut s = sample();
         s.target_frames = 11;
         assert!(
-            CSV_HEADER.ends_with(",clock_rtt_us,target_frames,frames_skipped_quiet"),
+            CSV_HEADER.ends_with(",clock_rtt_us,target_frames,frames_skipped_quiet,quic_rtt_us"),
             "{CSV_HEADER}"
         );
         s.frames_skipped_quiet = 7;
-        assert_eq!(csv_row(&s).rsplit(',').nth(1), Some("11"));
-        assert_eq!(csv_row(&s).rsplit(',').next(), Some("7"));
+        assert_eq!(csv_row(&s).rsplit(',').nth(2), Some("11"));
+        assert_eq!(csv_row(&s).rsplit(',').nth(1), Some("7"));
         assert!(line(&s).contains("skip 7"), "{}", line(&s));
         assert!(line(&s).contains("target 11"), "{}", line(&s));
     }
 
+    #[test]
+    fn quic_rtt_is_the_last_csv_column_and_empty_when_unknown() {
+        assert!(
+            CSV_HEADER.ends_with(",frames_skipped_quiet,quic_rtt_us"),
+            "{CSV_HEADER}"
+        );
+        let mut s = sample();
+        s.quic_rtt_us = None;
+        assert_eq!(csv_row(&s).rsplit(',').next(), Some(""));
+        s.quic_rtt_us = Some(4_200);
+        assert_eq!(csv_row(&s).rsplit(',').next(), Some("4200"));
+        assert_eq!(
+            csv_row(&s).split(',').count(),
+            CSV_HEADER.split(',').count()
+        );
+    }
     #[test]
     fn summary_reports_the_adaptive_target() {
         let mut rows = Vec::new();

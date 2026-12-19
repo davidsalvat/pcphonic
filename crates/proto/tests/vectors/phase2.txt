@@ -1,0 +1,38 @@
+# Phase-2 byte vectors (connection major 2, QR format 2). Hand-computed from the spec
+# (docs/superpowers/specs/2026-12-18-phase2-secure-connection-design.md §3.1, §4.3, §4.4, §5.2).
+#
+# Format: one vector per line, "<name> <hex>". The name prefix selects the decoder:
+# qr_ (binary QR payload, base64url-wrapped by the test), ctl_ (one control frame),
+# dg_ (one QUIC datagram), probe_ (one discovery datagram).
+#
+# NEVER edit or remove a vector: later versions must keep decoding these bytes. Only add new lines.
+
+# format 2, fp ab x32, token 07 x16, port 47801, 3 x IPv4 (192.168.1.20, 10.0.0.2, 172.20.10.3), TLV majors [2]
+qr_three_ipv4 02abababababababababababababababababababababababababababababababab07070707070707070707070707070707b9ba0304c0a80114040a00000204ac140a03010102
+
+# Hello { minor 0, app_version "0.2.0", name "Pixel 8", modules 0b11 }
+ctl_hello 1900010101000205302e322e300307506978656c2038040403000000
+# PairRequest { token 00..0f }
+ctl_pair_request 1200020110000102030405060708090a0b0c0d0e0f
+# PairResult { ok, pc_name "DESKTOP" }
+ctl_pair_result 0c000301010002074445534b544f50
+# ModuleOpen { module 1, 48000 Hz, 480 samples, codec 0 }
+ctl_module_open 100004010101020480bb00000302e001040100
+# ModuleState { module 1, busy }
+ctl_module_state 060005010101020101
+# Bye { replaced }
+ctl_bye 030006010103
+# Addresses { port 47801, [192.168.1.20, fd00::1] }
+ctl_addresses 1e00070102b9ba020504c0a80114021106fd000000000000000000000000000001
+
+# ClockPing { id 9, t0 123 }
+dg_clock_ping 0000090000007b00000000000000
+# ClockPong { id 9, t0 123, t1 456, t2 789 }
+dg_clock_pong 0001090000007b00000000000000c8010000000000001503000000000000
+# Mic frame { seq 7, capture 1000000, send 1000250, PCM, 3 samples [1, -2, 3] }
+dg_mic 01000700000040420f00000000003a430f00000000000003000100feff0300
+
+# Probe { pc_id 0102030405060708, nonce 0x1122334455667788 }
+probe_probe 5043020601020304050607088877665544332211
+# ProbeReply { nonce 42, quic port 47801, majors [2] }
+probe_reply 504302072a00000000000000b9ba0102
