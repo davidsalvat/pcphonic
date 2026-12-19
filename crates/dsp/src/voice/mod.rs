@@ -1,24 +1,34 @@
-//! The PC voice chain (phase 3): building blocks that clean and level the phone's microphone.
+//! The PC voice chain (phase 3): building blocks that clean and level the phone's microphone,
+//! the profiles, and [`VoiceChain`], which runs them in order (§5).
 //!
 //! Samples are `f32` on [-1, 1] at [`RATE`], processed in frames of [`FRAME`] samples.
 //! Real-time contract for everything here: no allocation after construction, no locks, no
 //! logging, no I/O; per-sample work is bounded.
 
 pub mod biquad;
+pub mod chain;
 pub mod compressor;
 pub mod deesser;
 pub mod denoise;
 pub mod leveler;
 pub mod limiter;
 pub mod meter;
+pub mod profiles;
 
 pub use biquad::{Biquad, Coeffs, Hpf4, k_weighting};
+pub use chain::{
+    ChainReport, StageBypass, VoiceChain, VoiceCommand, VoiceConfig, from_i16, to_i16,
+};
 pub use compressor::Compressor;
 pub use deesser::DeEsser;
 pub use denoise::{DENOISE_DELAY, DelayLine, DenoiseMix, DenoiseMode, Denoiser, RnnDenoiser};
 pub use leveler::Leveler;
 pub use limiter::Limiter;
 pub use meter::{InputLevel, KMeter, input_level};
+pub use profiles::{
+    AIR_HZ, EAR, FAR, FLAT, HAND, LOW_SHELF_HZ, MUD_Q, PRESENCE_Q, ProfileId, TABLE, VoiceProfile,
+    profile,
+};
 
 /// Samples per frame (10 ms at 48 kHz), the unit the chain processes.
 pub const FRAME: usize = 480;

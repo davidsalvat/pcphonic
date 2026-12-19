@@ -1,6 +1,6 @@
 //! Audio processing: jitter buffer, arrival-spread estimator, drift-correcting playout and the
-//! PC voice chain (`voice`: filters, meters, denoiser, leveler and dynamics so far; EQ and the
-//! chain follow).
+//! PC voice chain (`voice`: filters, meters, denoiser, leveler, dynamics, profiles and
+//! `VoiceChain`).
 //! Planned: resampling (see docs/DESIGN.md §5).
 
 pub mod jitter;

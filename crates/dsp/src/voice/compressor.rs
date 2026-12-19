@@ -1,5 +1,7 @@
 //! The compressor (§5 step 8): feed-forward, log-domain peak detector, attack 5 ms,
-//! release 80 ms, threshold -22 dBFS, ratio 2.5:1, soft knee 6 dB, make-up +2 dB, no lookahead.
+//! release 80 ms, threshold -22 dBFS, ratio 2.5:1, soft knee 6 dB, make-up +8.5 dB, no lookahead.
+//! The spec's +2 dB make-up is "the knob" (§5, "cost if wrong"): +8.5 dB puts the synthetic
+//! voice at about -19 LUFS after the leveler.
 //!
 //! Per sample: the level `x_dB = 20 log10 |x|` goes through the soft-knee static curve, and the
 //! resulting gain reduction goes through a smooth decoupled peak detector in the log domain
@@ -13,7 +15,8 @@ use super::{db_to_lin, lin_to_db};
 const THRESHOLD_DB: f32 = -22.0;
 const RATIO: f32 = 2.5;
 const KNEE_DB: f32 = 6.0;
-const MAKEUP_DB: f32 = 2.0;
+/// Make-up gain, dB (§5 step 8; the knob that sets the output loudness, §5 "cost if wrong").
+pub const MAKEUP_DB: f32 = 8.5;
 const ATTACK_S: f64 = 0.005;
 const RELEASE_S: f64 = 0.080;
 /// Reductions below this are snapped to exactly 0 dB.
@@ -140,7 +143,10 @@ mod tests {
         let mut c = Compressor::new();
         let mut x = [0.01f32; 480];
         c.process(&mut x);
-        assert!(x.iter().all(|&s| (s - 0.01 * db_to_lin(2.0)).abs() < 1e-7));
+        assert!(
+            x.iter()
+                .all(|&s| (s - 0.01 * db_to_lin(MAKEUP_DB)).abs() < 1e-7)
+        );
     }
 
     /// Samples until the GR covers 63 % of the way from `from` to `to`.

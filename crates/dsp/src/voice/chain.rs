@@ -1,0 +1,666 @@
+//! The whole PC voice chain (§5): the blocks of this module in their fixed order, the profiles,
+//! the compare switch ("Original") and the commands that change them while audio flows.
+//!
+//! Per 480-sample frame, in this order:
+//! 1. finite guard (NaN/inf → 0, counted; anything else clamped to [-1, 1]) and input meter;
+//! 2. 4th-order high-pass;
+//! 3. leveler gain ([`Leveler::apply`]) and its peak guard;
+//! 4. [`DenoiseMix`] (RNNoise always runs, for its VAD);
+//! 5. leveler measurement on the post-denoiser signal with that VAD, passed only for frames
+//!    12 dB above the tracked noise floor (the fallback energy gate, see [`NoiseFloor`]);
+//! 6. EQ: low shelf, mud cut, presence, air;
+//! 7. de-esser; 8. compressor;
+//! 9. compare crossfade between the chain and Original ([`DenoiseMix::dry`]: the delay-matched
+//!    signal after the gain), 10 ms linear, equal gain;
+//! 10. look-ahead limiter (the ceiling, in every mode); 11. K-weighted meter of the output.
+//!
+//! Commands take effect at the next frame boundary: only the last command of each kind since
+//! the previous frame counts. A profile change ramps the filter coefficients and the denoiser
+//! attenuation over 20 ms; Original and the denoiser switch crossfade over 10 ms.
+//!
+//! Real-time contract: after [`VoiceChain::new`] and [`VoiceChain::warm_up`] (on the processing
+//! thread), [`VoiceChain::process`], [`VoiceChain::command`], [`VoiceChain::set_stage_bypass`]
+//! and [`VoiceChain::reset_session`] allocate nothing, take no lock, log nothing and do no I/O.
+
+use super::biquad::{Biquad, Coeffs, Hpf4};
+use super::compressor::Compressor;
+use super::deesser::DeEsser;
+use super::denoise::{DenoiseMix, DenoiseMode, Denoiser, RnnDenoiser};
+use super::leveler::Leveler;
+use super::limiter::{LOOKAHEAD, Limiter};
+use super::meter::{InputLevel, KMeter, input_level};
+use super::profiles::{AIR_HZ, LOW_SHELF_HZ, MUD_Q, PRESENCE_Q, ProfileId, VoiceProfile, profile};
+use super::{FRAME, db_to_lin};
+
+/// Coefficient and attenuation ramps of a profile change (20 ms), samples.
+const PROFILE_RAMP: u32 = 960;
+/// Length of the compare crossfade (10 ms), samples.
+const XFADE: u32 = 480;
+/// Frames of low-level noise that [`VoiceChain::warm_up`] runs through every stage.
+const WARM_UP_FRAMES: u64 = 12;
+/// Frames per block of the noise-floor tracker (100 ms).
+const FLOOR_BLOCK: u32 = 10;
+/// Blocks the noise floor is the minimum of (2 s).
+const FLOOR_BLOCKS: usize = 20;
+/// A frame passes the energy gate when it is this far above the noise floor (12 dB, power).
+const FLOOR_MARGIN: f64 = 15.848_931_924_611_133;
+/// Frame energies below this (-100 dBFS, input-referred) are digital silence for the floor.
+const SILENT_MS: f64 = 1e-10;
+
+/// The fallback energy gate of §5 step 4: RNNoise's VAD fires on stationary noise (pink noise
+/// at -37 dBFS reads about 0.99 within a second), so a frame's VAD reaches the leveler only when
+/// the frame is at least 12 dB above the noise floor, the lowest 10 ms frame energy of the last
+/// 2 s. Energies are referred to the leveler's input, so its gain does not move the floor.
+/// Speech dips (stop closures, gaps between words) keep the floor low; stationary noise lifts
+/// it to its own level within 2 s and then stops counting. Nothing counts before there is a
+/// quieter frame to compare with.
+#[derive(Clone, Debug)]
+struct NoiseFloor {
+    /// Minimum frame energy of each completed block.
+    mins: [f64; FLOOR_BLOCKS],
+    head: usize,
+    filled: usize,
+    /// Minimum of the block in progress and its frame count.
+    current: f64,
+    frames: u32,
+}
+
+impl NoiseFloor {
+    fn new() -> Self {
+        Self {
+            mins: [0.0; FLOOR_BLOCKS],
+            head: 0,
+            filled: 0,
+            current: f64::INFINITY,
+            frames: 0,
+        }
+    }
+
+    /// Adds one frame's mean square `ms`; returns whether it is 12 dB above the floor.
+    fn push(&mut self, ms: f64) -> bool {
+        let ms = if ms.is_finite() { ms.max(0.0) } else { 0.0 };
+        // Digital silence (a muted phone, a pause between synthetic syllables) says nothing
+        // about the room: it neither sets the floor nor counts.
+        let silent = ms < SILENT_MS;
+        if !silent {
+            self.current = self.current.min(ms);
+        }
+        let floor = self.mins[..self.filled]
+            .iter()
+            .fold(self.current, |m, &v| m.min(v));
+        self.frames += 1;
+        if self.frames == FLOOR_BLOCK {
+            self.mins[self.head] = self.current;
+            self.head = (self.head + 1) % FLOOR_BLOCKS;
+            self.filled = (self.filled + 1).min(FLOOR_BLOCKS);
+            self.current = f64::INFINITY;
+            self.frames = 0;
+        }
+        !silent && ms >= floor * FLOOR_MARGIN
+    }
+
+    fn clear(&mut self) {
+        *self = Self::new();
+    }
+}
+
+/// How a chain starts. `less_delay` is fixed for the chain's life (it changes the delay).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct VoiceConfig {
+    pub profile: ProfileId,
+    /// "Menos retraso": RNNoise runs for its VAD only and its audio is not used.
+    pub less_delay: bool,
+    /// Denoiser on (clean mode only).
+    pub denoise: bool,
+}
+
+/// A change while audio flows, applied at the next frame boundary.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum VoiceCommand {
+    SetProfile(ProfileId),
+    /// `true` = "Original" (the compare switch).
+    SetBypass(bool),
+    SetDenoise(bool),
+}
+
+/// Per-stage bypass, for tests and Advanced. Takes effect at once, without a crossfade.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct StageBypass {
+    pub hpf: bool,
+    pub eq: bool,
+    pub deesser: bool,
+    pub compressor: bool,
+}
+
+/// What one frame did. Every value is finite (levels are floored, never NaN or -inf).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ChainReport {
+    /// Pre-chain level of the frame (after the finite guard).
+    pub input: InputLevel,
+    /// RNNoise's voice-activity probability for the frame (0 to 1).
+    pub vad: f32,
+    /// Leveler gain after the frame, dB.
+    pub gain_db: f32,
+    /// Largest de-esser, compressor and limiter reductions in the frame, dB (>= 0).
+    pub deesser_gr_db: f32,
+    pub comp_gr_db: f32,
+    pub limiter_gr_db: f32,
+    /// Short-term (3 s) loudness of the output, LUFS (floored at -120).
+    pub out_short_term_lufs: f32,
+    /// Original is selected (the crossfade may still be running).
+    pub bypassed: bool,
+    /// Non-finite input samples replaced by 0 in this frame.
+    pub non_finite: u32,
+}
+
+/// The four EQ sections of a profile: low shelf, mud cut, presence, air.
+fn eq_coeffs(p: &VoiceProfile) -> [Coeffs; 4] {
+    [
+        Coeffs::low_shelf(f64::from(LOW_SHELF_HZ), f64::from(p.low_shelf_db)),
+        Coeffs::peaking(f64::from(p.mud_hz), f64::from(MUD_Q), f64::from(p.mud_db)),
+        Coeffs::peaking(
+            f64::from(p.presence_hz),
+            f64::from(PRESENCE_Q),
+            f64::from(p.presence_db),
+        ),
+        Coeffs::high_shelf(f64::from(AIR_HZ), f64::from(p.air_db)),
+    ]
+}
+
+/// A profile whose numbers are all usable: a non-finite gain is 0 dB, a frequency is kept
+/// between 10 Hz and 20 kHz (a non-finite one falls back to the Hand profile's).
+fn sanitized(p: VoiceProfile) -> VoiceProfile {
+    let hand = profile(ProfileId::Hand);
+    let gain = |v: f32| if v.is_finite() { v } else { 0.0 };
+    let freq = |v: f32, fallback: f32| {
+        if v.is_finite() {
+            v.clamp(10.0, 20_000.0)
+        } else {
+            fallback
+        }
+    };
+    VoiceProfile {
+        hpf_hz: freq(p.hpf_hz, hand.hpf_hz),
+        low_shelf_db: gain(p.low_shelf_db),
+        mud_hz: freq(p.mud_hz, hand.mud_hz),
+        mud_db: gain(p.mud_db),
+        presence_hz: freq(p.presence_hz, hand.presence_hz),
+        presence_db: gain(p.presence_db),
+        air_db: gain(p.air_db),
+        denoise_atten_db: gain(p.denoise_atten_db),
+        leveler_max_db: gain(p.leveler_max_db),
+        deesser_max_db: gain(p.deesser_max_db),
+    }
+}
+
+/// The PC voice chain. No allocation after [`VoiceChain::new`] and [`VoiceChain::warm_up`].
+pub struct VoiceChain<D: Denoiser = RnnDenoiser> {
+    profile_id: ProfileId,
+    values: VoiceProfile,
+    less_delay: bool,
+    denoise_on: bool,
+    hpf: Hpf4,
+    eq: [Biquad; 4],
+    leveler: Leveler,
+    denoise: DenoiseMix<D>,
+    deesser: DeEsser,
+    compressor: Compressor,
+    limiter: Limiter,
+    out_meter: KMeter,
+    stages: StageBypass,
+    /// Original selected.
+    bypass: bool,
+    /// Compare crossfade position, 0 (chain) ..= [`XFADE`] (Original).
+    xfade: u32,
+    pending_profile: Option<ProfileId>,
+    pending_bypass: Option<bool>,
+    pending_denoise: Option<bool>,
+    floor: NoiseFloor,
+}
+
+impl VoiceChain<RnnDenoiser> {
+    /// A chain with RNNoise and the built-in profile of `cfg`.
+    pub fn new(cfg: VoiceConfig) -> Self {
+        Self::with_denoiser(cfg, RnnDenoiser::new())
+    }
+
+    /// A chain with RNNoise and the numbers `p` in place of `cfg.profile`'s (tests). A later
+    /// [`VoiceCommand::SetProfile`] switches to a built-in profile.
+    pub fn with_profile_values(cfg: VoiceConfig, p: VoiceProfile) -> Self {
+        Self::build(cfg, RnnDenoiser::new(), p)
+    }
+}
+
+impl<D: Denoiser> VoiceChain<D> {
+    /// A chain around `denoiser` with the built-in profile of `cfg`.
+    pub fn with_denoiser(cfg: VoiceConfig, denoiser: D) -> Self {
+        Self::build(cfg, denoiser, profile(cfg.profile))
+    }
+
+    fn build(cfg: VoiceConfig, denoiser: D, p: VoiceProfile) -> Self {
+        let p = sanitized(p);
+        let mode = if cfg.less_delay {
+            DenoiseMode::LessDelay
+        } else {
+            DenoiseMode::Clean
+        };
+        let mut denoise = DenoiseMix::new(denoiser, mode, p.denoise_atten_db);
+        if !cfg.denoise {
+            denoise.set_enabled(false);
+            // Start at the end of the crossfade, not 10 ms into it.
+            denoise.reset();
+        }
+        Self {
+            profile_id: cfg.profile,
+            values: p,
+            less_delay: cfg.less_delay,
+            denoise_on: cfg.denoise,
+            hpf: Hpf4::new(f64::from(p.hpf_hz)),
+            eq: eq_coeffs(&p).map(Biquad::new),
+            leveler: Leveler::new(p.leveler_max_db),
+            denoise,
+            deesser: DeEsser::new(p.deesser_max_db),
+            compressor: Compressor::new(),
+            limiter: Limiter::new(),
+            out_meter: KMeter::new(),
+            stages: StageBypass::default(),
+            bypass: false,
+            xfade: 0,
+            pending_profile: None,
+            pending_bypass: None,
+            pending_denoise: None,
+            floor: NoiseFloor::new(),
+        }
+    }
+
+    /// Per-thread setup: call it on the processing thread before audio flows. Runs the
+    /// denoiser's warm-up and [`WARM_UP_FRAMES`] frames of low-level noise through every stage,
+    /// then [`VoiceChain::reset_session`] and the leveler back to its +12 dB start. Pending
+    /// commands are kept.
+    pub fn warm_up(&mut self) {
+        self.denoise.warm_up();
+        let mut seed: u32 = 0x2545_F491;
+        let mut report = ChainReport::default();
+        for _ in 0..WARM_UP_FRAMES {
+            let mut buf = [0.0f32; FRAME];
+            for s in buf.iter_mut() {
+                seed ^= seed << 13;
+                seed ^= seed >> 17;
+                seed ^= seed << 5;
+                // About -60 dBFS of white noise.
+                *s = 1e-3 * (seed as f32 / u32::MAX as f32 * 2.0 - 1.0);
+            }
+            self.process_frame(&mut buf, &mut report);
+        }
+        self.leveler = Leveler::new(self.values.leveler_max_db);
+        self.reset_session();
+    }
+
+    /// Queues `c` for the next frame boundary. Of several commands of one kind before a frame,
+    /// the last one wins.
+    pub fn command(&mut self, c: VoiceCommand) {
+        match c {
+            VoiceCommand::SetProfile(id) => self.pending_profile = Some(id),
+            VoiceCommand::SetBypass(on) => self.pending_bypass = Some(on),
+            VoiceCommand::SetDenoise(on) => self.pending_denoise = Some(on),
+        }
+    }
+
+    /// Bypasses single stages (tests and Advanced), at once.
+    pub fn set_stage_bypass(&mut self, b: StageBypass) {
+        self.stages = b;
+    }
+
+    /// Session marker: every stateful stage forgets its audio history, ramps and crossfades
+    /// finish at once, and the leveler's window restarts. The leveler gain is kept.
+    pub fn reset_session(&mut self) {
+        self.hpf.reset();
+        for b in &mut self.eq {
+            b.reset();
+        }
+        self.leveler.clear_window();
+        self.denoise.reset();
+        self.deesser.reset();
+        self.compressor.reset();
+        self.limiter.reset();
+        self.out_meter.clear();
+        self.floor.clear();
+        self.xfade = if self.bypass { XFADE } else { 0 };
+    }
+
+    /// Fixed delay of the output, samples: 528 in clean mode (denoiser 480 + limiter 48), 48
+    /// in less-delay mode. The filters' group delay is not included.
+    pub fn latency_samples(&self) -> usize {
+        self.denoise.latency() + LOOKAHEAD
+    }
+
+    /// The configuration in effect (commands are applied at frame boundaries).
+    pub fn config(&self) -> VoiceConfig {
+        VoiceConfig {
+            profile: self.profile_id,
+            less_delay: self.less_delay,
+            denoise: self.denoise_on,
+        }
+    }
+
+    /// Original is selected.
+    pub fn bypass(&self) -> bool {
+        self.bypass
+    }
+
+    /// Processes one frame in place and fills `report`.
+    pub fn process(&mut self, buf: &mut [f32; FRAME], report: &mut ChainReport) {
+        self.apply_pending();
+        self.process_frame(buf, report);
+    }
+
+    fn apply_pending(&mut self) {
+        if let Some(id) = self.pending_profile.take() {
+            self.profile_id = id;
+            self.set_profile_values(profile(id));
+        }
+        if let Some(on) = self.pending_bypass.take() {
+            self.bypass = on;
+        }
+        if let Some(on) = self.pending_denoise.take() {
+            self.denoise_on = on;
+            self.denoise.set_enabled(on);
+        }
+    }
+
+    /// Ramps every profile-dependent stage to `p` (arithmetic only, no allocation).
+    fn set_profile_values(&mut self, p: VoiceProfile) {
+        let p = sanitized(p);
+        self.values = p;
+        self.hpf.ramp_to(f64::from(p.hpf_hz), PROFILE_RAMP);
+        for (b, c) in self.eq.iter_mut().zip(eq_coeffs(&p)) {
+            b.ramp_to(c, PROFILE_RAMP);
+        }
+        self.leveler.set_max_db(p.leveler_max_db);
+        self.denoise.set_atten_db(p.denoise_atten_db);
+        self.deesser.set_max_db(p.deesser_max_db);
+    }
+
+    fn process_frame(&mut self, buf: &mut [f32; FRAME], report: &mut ChainReport) {
+        // 1. Finite guard: a NaN or inf would latch in the filters' and meters' state for good.
+        let mut non_finite = 0u32;
+        for s in buf.iter_mut() {
+            if s.is_finite() {
+                *s = s.clamp(-1.0, 1.0);
+            } else {
+                *s = 0.0;
+                non_finite += 1;
+            }
+        }
+        report.non_finite = non_finite;
+        report.input = input_level(buf);
+
+        // 2. High-pass.
+        if !self.stages.hpf {
+            self.hpf.process_block(buf);
+        }
+
+        // 3. Leveler gain and peak guard.
+        self.leveler.apply(buf);
+        let applied = db_to_lin(self.leveler.gain_db());
+        let peak = buf.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+        self.leveler.peak_guard(peak);
+
+        // 4-5. Denoiser (VAD in every mode) and the leveler's measurement. The leveler gets
+        // the VAD only for frames clearly above the noise floor (the fallback energy gate).
+        let vad = self.denoise.process(buf);
+        let ms = buf
+            .iter()
+            .map(|&s| f64::from(s) * f64::from(s))
+            .sum::<f64>()
+            / FRAME as f64;
+        let above_floor = self.floor.push(ms / f64::from(applied * applied));
+        self.leveler
+            .measure(buf, if above_floor { vad } else { 0.0 });
+
+        // 6. EQ.
+        if !self.stages.eq {
+            for b in &mut self.eq {
+                b.process_block(buf);
+            }
+        }
+
+        // 7-8. Dynamics.
+        report.deesser_gr_db = if self.stages.deesser {
+            0.0
+        } else {
+            self.deesser.process(buf)
+        };
+        report.comp_gr_db = if self.stages.compressor {
+            0.0
+        } else {
+            self.compressor.process(buf)
+        };
+
+        // 9. Compare crossfade (linear, equal gain) with Original.
+        let dry = self.denoise.dry();
+        if self.bypass || self.xfade > 0 {
+            for (s, &d) in buf.iter_mut().zip(dry) {
+                if self.bypass && self.xfade < XFADE {
+                    self.xfade += 1;
+                } else if !self.bypass && self.xfade > 0 {
+                    self.xfade -= 1;
+                }
+                *s = if self.xfade == XFADE {
+                    d
+                } else {
+                    let k = self.xfade as f32 / XFADE as f32;
+                    *s + k * (d - *s)
+                };
+            }
+        }
+
+        // 10. Limiter: the ceiling, in every mode.
+        report.limiter_gr_db = self.limiter.process(buf);
+
+        // 11. Output meter.
+        self.out_meter.push(buf);
+        report.out_short_term_lufs = self.out_meter.short_term_lufs();
+        report.vad = vad;
+        report.gain_db = self.leveler.gain_db();
+        report.bypassed = self.bypass;
+    }
+}
+
+/// `f32` on [-1, 1] to `i16`: rounds and saturates. Returns how many samples saturated (a NaN
+/// counts and becomes 0). Converts `min(x.len(), out.len())` samples.
+pub fn to_i16(x: &[f32], out: &mut [i16]) -> u32 {
+    let mut saturated = 0u32;
+    for (o, &s) in out.iter_mut().zip(x) {
+        let v = (s * 32_768.0).round();
+        *o = if v.is_nan() {
+            saturated += 1;
+            0
+        } else if v > 32_767.0 {
+            saturated += 1;
+            i16::MAX
+        } else if v < -32_768.0 {
+            saturated += 1;
+            i16::MIN
+        } else {
+            v as i16
+        };
+    }
+    saturated
+}
+
+/// `i16` to `f32` on [-1, 1). Converts `min(x.len(), out.len())` samples.
+pub fn from_i16(x: &[i16], out: &mut [f32]) {
+    for (o, &s) in out.iter_mut().zip(x) {
+        *o = f32::from(s) / 32_768.0;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A denoiser that returns its input one frame late (the real one's delay) with a fixed
+    /// VAD.
+    struct Fake {
+        vad: f32,
+        last: [f32; FRAME],
+    }
+
+    impl Denoiser for Fake {
+        fn process(&mut self, out: &mut [f32; FRAME], input: &[f32; FRAME]) -> f32 {
+            *out = self.last;
+            self.last = *input;
+            self.vad
+        }
+        fn reset(&mut self) {
+            self.last = [0.0; FRAME];
+        }
+    }
+
+    fn fake_chain(vad: f32) -> VoiceChain<Fake> {
+        let mut c = VoiceChain::with_denoiser(
+            VoiceConfig {
+                profile: ProfileId::Hand,
+                less_delay: false,
+                denoise: true,
+            },
+            Fake {
+                vad,
+                last: [0.0; FRAME],
+            },
+        );
+        c.warm_up();
+        c
+    }
+
+    /// Deterministic white noise frame, RMS about `rms`.
+    fn noise(seed: &mut u64, rms: f32) -> [f32; FRAME] {
+        let mut f = [0.0f32; FRAME];
+        for s in &mut f {
+            *seed ^= *seed << 13;
+            *seed ^= *seed >> 7;
+            *seed ^= *seed << 17;
+            let u = (*seed >> 40) as f32 / (1u64 << 24) as f32 * 2.0 - 1.0;
+            *s = u * rms * 3f32.sqrt();
+        }
+        f
+    }
+
+    #[test]
+    fn latency_is_528_or_48() {
+        let mut cfg = VoiceConfig {
+            profile: ProfileId::Hand,
+            less_delay: false,
+            denoise: true,
+        };
+        assert_eq!(VoiceChain::new(cfg).latency_samples(), 528);
+        cfg.less_delay = true;
+        assert_eq!(VoiceChain::new(cfg).latency_samples(), 48);
+    }
+
+    #[test]
+    fn non_finite_input_is_replaced_and_counted() {
+        let mut c = fake_chain(0.0);
+        let mut report = ChainReport::default();
+        let mut buf = [0.1f32; FRAME];
+        buf[3] = f32::NAN;
+        buf[7] = f32::INFINITY;
+        buf[9] = f32::NEG_INFINITY;
+        c.process(&mut buf, &mut report);
+        assert_eq!(report.non_finite, 3);
+        assert!(buf.iter().all(|s| s.is_finite()));
+        // Nothing latched: a few frames later the output is a clean, finite signal again.
+        let mut seed = 7u64;
+        for _ in 0..50 {
+            let mut f = noise(&mut seed, 0.01);
+            c.process(&mut f, &mut report);
+            assert!(f.iter().all(|s| s.is_finite()));
+            assert_eq!(report.non_finite, 0);
+        }
+        assert!(report.out_short_term_lufs > -120.0);
+        assert!(report.gain_db.is_finite() && report.out_short_term_lufs.is_finite());
+    }
+
+    /// The fallback energy gate (§5 step 4, "cost if wrong"): a VAD that fires on stationary
+    /// noise must not make the leveler raise the noise.
+    #[test]
+    fn stationary_noise_does_not_count_even_with_speech_vad() {
+        let mut c = fake_chain(1.0);
+        let mut report = ChainReport::default();
+        let mut seed = 11u64;
+        for _ in 0..1_000 {
+            let mut f = noise(&mut seed, db_to_lin_f(-50.0));
+            c.process(&mut f, &mut report);
+        }
+        assert_eq!(report.gain_db, 12.0);
+    }
+
+    /// The same VAD on a signal with pauses (speech-like): the leveler does move.
+    #[test]
+    fn bursts_with_pauses_count() {
+        let mut c = fake_chain(1.0);
+        let mut report = ChainReport::default();
+        let mut seed = 11u64;
+        for k in 0..1_000 {
+            // Speech-like: 300 ms bursts, 100 ms pauses with a quiet room underneath.
+            let rms = db_to_lin_f(if k % 40 < 30 { -50.0 } else { -80.0 });
+            let mut f = noise(&mut seed, rms);
+            c.process(&mut f, &mut report);
+        }
+        assert!(report.gain_db > 20.0, "gain {}", report.gain_db);
+    }
+
+    fn db_to_lin_f(db: f32) -> f32 {
+        db_to_lin(db)
+    }
+
+    #[test]
+    fn last_command_of_each_kind_wins_at_the_frame_boundary() {
+        let mut c = fake_chain(0.0);
+        for _ in 0..3 {
+            c.command(VoiceCommand::SetProfile(ProfileId::Ear));
+            c.command(VoiceCommand::SetProfile(ProfileId::Table));
+            c.command(VoiceCommand::SetBypass(true));
+            c.command(VoiceCommand::SetBypass(false));
+            c.command(VoiceCommand::SetDenoise(false));
+        }
+        // Not applied before the next frame.
+        assert_eq!(c.config().profile, ProfileId::Hand);
+        assert!(c.config().denoise);
+        let mut report = ChainReport::default();
+        c.process(&mut [0.0; FRAME], &mut report);
+        assert_eq!(c.config().profile, ProfileId::Table);
+        assert!(!c.config().denoise);
+        assert!(!c.bypass() && !report.bypassed);
+    }
+
+    #[test]
+    fn reset_session_keeps_the_gain() {
+        let mut c = fake_chain(1.0);
+        let mut report = ChainReport::default();
+        let mut seed = 3u64;
+        for k in 0..300 {
+            let rms = if k % 40 < 30 { 0.003 } else { 0.0 };
+            let mut f = noise(&mut seed, rms);
+            c.process(&mut f, &mut report);
+        }
+        let g = report.gain_db;
+        assert_ne!(g, 12.0);
+        c.reset_session();
+        c.process(&mut [0.0; FRAME], &mut report);
+        assert_eq!(report.gain_db, g);
+        assert_eq!(report.out_short_term_lufs, -120.0);
+    }
+
+    #[test]
+    fn i16_conversions_round_and_saturate() {
+        let x = [0.0f32, 0.5, -1.0, 1.0, 2.0, -2.0, f32::NAN, 1.5e-5, -1.6e-5];
+        let mut out = [0i16; 9];
+        assert_eq!(to_i16(&x, &mut out), 4);
+        assert_eq!(out, [0, 16_384, -32_768, 32_767, 32_767, -32_768, 0, 0, -1]);
+        let mut back = [0.0f32; 3];
+        from_i16(&[0, -32_768, 16_384], &mut back);
+        assert_eq!(back, [0.0, -1.0, 0.5]);
+    }
+}
