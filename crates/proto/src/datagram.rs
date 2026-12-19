@@ -10,6 +10,9 @@
 //! | 0 Control | 1 ClockPong | `id u32, t0 u64, t1 u64, t2 u64` |
 //! | 1 Mic | 0 Frame | `seq u32, capture_time_us u64, send_time_us u64, codec u8, samples u16`, payload |
 //! | 1 Mic | 1 MicEvent (minor ≥ 1) | `event_seq u16, capture_time_us u64, kind u8, value i16` |
+//!
+//! Game streaming kinds (minor ≥ 4) are decoded by [`crate::game_datagram::decode`]; this decoder
+//! reports them as `Unknown`, so its callers keep matching every [`Datagram`] variant.
 
 use crate::ModuleId;
 use crate::cursor::{Reader, Writer};
@@ -107,6 +110,12 @@ pub enum Datagram<'a> {
 pub enum DatagramError {
     #[error("datagram truncated")]
     Truncated,
+    /// A game streaming `KeyState` with more than 16 keys.
+    #[error("more than 16 keys in one key state")]
+    TooManyKeys,
+    /// A game streaming `VideoFragment` without payload.
+    #[error("video fragment without payload")]
+    EmptyPayload,
     /// Unknown or unopened module/kind: the receiver counts it and drops it.
     #[error("unknown datagram module {module} kind {kind}")]
     Unknown { module: u8, kind: u8 },

@@ -39,3 +39,47 @@ probe_reply 504302072a00000000000000b9ba0102
 
 # Minor 1. MicEvent { event_seq 5, capture 1000000, kind 0 (proximity), value 1 (near) }
 dg_mic_event 0101050040420f0000000000000100
+
+# Minor 4 (game streaming). Hand-computed from docs/superpowers/plans/2026-12-19-game-streaming-ws6-proto.md.
+# DeviceRole { screen }
+ctl_device_role 030010010101
+# PlayRequest { app 3, want gamepad + touch, this phone }
+ctl_play_request 090013010403000000020103
+# PlayResult { app 3, granted gamepad, busy }
+ctl_play_result 0c0014010403000000020101030104
+# InputGrant { granted none, reason pc_override }
+ctl_input_grant 060017010100020100
+# ProofChallenge { id 1, start_session, nonce 00..1f }
+ctl_proof_challenge 2f0018010801000000000000000201010320000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f
+# AdminChallengeRequest
+ctl_admin_challenge_request 00001a
+# VideoConfig { stream 0, h264, 1920x1080, 60 fps, config 67 42 }
+ctl_video_config 150023010100020100030280070402380405013c06026742
+# KeyframeRequest { stream 0 }
+ctl_keyframe_request 030024010100
+# FlowOpen { flow 1, video, source aa.., sink bb.. }
+ctl_flow_open 4d00250104010000000201000320aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa0420bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+# PathSwitch { flow 1, carry, through device cc.., better }
+ctl_path_switch 2f0027010401000000020100032105cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc040101
+# PathMeasure { peer 22.., wifi direct, burst }
+ctl_path_measure 28002a01202222222222222222222222222222222222222222222222222222222222222222020103030101
+# PathProbe { nonce 0x1122334455667788 }
+dg_path_probe 00028877665544332211
+# PathEcho { nonce 0x1122334455667788 }
+dg_path_echo 00038877665544332211
+# PathBurst { id 1, index 2, count 100 }, padded to 16 bytes
+dg_path_burst 00040100000002006400000000000000
+# PathBurstAck { id 1, received 99, bytes 120000, span 40000 us }
+dg_path_burst_ack 0005010000006300c0d40100409c0000
+# VideoFragment { stream 0, frame 7, index 0 of 1 data + 0 parity, capture 1000000, keyframe + end, payload 01 02 03 }
+dg_video_fragment 0300000700000000000100000040420f000000000003010203
+# VideoReport { stream 0, seq 2, 50 ms, highest 9, 3 delivered, 1 lost, 40/38/2/2 fragments, jitter 700, delay 8000..12000, decode 3000 }
+dg_video_report 03010001020050c30000090000000300010028000000260000000200000002000000bc020000401f0000e02e0000b80b0000
+# GamepadState { seq 1, time 1000000, pad 0, A, lx -32768, ly 32767, rx 0, ry -1, lt 255, rt 0 }
+dg_gamepad_state 04000100000040420f00000000000000100080ff7f0000ffffff00
+# GamepadRumble { seq 1, pad 0, large 200, small 10 }
+dg_gamepad_rumble 04010100000000c80a
+# KeyState { seq 3, time 1000000, [LCtrl 0x001d, RAlt 0xe038] }
+dg_key_state 05000300000040420f0000000000021d0038e0
+# MouseState { seq 4, time 1000000, left, rel (-7, 8), wheel -120, abs (32768, 32768) }
+dg_mouse_state 05010400000040420f000000000001f9ffffff0800000088ffffff00800080
