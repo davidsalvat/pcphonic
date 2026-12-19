@@ -2,18 +2,18 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Give the Android app the desktop app's identity (tokens, logo, Onest, components, copy) from one shared source, rebuild its screens per the spec (with the desktop's figure live on the phone, drawn only when something moves), sync mute, position, noise removal, numbers and problems with the PC, and turn the microphone off after a long unanswered mute.
+**Goal:** Give the Android app the desktop app's identity (tokens, logo, Onest, components, copy) from one shared source, rebuild its screens per the spec, sync mute, position, noise removal, numbers and problems with the PC, and turn the microphone off after a long unanswered mute.
 
 **Architecture:** `design/` holds tokens, shared strings, icons and logo; a Rust generator (`tools/design-tokens`) writes the CSS/TS files of `ui/` and the Kotlin/XML files of the Android app, and `--check` keeps them in step. The phone UI is a pure `viewOf()` mapping rendered by a few Compose components. Sync uses one owner per value: the PC broadcasts `PcState`, the phone sends `PhoneWish` and `PhoneState` (protocol minor 3).
 
 **Tech Stack:** Rust (edition 2024, serde_json for the generator), Kotlin + Jetpack Compose (Material 3 as a base only), `androidx.core:core-splashscreen`, UniFFI, Svelte 5 + TypeScript (desktop, regenerated files only), Bun.
 
-**Spec:** `docs/superpowers/specs/2026-12-19-mobile-app-design.md` (mockups: `docs/superpowers/specs/2026-12-19-mobile-app/mockups-v1.png`).
+**Spec:** `docs/superpowers/specs/2026-12-19-mobile-app-design.md`.
 
 ## Global Constraints
 
-- Start only after `test/phase3-device-run` and `feat/desktop-app` are merged to main. Rebase this plan's branch on main first; if `ui/`, proto minor 2 (`T_POSE_WANTED = 8`, `T_PHONE_SHAPE = 9`, `ModuleId::Pose = 5`) are not on main, stop and ask.
-- Colours exactly: bg `#1B2532`, bg-raised `#223042`, bg-sunken `#16202B`, line `#33455B`, text `#E6ECF2`, text-2 `#9FB0C3`, accent `#F28A3C`, on-accent `#2A1405`, ok `#34C98B`, on-ok `#0D2A1E`, warn `#F2C94C`, bad `#EB5757`, figure `#C9D6E3`, figure fills as in today's `ui/src/styles/tokens.css`. The logo arc uses `ok` (`#34C98B`), not `#3CCB8F`.
+- Start only after `test/phase3-device-run` and `feat/desktop-app` are merged to main. Rebase this plan's branch on main first; if `ui/` and proto minor 2 are not on main, stop and ask.
+- Colours exactly: bg `#1B2532`, bg-raised `#223042`, bg-sunken `#16202B`, line `#33455B`, text `#E6ECF2`, text-2 `#9FB0C3`, accent `#F28A3C`, on-accent `#2A1405`, ok `#34C98B`, on-ok `#0D2A1E`, warn `#F2C94C`, bad `#EB5757`, drawing `#C9D6E3`, drawing-fill `#24354A`, drawing-fill-2 `#2C3F56`, drawing-screen `#1E2D3F` (the problem pages' line drawings). The logo arc uses `ok` (`#34C98B`), not `#3CCB8F`.
 - Phone type: title 44 sp/600/−1.1 sp, line 19 sp/500, heading 30 sp/500, body 16 sp, note 13.5 sp, label 12 sp caps +0.08 em. Desktop values unchanged (54/22/34/15/13.5/12 px).
 - Mic button 80 dp (phone), 72 px (desktop). Screen margin 22 dp. Rows ≥ 60 dp. Motion: fast 100 ms, base 200 ms, wait 1200 ms.
 - No dynamic colour, no light theme, no cards/pills/FAB/spinners. Waiting = the logo arc turning.
@@ -86,13 +86,13 @@
 - [ ] **Step 1: Failing tests**: `scheme_uses_brand_colours` (`primary == Tokens.Accent`, `background == Tokens.Bg`, `outline == Tokens.Line`); `type_scale_matches_tokens` (Title 44.sp, weight 600).
 - [ ] **Step 2: Run** `./gradlew :app:testDebugUnitTest --tests '*ThemeTest'` → FAIL.
 - [ ] **Step 3: Implement**. Theme `Theme.PCphonic.Starting`: parent `Theme.SplashScreen`, `windowSplashScreenBackground @color/bg`, `windowSplashScreenAnimatedIcon @drawable/ic_launcher_foreground`, `postSplashScreenTheme @style/Theme.PCphonic` (`android:Theme.Material.NoActionBar`, `windowBackground @color/bg`, light status icons off). Edge-to-edge kept.
-- [ ] **Step 4: Run** tests → PASS; `/dev-android`, check launcher (round and squircle masks, themed icon on), splash, notification icon against the mockup. Run `/review-permissions` (manifest touched).
+- [ ] **Step 4: Run** tests → PASS; `/dev-android`, check launcher (round and squircle masks, themed icon on), splash, notification icon against the spec. Run `/review-permissions` (manifest touched).
 - [ ] **Step 5: Commit** `feat(mobile): PCphonic look: Onest, brand theme, adaptive icon and splash`.
 
 ### Task 4: Components
 
 **Files:**
-- Create: `ui/components/{MicButton.kt,RouteRow.kt,TitleBlock.kt,SceneView.kt,PlainPage.kt,Segmented.kt,PcSwitch.kt,Hairline.kt,WaitingArc.kt,Grain.kt,FoldedMenu.kt}`; placeholder scenes `res/drawable/scene_{pairing,searching,ear,hand,table,pocket,far}.xml` (the mockup line drawings)
+- Create: `ui/components/{MicButton.kt,RouteRow.kt,TitleBlock.kt,PlainPage.kt,Segmented.kt,PcSwitch.kt,Hairline.kt,WaitingArc.kt,Grain.kt,FoldedMenu.kt}`
 - Test: `app/src/test/java/app/pcphonic/ui/components/*Test.kt` (Robolectric Compose tests) and screenshot tests (library chosen after checking Roborazzi/Paparazzi docs with context7; record it in `apps/mobile/android/README` comment of `build.gradle.kts`)
 
 **Interfaces:**
@@ -100,7 +100,6 @@
 - `@Composable fun MicButton(look: MicLook, level: Float /*0..1*/, onTap: () -> Unit, modifier: Modifier = Modifier)` — content description `R.string.window_mute` / `window_unmute` / `start_talking` ("Empezar", new key, add to `values*/strings.xml`) by look.
 - `@Composable fun RouteRow(route: Route?, bars: Int, onRoute: () -> Unit, onSettings: () -> Unit)`; `enum class Route { Wifi, Cable }`
 - `@Composable fun TitleBlock(title: String?, line: String?, action: TitleAction?)`; `sealed interface TitleAction { data class Main(val label: String, val onClick: () -> Unit); data class Link(val label: String, val onClick: () -> Unit); data class MainAndLink(val main: Main, val link: Link) }`
-- `enum class Scene { Pairing, Searching, Ear, Hand, Table, Pocket, Far }`; `@Composable fun SceneView(scene: Scene)` (cross-fade `Tokens.MotionBase`, bottom-anchored `ContentScale.Fit`).
 - `@Composable fun PlainPage(title: String, onBack: () -> Unit, content: LazyListScope.() -> Unit)`.
 
 - [ ] **Step 1: Failing tests**: `mic_live_is_green_and_scales_at_most_5_percent`, `mic_muted_shows_slash`, `waiting_arc_is_static_when_animations_off` (animator scale 0), `route_row_has_no_text_nodes`, `title_block_never_shows_two_actions`, `grain_skipped_when_draw_exceeds_1ms` (inject a clock).
@@ -123,15 +122,14 @@
       val engine: EngineState, val diagnostic: Diagnostic?, val computer: SavedComputer?,
       val pc: PcStateView?, val pendingMute: PendingMute?, val firstSessionDone: Boolean,
       val nowMs: Long, val showNumbers: Boolean)
-  data class MainView(val scene: Scene, @StringRes val title: Int?, @StringRes val line: Int?,
-      val action: ActionKind?, val mic: MicLook, val route: Route?, val bars: Int,
-      val backToAuto: Boolean, val numbers: Numbers?)
+  data class MainView(@StringRes val title: Int?, @StringRes val line: Int?, val action: ActionKind?,
+      val mic: MicLook, val route: Route?, val bars: Int, val backToAuto: Boolean, val numbers: Numbers?)
   fun viewOf(i: Inputs): MainView
   data class PendingMute(val wanted: Boolean, val sentAtMs: Long)
   ```
   `Notice` moves from `MainActivity` to `View.kt` (public enum, same values).
 
-- [ ] **Step 1: Failing tests**: one per spec §6.3 row (`row1_permission_reason_wins` … `row14_busy`), plus `no_line_when_all_is_well`, `back_to_auto_when_chosen_on_either_side`, `unknown_position_is_hand_without_title`, `optimistic_mute_shows_wish`, `optimistic_mute_reverts_after_1s` (nowMs − sentAtMs ≥ 1000 and `pc.acked` < seq → mic shows PC value, line `mute_failed`), `pc_problem_with_phone_fix_offers_page`, `pc_problem_with_pc_fix_says_look_at_pc`, `idle_hint_only_before_first_session`.
+- [ ] **Step 1: Failing tests**: one per spec §6.3 row (`row1_permission_reason_wins` … `row14_busy`), plus `no_line_when_all_is_well`, `back_to_auto_when_chosen_on_either_side`, `unknown_position_has_no_title`, `optimistic_mute_shows_wish`, `optimistic_mute_reverts_after_1s` (nowMs − sentAtMs ≥ 1000 and `pc.acked` < seq → mic shows PC value, line `mute_failed`), `pc_problem_with_phone_fix_offers_page`, `pc_problem_with_pc_fix_says_look_at_pc`, `idle_hint_only_before_first_session`.
 - [ ] **Step 2: Run** → FAIL.
 - [ ] **Step 3: Implement** `viewOf` as an ordered `when` matching §6.3 top to bottom.
 - [ ] **Step 4: Run** → PASS.
@@ -151,7 +149,7 @@
 - [ ] **Step 1: Failing tests**: screenshot set; `notification_live_has_mute_and_stop`, `notification_muted_has_unmute_and_stop`, `notification_searching_has_stop_only`; `tap_while_waiting_does_nothing`; `session_started_by_tap_starts_unmuted`.
 - [ ] **Step 2: Run** → FAIL.
 - [ ] **Step 3: Implement**. Keep the permission machinery of `MainActivity` intact; only its rendering moves to `TitleBlock`.
-- [ ] **Step 4: Run** tests; `/dev-android` and compare each state with `mockups-v1.png` via mobile-mcp screenshots. `/review-copy`, `/review-permissions`.
+- [ ] **Step 4: Run** tests; `/dev-android` and compare each state with the spec via mobile-mcp screenshots. `/review-copy`, `/review-permissions`.
 - [ ] **Step 5: Commit** `feat(mobile): the new main screen`.
 
 ### Task 7: Permission moments and pairing in the new layout
@@ -247,41 +245,7 @@
 - [ ] **Step 4: Run** → PASS; device check: mute from each side flips both buttons < 100 ms (screen recording); `/review-copy`.
 - [ ] **Step 5: Commit** `feat(mobile): synced settings, numbers and problem pages`.
 
-### Task 13: Rendered scenes
-
-**Files:**
-- Modify: `ui/src/figure/stage.ts` (portrait camera per scene), Create: `ui/scripts/render-scenes.ts`
-- Generated: `apps/mobile/android/app/src/main/res/drawable-nodpi/scene_*.webp` (1080 × 1620); delete the placeholder `scene_*.xml`
-- Test: `ui/src/figure/stage.test.ts` (`portrait_camera_keeps_phone_in_frame` for every scene), Android screenshot set re-recorded
-
-- [ ] **Step 1: Failing test** for the portrait camera.
-- [ ] **Step 2: Run** `bun test` → FAIL.
-- [ ] **Step 3: Implement**; render with `bun run scripts/render-scenes.ts` in the smoke harness.
-- [ ] **Step 4: Run** tests, re-record screenshots, eyeball each scene on the device.
-- [ ] **Step 5: Commit** `feat(mobile): still scenes from the desktop figure`.
-
-### Task 14: Live figure on the phone, on demand
-
-**Files:**
-- Create: `ui/figure-embed/{main.ts,vite.config.ts}` (stand-alone build of `ui/src/figure`, no Svelte/Tauri), `ui/src/figure/demand.ts` (the on-demand frame scheduler)
-- Generated: `apps/mobile/android/app/src/main/assets/figure/` (built bundle; `bun run build:embed` copies it)
-- Create: `ui/LiveFigure.kt` (WebView host: `WebViewAssetLoader`, network blocked, one `@JavascriptInterface`-free channel via `WebMessagePort`), `ui/PoseSource.kt` (game rotation vector listener), `ui/FigurePolicy.kt`
-- Modify: `ui/MainScreen.kt` (`LiveFigure` over the still `SceneView`)
-- Test: `ui/src/figure/demand.test.ts`, `app/src/test/java/app/pcphonic/ui/FigurePolicyTest.kt`, `PoseSourceTest.kt`
-
-**Interfaces:**
-- `demand.ts`: `export function createScheduler(opts: { maxFps: 30; minAngleDeg: 0.5; minMoveMm: 1; settleMs: 300 }, render: () => void, now: () => number): { pose(q: Quat, motion: number): void; scene(s: SceneName): void; frameCount(): number }` — calls `requestAnimationFrame` only while something changed, a transition or prediction runs, or within `settleMs` after the last change.
-- Page entry: `window.pcphonicFigure = { setScene(name), setPose(w,x,y,z,motion), setPhone(widthMm, heightMm, depthMm) }`, called through the message port only.
-- `enum class FigureMode { Live, Still }`; `fun figureMode(batterySaver: Boolean, thermal: Int, animationsOff: Boolean, slowFrames: Boolean, visible: Boolean): FigureMode` (Still if any of the first four, or not visible).
-- `class PoseSource(sensors: SensorManager) { fun start(onPose: (FloatArray) -> Unit); fun stop() }` — registers `TYPE_GAME_ROTATION_VECTOR` at `SENSOR_DELAY_UI`, throttles to 30/s; registered only between `ON_RESUME` and `ON_PAUSE` of the main screen.
-
-- [ ] **Step 1: Failing tests**: `no_frames_300ms_after_last_change`, `at_most_30_frames_per_second_while_moving`, `tiny_moves_below_threshold_draw_nothing`, `scene_change_runs_transition_then_stops`; Kotlin: `still_in_battery_saver`, `still_when_thermal_moderate_or_worse`, `still_when_animations_off`, `still_after_2s_of_frames_over_20ms`, `sensor_unregistered_on_pause`, `throttled_to_30_per_second`.
-- [ ] **Step 2: Run** `bun test` and `./gradlew :app:testDebugUnitTest` → FAIL.
-- [ ] **Step 3: Implement**. DPR capped at 1.5, MSAA and shadows off in the embed build; WebView `onPause()` + `pauseTimers()` when the main screen is not visible; the still frame stays under the WebView until its first frame posts `ready`.
-- [ ] **Step 4: Run** tests → PASS. On the 14T Pro: debug frame counter shows ~0 frames/s with the phone still and ≤ 30 moving; `dumpsys batterystats` live vs still over 10 min: extra drain ≤ 5 % of screen-on drain; `/measure-latency` unchanged with the figure on screen. Record the numbers in `docs/measurements/`.
-- [ ] **Step 5: Commit** `feat(mobile): the live figure, drawn only when something moves`.
-
-### Task 15: Long-mute reminder and microphone off
+### Task 13: Long-mute reminder and microphone off
 
 **Files:**
 - Create: `MuteReminder.kt` (timer, notification on channel "Avisos de silencio", sound or vibration by ringer mode)
@@ -298,7 +262,7 @@
 - [ ] **Step 4: Run** → PASS. Device: lock the phone, mute, wait 5 min (debug build allows a 20 s test interval from the developer page): sound/vibration, actions work locked, the green mic dot goes away after 30 s, unmute from the PC brings the voice back. Verify a stopped input stream restarts with the screen off on Android 14+; if not, unmute from the lock screen opens the app (spec §6.6 fallback). `/review-permissions`, `/review-realtime`, `/review-copy`.
 - [ ] **Step 5: Commit** `feat(mobile): turn the microphone off after a long unanswered mute`.
 
-### Task 16: Docs and final checks
+### Task 14: Docs and final checks
 
 **Files:** Modify: `docs/DESIGN.md` (§7 one-owner rule, phone list → spec §6, §9 `design/` and `tools/design-tokens`), `CLAUDE.md` (Structure: `design/`, `tools/design-tokens`; Conventions: shared strings live in `design/i18n`).
 

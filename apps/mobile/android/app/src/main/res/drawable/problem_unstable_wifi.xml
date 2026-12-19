@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- "Ver qué pasa" drawing (spec §10), unstable wifi: a broken dashed link between computer and phone.
+     Line art: light strokes with round caps, the accent only for the phone. Generated once from a script;
+     edit by hand. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="316dp"
+    android:height="140dp"
+    android:viewportWidth="316"
+    android:viewportHeight="140">
+    <!-- Computer: screen, neck and the table under it. -->
+    <path
+        android:pathData="M47 46H101A3 3 0 0 1 104 49V89A3 3 0 0 1 101 92H47A3 3 0 0 1 44 89V49A3 3 0 0 1 47 46Z"
+        android:strokeColor="@color/drawing"
+        android:strokeWidth="2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:fillColor="@color/drawing_screen" />
+    <path
+        android:pathData="M74 92V102M30 102H118"
+        android:strokeColor="@color/drawing"
+        android:strokeWidth="2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <!-- The phone, the only accent. -->
+    <path
+        android:pathData="M243 52H259A5 5 0 0 1 264 57V95A5 5 0 0 1 259 100H243A5 5 0 0 1 238 95V57A5 5 0 0 1 243 52Z"
+        android:strokeColor="@color/accent"
+        android:strokeWidth="2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <path
+        android:pathData="M214 102H290"
+        android:strokeColor="@color/drawing"
+        android:strokeWidth="2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <!-- The link, with a gap. -->
+    <path
+        android:pathData="M112 70L113.2 69.2L114.4 68.4L115.6 67.7L116.8 66.9M121.6 64.1L122.8 63.4L124 62.7L125.2 62.1L126.4 61.4M131.2 59L132.4 58.5L133.6 57.9L134.8 57.4L136 56.9L136.3 56.8M141.4 54.7L142.6 54.3L143.8 53.9L145 53.4L146.2 53L146.8 52.9M151.9 51.4L153.1 51L154.3 50.7L155.5 50.5L156.7 50.2L157.3 50.1M162.7 49.1L163.9 48.9L165.1 48.7L166.3 48.5L167.5 48.4L168.1 48.3M184.6 48L185.8 48L187 48.1L188.2 48.2L189.4 48.4L190.3 48.5M195.4 49.2L196.6 49.4L197.8 49.6L199 49.8L200.2 50.1L201.1 50.3M206.2 51.6L207.4 51.9L208.6 52.3L209.8 52.6L211 53L211.6 53.2M216.7 55L217.9 55.5L219.1 56L220.3 56.4L221.5 57L221.8 57.1M226.6 59.3L227.8 59.8L229 60.4L230.2 61.1L231.4 61.7L231.7 61.8"
+        android:strokeColor="@color/drawing"
+        android:strokeWidth="2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+</vector>

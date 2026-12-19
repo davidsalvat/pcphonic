@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Developer page (debug builds only, spec §11): technical English in every language, so none of
+     it is translated. Release builds do not have these strings. -->
+<resources>
+    <string name="dev_title" translatable="false">Developer</string>
+    <string name="dev_tag" translatable="false">DEBUG</string>
+    <string name="dev_back" translatable="false">Back</string>
+    <string name="dev_input_preset" translatable="false">Microphone source (next start)</string>
+    <string name="dev_preset_raw" translatable="false">Unprocessed (raw)</string>
+    <string name="dev_preset_voice" translatable="false">VoiceCommunication (phone AEC, NS, AGC)</string>
+    <string name="dev_preset_recognition" translatable="false">VoiceRecognition (no AEC or NS; used when Unprocessed is unsupported)</string>
+    <string name="dev_transport" translatable="false">Transport (next start)</string>
+    <string name="dev_transport_quic" translatable="false">QUIC (paired)</string>
+    <string name="dev_transport_legacy" translatable="false">Phase-1 UDP (A/B only, no pairing, unencrypted)</string>
+    <string name="dev_congestion" translatable="false">Mic congestion controller (next start)</string>
+    <string name="dev_congestion_floor" translatable="false">Cubic with a 64 KiB floor</string>
+    <string name="dev_congestion_default" translatable="false">quinn default Cubic</string>
+    <string name="dev_mute_reminder" translatable="false">Mute reminder</string>
+    <string name="dev_mute_reminder_short" translatable="false">After 20 s instead of 5 min (test)</string>
+    <string name="dev_engine" translatable="false">Engine</string>
+    <string name="dev_frame" translatable="false">Frame: 10 ms (fixed in phase 1)</string>
+    <string name="dev_no_stats" translatable="false">Engine not running</string>
+    <string name="dev_stats" translatable="false">State: %1$s · frames %2$s\nOverruns %3$s · exclusive %4$s · burst %5$s\nTimestamp fallbacks %6$s</string>
+    <string name="dev_net_stats" translatable="false">RTT %1$s µs · cable %2$s · diagnostic %3$s\nPC port %4$s · %5$s</string>
+    <string name="dev_event_stats" translatable="false">Sensor events sent %1$s · not sent %2$s</string>
+</resources>

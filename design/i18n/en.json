@@ -1,0 +1,108 @@
+{
+  "position": {
+    "ear": "At your ear",
+    "hand": "In your hand",
+    "table": "On the table",
+    "pocket": "In your pocket",
+    "far": "Away from you"
+  },
+  "diagnostics": {
+    "phone_no_wifi": {
+      "message": "Your phone is not connected to any wifi.",
+      "fix": "Open wifi",
+      "help": "Connect it to the same wifi as your computer."
+    },
+    "different_networks": {
+      "message": "Your phone and your computer are on different networks.",
+      "fix": "Connect with a cable",
+      "help": "It often happens when there are two wifi networks at home."
+    },
+    "router_isolation": {
+      "message": "Your router does not let your devices talk to each other.",
+      "fix": "Connect with a cable",
+      "help": "It happens on guest or hotel wifi."
+    },
+    "charge_only_cable": {
+      "message": "This cable seems to only charge. Try another one.",
+      "line": "This cable seems to only charge.",
+      "help": "Try another one: the one that came with the phone usually works."
+    },
+    "vpn_active": {
+      "message": "You have a VPN on and it may block the connection.",
+      "help": "Turn it off while you talk, or let PCphonic through in its settings.",
+      "fix": "Open settings"
+    },
+    "virtual_mic_missing": {
+      "message": "A piece is missing on your computer.",
+      "fix": "Install"
+    },
+    "voice_quiet": {
+      "message": "Your voice is too quiet. Hold the phone closer to your mouth, or remove a case that covers the mic.",
+      "line": "Your voice is too quiet.",
+      "help": "Hold the phone closer to your mouth, or remove a case that covers the mic."
+    },
+    "voice_clipping": {
+      "message": "Your voice is too loud. Move the phone a little away or speak a little softer.",
+      "line": "Your voice is too loud.",
+      "help": "Move the phone a little away or speak a little softer."
+    },
+    "battery_killed": {
+      "message": "Your phone cuts the connection to save battery when the screen turns off. Let PCphonic run without battery limits.",
+      "line": "Your phone cuts the connection to save battery.",
+      "help": "Remove the battery limit: under “Battery”, choose “Unrestricted”.",
+      "fix": "Open settings"
+    },
+    "unstable_wifi": {
+      "message": "Your wifi is patchy.",
+      "help": "Move closer to the router.",
+      "fix": "Connect with a cable"
+    }
+  },
+  "permissions": {
+    "microphone": {
+      "reason": "To send your voice to the computer.",
+      "denied": "Without microphone access we can't send your voice."
+    },
+    "notifications": { "reason": "So you can see and stop the connection from the top bar." },
+    "battery": { "reason": "So it does not cut out when you turn the screen off." },
+    "local_network": {
+      "reason": "To find your computer on your wifi.",
+      "denied": "Without this permission we can't find your computer."
+    },
+    "bluetooth": { "reason": "To know whether you have headphones connected." }
+  },
+  "route": { "wifi": "Wifi", "cable": "Cable" },
+  "window": {
+    "mute": "Mute",
+    "unmute": "Unmute"
+  },
+  "settings": {
+    "back": "Back",
+    "where": "Where your phone is",
+    "auto": "Automatic",
+    "chooseYourself": "Let me choose",
+    "whichPosition": "Choose where it is",
+    "denoise": "Remove background noise",
+    "remove": "Remove",
+    "removeAsk": "Remove this phone?",
+    "yes": "Yes",
+    "no": "No",
+    "experts": "Expert options",
+    "showNumbers": "Show numbers",
+    "compare": "Compare",
+    "compareNote": "Hold “Original” and Discord will hear your voice without cleaning.",
+    "compareHold": "Original"
+  },
+  "advanced": {
+    "numbers": {
+      "delay": "Delay",
+      "loss": "Loss",
+      "jitter": "Jitter",
+      "drift": "Clock drift",
+      "ms": "{value} ms",
+      "pct": "{value} %",
+      "ppm": "{value} ppm",
+      "unknown": "—"
+    }
+  }
+}

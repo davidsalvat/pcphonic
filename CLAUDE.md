@@ -48,9 +48,19 @@ Already exists:
   service (`MicService`, type `microphone`) that owns the Rust engine. Its `buildRust` task runs `build-rust.ps1`
   before every build (Windows dev box). Audio never crosses the Kotlin ↔ Rust boundary: only commands and low-rate state.
   Android stack: AGP with built-in Kotlin, Compose (Material 3), JNA for the UniFFI bindings; versions in
-  `apps/mobile/android/gradle/libs.versions.toml`, minSdk 29, targetSdk 37
+  `apps/mobile/android/gradle/libs.versions.toml`, minSdk 29, targetSdk 37. Its UI is in `app/src/main/java/app/pcphonic/ui/`:
+  generated tokens and theme, a few components, a pure `viewOf()` mapping, the main screen, settings and problem pages,
+  and `MuteReminder` (turns the capture off after a long unanswered mute). The developer page is debug-only
+  (`src/debug`). The phone engine also exports `set_muted`, `voice_level` and `set_capture`. Screenshot tests use
+  Roborazzi: reference PNGs in `app/src/test/screenshots`, checked by `verifyRoborazziDebug`
+- `design/` the shared design source: `tokens.json`, `icons.json`, `logo.json` and `i18n/{es,en}.json`
+- `tools/design-tokens` Rust generator for what `design/` feeds: `cargo run -p design-tokens` writes the files and
+  `-- --check` verifies them. It writes the Android outputs only (Tokens.kt, colors.xml, drawables, launcher and
+  notification icons, `strings_shared.xml`)
 
-Planned (see `docs/DESIGN.md` §9): `tools/netsim`, `tools/latency-rig`.
+Planned (see `docs/DESIGN.md` §9): the generator's CSS/TS/i18n outputs for `ui/`, `tools/netsim`, `tools/latency-rig`.
+Planned phone ↔ PC messages (`PcState`, `PhoneWish`, `PhoneState` with `mic_off`, PC-owned mute and noise removal,
+protocol minor 3) are not built yet; see `docs/DESIGN.md` §7.
 
 ## Commands
 
@@ -94,6 +104,8 @@ Versions are pinned: when updating them, review the package changelog.
 - UI strings are never literal text in components. Desktop (Tauri): `ui/src/i18n/es.json` (Spanish first).
   Android: `apps/mobile/android/app/src/main/res/values-es/strings.xml` (Spanish, the primary locale) and
   `res/values/strings.xml` (English default, so other locales never crash). Keys in English.
+  Strings both apps show live in `design/i18n/{es,en}.json` and are generated into `strings_shared.xml` (never edit that
+  file by hand; run `cargo run -p design-tokens`). Colours, type and sizes come from `design/tokens.json` the same way.
 - All code, comments, identifiers, test names, docs, commit messages and PR text are in English. The only exception is end-user localized strings in `ui/src/i18n/<lang>.json` and Android `res/values-<lang>/strings.xml` (keys stay in English).
 - Commits in English, conventional style (`feat:`, `fix:`, `docs:`...).
 - The crates under `crates/` do not depend on Tauri or the platform: everything testable lives there.

@@ -1,5 +1,6 @@
 package app.pcphonic
 
+import app.pcphonic.ui.Notice
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -48,6 +49,27 @@ class PairingFlowTest {
     @Test
     fun granted_without_a_code_just_clears_the_notice() {
         assertEquals(DeniedResume.ClearNotice, afterLocalNetworkDenied(granted = true, linkPending = false))
+    }
+
+    @Test
+    fun restore_drops_a_pair_walk_local_network_notice_without_its_code() {
+        for (notice in listOf(Notice.LocalNetworkReason, Notice.LocalNetworkDenied)) {
+            assertEquals(null, restoredNotice(notice, PermissionWalk.Pair, linkPending = false))
+        }
+    }
+
+    @Test
+    fun restore_keeps_every_other_notice() {
+        assertEquals(
+            Notice.LocalNetworkReason,
+            restoredNotice(Notice.LocalNetworkReason, PermissionWalk.Pair, linkPending = true),
+        )
+        assertEquals(
+            Notice.LocalNetworkReason,
+            restoredNotice(Notice.LocalNetworkReason, PermissionWalk.Start, linkPending = false),
+        )
+        assertEquals(Notice.MicDenied, restoredNotice(Notice.MicDenied, PermissionWalk.Pair, linkPending = false))
+        assertEquals(null, restoredNotice(null, PermissionWalk.Pair, linkPending = false))
     }
 
     @Test

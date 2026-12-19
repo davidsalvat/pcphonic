@@ -1,0 +1,25 @@
+[package]
+name = "design-tokens"
+description = "Generates the Android design files (Kotlin tokens, colours, vector drawables, shared strings) from design/*.json"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+name = "design_tokens"
+
+[[bin]]
+name = "design-tokens"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+serde = { workspace = true }
+# `preserve_order`: tokens are emitted in the order they are declared in the JSON.
+serde_json = { workspace = true, features = ["preserve_order"] }
+thiserror = { workspace = true }
+
+[lints]
+workspace = true

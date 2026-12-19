@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- "Ver qué pasa" drawing (spec §10), no wifi: the phone under a crossed-out wifi.
+     Line art: light strokes with round caps, the accent only for the phone. Generated once from a script;
+     edit by hand. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="316dp"
+    android:height="140dp"
+    android:viewportWidth="316"
+    android:viewportHeight="140">
+    <!-- Computer: screen, neck and the table under it. -->
+    <path
+        android:pathData="M47 46H101A3 3 0 0 1 104 49V89A3 3 0 0 1 101 92H47A3 3 0 0 1 44 89V49A3 3 0 0 1 47 46Z"
+        android:strokeColor="@color/drawing"
+        android:strokeWidth="2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:fillColor="@color/drawing_screen" />
+    <path
+        android:pathData="M74 92V102M30 102H118"
+        android:strokeColor="@color/drawing"
+        android:strokeWidth="2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <!-- The phone, the only accent. -->
+    <path
+        android:pathData="M243 52H259A5 5 0 0 1 264 57V95A5 5 0 0 1 259 100H243A5 5 0 0 1 238 95V57A5 5 0 0 1 243 52Z"
+        android:strokeColor="@color/accent"
+        android:strokeWidth="2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <path
+        android:pathData="M214 102H290"
+        android:strokeColor="@color/drawing"
+        android:strokeWidth="2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <!-- Wifi, crossed out. -->
+    <path
+        android:pathData="M246.1 31.1A7 7 0 0 1 255.9 31.1M241.8 26.8A13 13 0 0 1 260.2 26.8M237.6 22.6A19 19 0 0 1 264.4 22.6M251 36V36.1"
+        android:strokeColor="@color/drawing"
+        android:strokeWidth="2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <path
+        android:pathData="M236 14L266 40"
+        android:strokeColor="@color/drawing"
+        android:strokeWidth="2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+</vector>

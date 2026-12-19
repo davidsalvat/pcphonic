@@ -52,4 +52,7 @@ unwrap_used = "deny"
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt-multi-thread"] }
 base64.workspace = true
+# Counts heap allocations in the mute real-time test. It replaces the global allocator, but only
+# in the test binary that uses it (MIT OR Apache-2.0).
+allocation-counter = "0.8.1"
 ring.workspace = true

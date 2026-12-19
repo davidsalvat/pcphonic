@@ -5,8 +5,11 @@
 //! engine stays behind the developer switch `DevTransport::UdpLegacy` (`legacy`).
 //!
 //! - `api`: what Kotlin calls.
-//! - `capture`: the AAudio callback (unchanged from phase 1) and the stream.
+//! - `capture`: the AAudio callback and the stream; the callback runs the mute gate (`mute`)
+//!   before the ring, and `micoff::set_capture` can switch the stream off and on.
 //! - `mic`: opening and closing the capture as the PC asks.
+//! - `micoff`: turning the capture off and on while the session stays (spec §6.6).
+//! - `mute`: phone-side mute and voice level, applied in the capture callback.
 //! - `sendloop`: the send thread (ring → Mic datagrams), `pool`: its buffers.
 //! - `net`: the net thread (search, session, reconnection, diagnostics).
 //! - `pairing`: identity, QR link and `pair_once`.
@@ -22,6 +25,8 @@ mod capture;
 mod clock;
 mod legacy;
 mod mic;
+mod micoff;
+pub mod mute;
 mod net;
 mod pairing;
 mod pool;

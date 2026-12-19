@@ -1,78 +1,68 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Spanish, the primary locale. Keys stay in English. -->
 <resources>
-    <string name="start">Empezar</string>
-    <string name="stop">Parar</string>
     <string name="retry">Intentar otra vez</string>
     <string name="continue_">Seguir</string>
-    <string name="stopped">Listo para empezar</string>
     <string name="searching">Buscando tu ordenador…</string>
-    <string name="connected">Conectado al ordenador</string>
-    <string name="failed">Algo no ha ido bien. Toca Empezar para intentarlo otra vez.</string>
-    <string name="mic_reason">Para enviar tu voz al ordenador.</string>
-    <string name="mic_denied">Sin permiso del micrófono no podemos enviar tu voz.</string>
-    <string name="notif_reason">Para que puedas ver y parar la conexión desde la barra de arriba.</string>
-    <string name="local_network_reason">Para encontrar tu ordenador en tu wifi.</string>
-    <string name="local_network_denied">Sin este permiso no podemos encontrar tu ordenador.</string>
+    <string name="failed">Algo no ha ido bien.</string>
     <string name="notif_channel">Conexión con el ordenador</string>
     <string name="notif_title">Enviando tu voz al ordenador</string>
 
     <!-- Connecting to a computer (QR code), saved computers, cable and troubleshooting. -->
-    <string name="connect_to_pc">Conectar con tu ordenador</string>
-    <string name="connect_hint">Abre PCphonic en tu ordenador y escanea el código que aparece.</string>
+    <string name="connect_hint">Abre PCphonic en tu ordenador.</string>
     <string name="scanner_preparing">Preparando el lector de códigos…</string>
     <string name="scanner_unavailable">Abre la cámara del móvil y apunta al código del ordenador.</string>
     <string name="connecting">Conectando con tu ordenador…</string>
-    <string name="paired">¡Listo! Tu móvil ya conoce este ordenador.</string>
     <string name="pc_away">Esperando a tu ordenador…</string>
-    <string name="pc_away_hint">Se conectará solo cuando lo enciendas.</string>
     <string name="busy">Otro móvil ya está enviando su voz a este ordenador.</string>
     <string name="forgotten">Este ordenador ya no reconoce tu móvil.</string>
     <string name="reconnect">Conectar de nuevo</string>
     <string name="update_pc">Actualiza la app del ordenador.</string>
     <string name="update_phone">Actualiza esta app.</string>
     <string name="update_needed">Actualiza la app del móvil y la del ordenador.</string>
-    <string name="code_not_ours">Ese código no es de PCphonic. Escanea el que aparece en tu ordenador.</string>
+    <string name="code_not_ours">Ese código no es de PCphonic.</string>
     <string name="code_expired">Ese código ha caducado. Escanea el nuevo que aparece en tu ordenador.</string>
     <string name="code_used">Ese código ya no sirve. Vuelve a mostrarlo en tu ordenador y escanéalo otra vez.</string>
-    <string name="identity_damaged">Algo ha fallado en este móvil. Vuelve a escanear el código de tu ordenador.</string>
-    <string name="pc_not_found">No encontramos tu ordenador. Comprueba que PCphonic esté abierto y vuelve a escanear el código.</string>
+    <string name="identity_damaged">Este móvil tiene que volver a conectarse con tu ordenador.</string>
+    <string name="pc_not_found">No encontramos tu ordenador. Comprueba que PCphonic esté abierto en él.</string>
     <string name="confirm_link_title">¿Conectar este móvil con tu ordenador?</string>
     <string name="confirm_link_button">Conectar</string>
     <string name="cancel">Cancelar</string>
     <string name="cable_connect">Conectar con cable</string>
     <string name="cable_hint">Conecta el cable al ordenador y activa «Compartir conexión por USB».</string>
     <string name="cable_open_settings">Abrir ajustes</string>
-    <string name="cable_mobile_data">Si el móvil usa datos, el ordenador podría gastarlos.</string>
-    <string name="cable_charge_only">Este cable parece que solo carga. Prueba con otro.</string>
-    <string name="phone_no_wifi">Tu móvil no está conectado a ningún wifi.</string>
-    <string name="different_networks">Tu móvil y tu ordenador están en redes distintas.</string>
-    <string name="router_isolation">Tu router no deja que tus aparatos se hablen.</string>
+    <string name="cable_mobile_data">Si el móvil usa datos móviles, el ordenador podría gastarlos.</string>
     <string name="search_stopped_notif">Conexión parada: no encontramos tu ordenador.</string>
 
-    <!-- Debug builds only (BuildConfig.DEBUG): never shown in release. -->
-    <string name="mic_source_testing">Fuente del micrófono (pruebas)</string>
+    <!-- Main screen components (accessibility labels of the mic button, route row and settings). -->
+    <string name="mic_turning_on">Encendiendo el micrófono</string>
+    <string name="start_talking">Empezar</string>
+    <string name="route_menu">Cómo está conectado tu móvil</string>
+    <string name="settings">Ajustes</string>
+    <!-- Main screen state table (spec 6.3). -->
+    <string name="scan_code">Escanear el código</string>
+    <string name="tap_to_talk">Toca el micrófono para que te oigan.</string>
+    <string name="mute_failed">No hemos podido silenciar. Inténtalo otra vez.</string>
+    <string name="see_what_happens">Ver qué pasa</string>
+    <string name="look_at_pc">Mira la pantalla del ordenador.</string>
+    <string name="voice_may_cut">Tu voz puede cortarse.</string>
+    <string name="open_settings">Abrir ajustes</string>
+    <!-- Main screen, route menu, settings and notification (spec 6, 8, 12.2). -->
+    <string name="back_to_auto">Volver a automático</string>
+    <string name="disconnect">Desconectar</string>
+    <string name="computers">Tus ordenadores</string>
+    <string name="connect_another">Conectar otro ordenador</string>
+    <string name="remove_computer_ask">¿Quitar este ordenador?</string>
+    <string name="notif_muted">Silenciado</string>
+    <string name="notif_stop">Parar</string>
+    <!-- A long mute (spec 6.6). -->
+    <string name="mute_reminder_channel">Avisos de silencio</string>
+    <string name="mute_reminder">Tu micrófono sigue silenciado. ¿Lo apagamos?</string>
+    <string name="mute_reminder_off">Apagar</string>
+    <string name="mute_reminder_keep">Dejarlo encendido</string>
+    <string name="notif_mic_off">Micrófono apagado</string>
+    <string name="notif_open_app">Abre PCphonic para volver a hablar.</string>
 
-    <!-- Developer menu (long press on the status line). Technical text is allowed here: it is the
-         "Advanced" view, the only place where numbers appear. Same text in every language. -->
-    <string name="dev_title">Developer menu</string>
-    <string name="dev_input_preset">Microphone input preset (applies on the next Start)</string>
-    <string name="dev_preset_voice">VoiceCommunication (phone AEC, NS, AGC)</string>
-    <string name="dev_preset_raw">Unprocessed (raw microphone)</string>
-    <string name="dev_preset_recognition">VoiceRecognition (no AEC or NS; used when Unprocessed is unsupported)</string>
-    <string name="dev_frame">Frame: 10 ms (fixed in phase 1)</string>
-    <string name="dev_stats">State: %1$s\nFrames sent: %2$s\nOverruns: %3$s\nExclusive mic: %4$s\nBurst: %5$s samples\nTimestamp fallbacks: %6$s</string>
-    <string name="dev_net_stats">RTT: %1$s µs\nCable: %2$s\nDiagnostic: %3$s\nPC: port %4$s, %5$s</string>
-    <string name="dev_event_stats">Envíos de eventos de sensores: %1$s\nEventos de sensores sin enviar: %2$s</string>
-    <string name="dev_transport">Transport (applies on the next Start)</string>
-    <string name="dev_transport_quic">QUIC (paired, encrypted)</string>
-    <string name="dev_transport_legacy">Phase-1 UDP (no pairing, unencrypted, A/B only)</string>
-    <string name="dev_congestion">Mic congestion controller (applies on the next Start)</string>
-    <string name="dev_congestion_floor">Cubic with a 64 KiB floor</string>
-    <string name="dev_congestion_default">quinn default Cubic</string>
-    <string name="dev_close">Close</string>
-    <!-- Localized: the user may see it before the proper screen of phase 5. -->
-    <string name="forget_pc">Olvidar este ordenador</string>
     <!-- Clave de administrador (juegos, spec §6.6). El título del aviso es todo el mensaje. -->
     <string name="admin_key_prompt_start">Confirma que eres tú para usar el mando en el ordenador</string>
     <string name="admin_key_prompt_reauth">Por seguridad, vuelve a confirmar que eres tú</string>
