@@ -135,3 +135,17 @@ Plan approved as written. Decisions taken here:
 
 - [ ] `/review-permissions`, `/review-security`, `/review-copy`; fix findings. `/tests`. Hand-over note in the shared folder.
 - [ ] PR to `main`, CI green, merge (merge commit). Never force-push.
+
+## After the whole-branch review (2026-12-19)
+
+Fixed:
+- An invalidated key reported from `getKey` (keystore2, Android 12+) is detected through the cause chain and deleted.
+  `ensure()` replaces a dead key instead of handing the PC its public half.
+- A time-bound key made on Android 10 is treated as invalidated after an update to 11+.
+- Keystore runtime failures (`ProviderException`) become `Failed` and cannot crash the worker thread.
+- A challenge withdrawn during the API 29 window is not signed.
+
+To confirm on a phone (with the user present):
+- Remove the screen lock: the next proof reports `Invalidated` (Android 12+ keystore2 path, and Android 10/11).
+- Key creation in StrongBox and in the TEE. Prompt with fingerprint, face and PIN. Cancel paths.
+- The API 29 path. A real PC verifying a proof.

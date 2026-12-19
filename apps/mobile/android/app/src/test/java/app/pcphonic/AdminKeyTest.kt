@@ -24,8 +24,12 @@ class AdminKeyTest {
 
         override fun exists() = pair != null
 
+        /** When false, a fresh key is healthy even if the previous one was invalidated. */
+        var invalidatedOnCreate = true
+
         override fun create(): CreateOutcome {
             if (!screenLock) return CreateOutcome.NoScreenLock
+            if (!invalidatedOnCreate) invalidated = false
             creates++
             pair = KeyPairGenerator.getInstance("EC").apply {
                 initialize(ECGenParameterSpec("secp256r1"))
@@ -105,6 +109,38 @@ class AdminKeyTest {
         val backend = object : AdminKeyBackend by FakeBackend() {
             override fun exists() = true
             override fun initSign(): Signature = throw java.security.UnrecoverableKeyException()
+        }
+        assertEquals(AdminKey.Prepared.Failed, AdminKey(backend).prepare())
+    }
+
+    @Test
+    fun ensure_replaces_a_dead_key() {
+        val backend = FakeBackend()
+        val key = AdminKey(backend)
+        val first = key.ensure() as AdminKey.Ensured.Ready
+        backend.invalidated = true
+        backend.invalidatedOnCreate = false
+        val second = key.ensure() as AdminKey.Ensured.Ready
+        assertFalse(first.spki.contentEquals(second.spki))
+        assertEquals(2, backend.creates)
+        assertEquals(1, backend.deletes)
+    }
+
+    @Test
+    fun ensure_keeps_a_key_that_only_waits_for_confirmation() {
+        val backend = object : AdminKeyBackend by FakeBackend() {
+            override fun initSign(): Signature = throw java.security.InvalidKeyException("not confirmed")
+        }
+        val key = AdminKey(backend)
+        key.ensure()
+        assertNotNull(key.ensure() as? AdminKey.Ensured.Ready)
+    }
+
+    @Test
+    fun keystore_runtime_failure_reports_failed() {
+        val backend = object : AdminKeyBackend by FakeBackend() {
+            override fun exists() = true
+            override fun initSign(): Signature = throw java.security.ProviderException("Keystore operation failed")
         }
         assertEquals(AdminKey.Prepared.Failed, AdminKey(backend).prepare())
     }

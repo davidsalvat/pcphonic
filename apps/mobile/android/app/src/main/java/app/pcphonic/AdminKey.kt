@@ -53,11 +53,14 @@ class AdminKey(private val backend: AdminKeyBackend) {
     }
 
     /**
-     * The key's public half, creating the key first when there is none. An existing key is reused,
-     * never replaced: the PCs that know it keep working.
+     * The key's public half, creating the key first when there is none. A working key is reused,
+     * never replaced: the PCs that know it keep working. A dead key (invalidated by Android, or
+     * made for an older Android this phone was updated from) is replaced, so the PC never stores a
+     * key that cannot sign.
      */
     @Synchronized
     fun ensure(): Ensured {
+        if (backend.exists() && isDead()) backend.delete()
         if (!backend.exists()) {
             when (backend.create()) {
                 CreateOutcome.Created -> Unit
@@ -92,7 +95,23 @@ class AdminKey(private val backend: AdminKeyBackend) {
             Prepared.Failed
         } catch (_: IOException) {
             Prepared.Failed
+        } catch (_: RuntimeException) {
+            // ProviderException ("Keystore operation failed") and kin on some phones.
+            Prepared.Failed
         }
+    }
+
+    /**
+     * Whether Android has destroyed the key. Any other refusal (on API 29: "not confirmed yet")
+     * means the key is alive.
+     */
+    private fun isDead(): Boolean = try {
+        backend.initSign()
+        false
+    } catch (_: AdminKeyInvalidated) {
+        true
+    } catch (_: Exception) {
+        false
     }
 
     /** Deletes the key (every PC must make this phone administrator again). */

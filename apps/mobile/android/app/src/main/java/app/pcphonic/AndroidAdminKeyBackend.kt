@@ -118,18 +118,51 @@ class AndroidAdminKeyBackend(private val ctx: Context) : AdminKeyBackend {
     }
 
     override fun initSign(): Signature {
-        val key = keyStore().getKey(ALIAS, null) as? PrivateKey ?: throw AdminKeyMissing()
-        return try {
-            Signature.getInstance(SIGNATURE).apply { initSign(key) }
-        } catch (_: KeyPermanentlyInvalidatedException) {
-            throw AdminKeyInvalidated()
+        try {
+            val key = keyStore().getKey(ALIAS, null) as? PrivateKey ?: throw AdminKeyMissing()
+            // A key made on Android 10 (usable for a while after any confirmation) cannot follow the
+            // per-use path of Android 11+ after an update: treat it as gone, the PC registers anew.
+            if (perUse() && windowSeconds(key) > 0) throw AdminKeyInvalidated()
+            return Signature.getInstance(SIGNATURE).apply { initSign(key) }
+        } catch (e: GeneralSecurityException) {
+            // keystore2 (Android 12+) often reports an invalidated key from getKey, wrapped.
+            if (isPermanentlyInvalidated(e)) throw AdminKeyInvalidated()
+            throw e
+        } catch (e: ProviderException) {
+            if (isPermanentlyInvalidated(e)) throw AdminKeyInvalidated()
+            throw e
         }
+    }
+
+    private fun windowSeconds(key: PrivateKey): Int = try {
+        KeyFactory.getInstance(key.algorithm, KEYSTORE)
+            .getKeySpec(key, KeyInfo::class.java)
+            .userAuthenticationValidityDurationSeconds
+    } catch (_: GeneralSecurityException) {
+        0
+    }
+
+    private fun isPermanentlyInvalidated(e: Throwable): Boolean {
+        var cause: Throwable? = e
+        var depth = 0
+        while (cause != null && depth < 8) {
+            // android.security.KeyStoreException has no public code for this case: the wrapped
+            // KeyPermanentlyInvalidatedException is the signal (to confirm on a phone, see the plan).
+            if (cause is KeyPermanentlyInvalidatedException) return true
+            cause = cause.cause
+            depth++
+        }
+        return false
     }
 
     override fun delete() {
         try {
             keyStore().deleteEntry(ALIAS)
         } catch (e: GeneralSecurityException) {
+            Log.w(TAG, "admin key not deleted: ${e.javaClass.simpleName}")
+        } catch (e: java.io.IOException) {
+            Log.w(TAG, "admin key not deleted: ${e.javaClass.simpleName}")
+        } catch (e: ProviderException) {
             Log.w(TAG, "admin key not deleted: ${e.javaClass.simpleName}")
         }
     }
@@ -154,6 +187,9 @@ class AndroidAdminKeyBackend(private val ctx: Context) : AdminKeyBackend {
                 }
             }
     } catch (e: GeneralSecurityException) {
+        Log.w(TAG, "admin key info unreadable: ${e.javaClass.simpleName}")
+        false
+    } catch (e: java.io.IOException) {
         Log.w(TAG, "admin key info unreadable: ${e.javaClass.simpleName}")
         false
     }

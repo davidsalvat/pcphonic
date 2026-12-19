@@ -52,19 +52,25 @@ object AdminKeyPrompt {
         val prompt = buildPrompt(activity, purpose)
 
         if (backend.perUse()) {
-            worker.execute {
+            work(deliver) {
                 when (val prepared = key.prepare()) {
                     is AdminKey.Prepared.Ready -> main.execute {
                         if (cancel.isCanceled) return@execute onResult(AdminSignResult.Cancelled)
-                        prompt.authenticate(
-                            BiometricPrompt.CryptoObject(prepared.signature),
-                            cancel,
-                            main,
-                            callback(deliver) { result ->
-                                val sig = result.cryptoObject?.signature
-                                if (sig == null) deliver(AdminSignResult.Failed) else signOff(sig, message, deliver)
-                            },
-                        )
+                        safely(deliver) {
+                            prompt.authenticate(
+                                BiometricPrompt.CryptoObject(prepared.signature),
+                                cancel,
+                                main,
+                                callback(deliver) { result ->
+                                    val sig = result.cryptoObject?.signature
+                                    if (sig == null) {
+                                        deliver(AdminSignResult.Failed)
+                                    } else {
+                                        signOff(sig, message, deliver)
+                                    }
+                                },
+                            )
+                        }
                     }
                     else -> deliver(prepared.toResult())
                 }
@@ -75,18 +81,25 @@ object AdminKeyPrompt {
                 deliver(AdminSignResult.Missing)
                 return cancel
             }
-            prompt.authenticate(
-                cancel,
-                main,
-                callback(deliver) {
-                    worker.execute {
-                        when (val prepared = key.prepare()) {
-                            is AdminKey.Prepared.Ready -> signNow(prepared.signature, message, deliver)
-                            else -> deliver(prepared.toResult())
+            safely(deliver) {
+                prompt.authenticate(
+                    cancel,
+                    main,
+                    callback(deliver) {
+                        work(deliver) {
+                            when (val prepared = key.prepare()) {
+                                is AdminKey.Prepared.Ready -> if (cancel.isCanceled) {
+                                    // The PC withdrew the challenge while the prompt was closing.
+                                    deliver(AdminSignResult.Cancelled)
+                                } else {
+                                    signNow(prepared.signature, message, deliver)
+                                }
+                                else -> deliver(prepared.toResult())
+                            }
                         }
-                    }
-                },
-            )
+                    },
+                )
+            }
         }
         return cancel
     }
@@ -141,9 +154,29 @@ object AdminKeyPrompt {
         override fun onAuthenticationFailed() = Unit
     }
 
+    /**
+     * Runs Keystore work on the worker thread. A runtime failure (`ProviderException` from a
+     * Keystore or StrongBox on some phones) becomes [AdminSignResult.Failed] instead of a crash,
+     * so the caller always gets exactly one result.
+     */
+    private fun work(deliver: (AdminSignResult) -> Unit, body: () -> Unit) = worker.execute {
+        try {
+            body()
+        } catch (_: RuntimeException) {
+            deliver(AdminSignResult.Failed)
+        }
+    }
+
+    /** Shows the prompt; a refusal by the framework (bad configuration) is [AdminSignResult.Failed]. */
+    private fun safely(deliver: (AdminSignResult) -> Unit, show: () -> Unit) = try {
+        show()
+    } catch (_: RuntimeException) {
+        deliver(AdminSignResult.Failed)
+    }
+
     /** Signs on the worker thread (StrongBox can take a while) after a per-use confirmation. */
     private fun signOff(sig: Signature, message: ByteArray, deliver: (AdminSignResult) -> Unit) =
-        worker.execute { signNow(sig, message, deliver) }
+        work(deliver) { signNow(sig, message, deliver) }
 
     private fun signNow(sig: Signature, message: ByteArray, deliver: (AdminSignResult) -> Unit) {
         val der = try {
