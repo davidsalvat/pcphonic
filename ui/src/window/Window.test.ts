@@ -1,16 +1,20 @@
 // @vitest-environment jsdom
 import { flushSync, mount, unmount } from "svelte";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fakeBridge } from "../bridge/fake";
 import { t } from "../lib/i18n";
 import Window from "./Window.svelte";
 
-const tick = () => new Promise((r) => setTimeout(r, 0));
+// Scripted bridge steps fire when a test moves the clock, never on the runner's own timing.
+const wait = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+const tick = () => wait(0);
+beforeEach(() => vi.useFakeTimers());
 let app: ReturnType<typeof mount> | null = null;
 
 afterEach(() => {
   if (app) unmount(app);
   app = null;
+  vi.useRealTimers();
   document.body.innerHTML = "";
 });
 
@@ -23,7 +27,7 @@ describe("Window", () => {
   it("mute_toggles_at_once_and_tells_the_pc", async () => {
     const bridge = fakeBridge([{ atMs: 0, snapshot: { connection: "connected", position: "ear", route: "wifi", bars: 4 } }]);
     open(bridge);
-    await new Promise((r) => setTimeout(r, 5));
+    await wait(5);
     flushSync();
     const mic = document.querySelector<HTMLButtonElement>("button.mic")!;
     expect(mic.classList.contains("live")).toBe(true);
@@ -73,7 +77,7 @@ describe("Window", () => {
   it("route_menu_lists_the_active_route_and_closes_on_escape", async () => {
     const bridge = fakeBridge([{ atMs: 0, snapshot: { connection: "connected", position: "hand", route: "cable", bars: 4 } }]);
     open(bridge);
-    await new Promise((r) => setTimeout(r, 5));
+    await wait(5);
     flushSync();
     const route = document.querySelector<HTMLButtonElement>("button[aria-haspopup]")!;
     route.click();
@@ -94,7 +98,7 @@ describe("Window hints", () => {
     await tick();
     flushSync();
     expect(document.body.textContent).toContain(t("hint.firewallMaybe"));
-    await new Promise((r) => setTimeout(r, 10));
+    await wait(10);
     flushSync();
     expect(document.body.textContent).not.toContain(t("hint.firewallMaybe"));
   });

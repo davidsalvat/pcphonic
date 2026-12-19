@@ -341,12 +341,7 @@ impl Bridge {
 mod tests {
     #![allow(clippy::unwrap_used)]
 
-    use std::thread;
-    use std::time::{Duration, Instant};
-
     use pcphonic_desktop::devices::SetupError;
-    use pcphonic_desktop::{DataDir, OutputChoice, RunArgs};
-    use pcphonic_proto::PAIRING_BASE;
 
     use super::*;
 
@@ -468,19 +463,6 @@ mod tests {
         );
     }
 
-    fn scratch_config(dir: &tempfile::TempDir) -> ReceiverConfig {
-        ReceiverConfig {
-            data_dir: DataDir::at(dir.path().join("PCphonic")),
-            run: RunArgs {
-                port: 0,
-                ..RunArgs::default()
-            },
-            pairing: false,
-            output: OutputChoice::Null,
-            console: false,
-        }
-    }
-
     /// Device run D0: a start showed `startError.other` and nothing said why. The log line
     /// names each cause in the chain without personal data: no paths, no addresses.
     #[test]
@@ -534,8 +516,7 @@ mod tests {
     }
 
     #[test]
-    fn start_failure_keeps_the_app_open_with_a_key() {
-        // The classification.
+    fn start_errors_have_a_key() {
         let cable = anyhow::Error::from(SetupError::CableMissing).context("starting");
         assert_eq!(start_error_key(&cable), "startError.cableMissing");
         let open = anyhow::anyhow!(pcphonic_desktop::ALREADY_RUNNING);
@@ -544,73 +525,112 @@ mod tests {
             start_error_key(&anyhow::anyhow!("cannot bind")),
             "startError.other"
         );
-
-        // A receiver already holds this data folder: the bridge still exists and says why.
-        let dir = tempfile::tempdir().unwrap();
-        let first = pcphonic_desktop::start(
-            scratch_config(&dir),
-            Arc::new(AppView::new(Arc::new(Recorder::default()))),
-        )
-        .unwrap();
-        let rec = Arc::new(Recorder::default());
-        let bridge = Bridge::start(scratch_config(&dir), Arc::clone(&rec) as Arc<dyn Emit>);
-        assert_eq!(
-            bridge.start_error(),
-            Some(StartError {
-                key: "startError.alreadyOpen"
-            })
-        );
-        // Every command is harmless without a receiver.
-        assert_eq!(bridge.snapshot(), None);
-        bridge.set_mute(true);
-        assert!(bridge.set_position("ear").is_ok());
-        bridge.set_denoise(false);
-        bridge.compare(true);
-        bridge.open_pairing();
-        assert!(bridge.phones().is_empty());
-        assert_eq!(bridge.pairing_uri(), None);
-        bridge.shutdown().unwrap();
-        first.shutdown().unwrap();
     }
 
-    #[test]
-    fn opens_with_no_paired_phone() {
-        let dir = tempfile::tempdir().unwrap();
-        let cfg = ReceiverConfig {
-            data_dir: DataDir::at(dir.path().join("PCphonic")),
-            // Discovery on any free port: other tests run receivers at the same time.
-            run: RunArgs {
-                port: 0,
-                ..RunArgs::default()
-            },
-            pairing: false,
-            output: OutputChoice::Null,
-            console: false,
-        };
-        let rec = Arc::new(Recorder::default());
-        let bridge = Bridge::start(cfg, Arc::clone(&rec) as Arc<dyn Emit>);
-        assert_eq!(bridge.start_error(), None);
-        let t0 = Instant::now();
-        let uri = loop {
-            if let Some(uri) = bridge.pairing_uri() {
-                break uri;
+    /// Starting a receiver needs Windows: the PC's key is protected by DPAPI.
+    #[cfg(windows)]
+    mod running {
+        use std::thread;
+        use std::time::{Duration, Instant};
+
+        use pcphonic_desktop::{DataDir, OutputChoice, RunArgs};
+        use pcphonic_proto::PAIRING_BASE;
+
+        use super::*;
+
+        fn scratch_config(dir: &tempfile::TempDir) -> ReceiverConfig {
+            ReceiverConfig {
+                data_dir: DataDir::at(dir.path().join("PCphonic")),
+                // Discovery on any free port: other tests run receivers at the same time.
+                run: RunArgs {
+                    port: 0,
+                    ..RunArgs::default()
+                },
+                pairing: false,
+                output: OutputChoice::Null,
+                console: false,
             }
-            assert!(
-                t0.elapsed() < Duration::from_secs(10),
-                "no pairing code: {:?}",
-                rec.0.lock().unwrap()
+        }
+
+        #[test]
+        fn start_failure_keeps_the_app_open_with_a_key() {
+            // A receiver already holds this data folder: the bridge still exists and says why.
+            let dir = tempfile::tempdir().unwrap();
+            let first = pcphonic_desktop::start(
+                scratch_config(&dir),
+                Arc::new(AppView::new(Arc::new(Recorder::default()))),
+            )
+            .unwrap();
+            let rec = Arc::new(Recorder::default());
+            let bridge = Bridge::start(scratch_config(&dir), Arc::clone(&rec) as Arc<dyn Emit>);
+            assert_eq!(
+                bridge.start_error(),
+                Some(StartError {
+                    key: "startError.alreadyOpen"
+                })
             );
-            thread::sleep(Duration::from_millis(20));
-        };
-        assert!(uri.starts_with(PAIRING_BASE), "not a pairing link");
-        assert!(bridge.phones().is_empty());
-        assert_eq!(
-            bridge.snapshot().map(|s| s.connection),
-            Some(Connection::Searching)
-        );
-        bridge.shutdown().unwrap();
-        assert_eq!(bridge.pairing_uri(), None, "the code stays after stopping");
-        assert_eq!(bridge.snapshot(), None);
-        bridge.shutdown().unwrap();
+            // Every command is harmless without a receiver.
+            assert_eq!(bridge.snapshot(), None);
+            bridge.set_mute(true);
+            assert!(bridge.set_position("ear").is_ok());
+            bridge.set_denoise(false);
+            bridge.compare(true);
+            bridge.open_pairing();
+            assert!(bridge.phones().is_empty());
+            assert_eq!(bridge.pairing_uri(), None);
+            bridge.shutdown().unwrap();
+            first.shutdown().unwrap();
+        }
+
+        /// With no phone paired the window gets a code at once. A PC with no home-network
+        /// address (a CI runner) cannot draw one: the window is told so instead.
+        #[test]
+        fn opens_with_no_paired_phone() {
+            let dir = tempfile::tempdir().unwrap();
+            let rec = Arc::new(Recorder::default());
+            let bridge = Bridge::start(scratch_config(&dir), Arc::clone(&rec) as Arc<dyn Emit>);
+            assert_eq!(bridge.start_error(), None);
+            let no_network = Some(HintKey {
+                key: hint_key(Hint::NoNetwork),
+            });
+            let t0 = Instant::now();
+            let uri = loop {
+                if let Some(uri) = bridge.pairing_uri() {
+                    break Some(uri);
+                }
+                if bridge.hint() == no_network {
+                    break None;
+                }
+                assert!(
+                    t0.elapsed() < Duration::from_secs(10),
+                    "no pairing code and no network said: {:?}",
+                    rec.0.lock().unwrap()
+                );
+                thread::sleep(Duration::from_millis(20));
+            };
+            if let Some(uri) = uri {
+                assert!(uri.starts_with(PAIRING_BASE), "not a pairing link");
+            } else {
+                // Said only because this PC really has no address a phone could reach.
+                let ifs = pcphonic_desktop::netif::list();
+                assert!(
+                    pcphonic_desktop::netif::advertised_addrs(
+                        &ifs,
+                        pcphonic_proto::MAX_PAIRING_ADDRS
+                    )
+                    .is_empty(),
+                    "no network said on a PC with a home-network address"
+                );
+            }
+            assert!(bridge.phones().is_empty());
+            assert_eq!(
+                bridge.snapshot().map(|s| s.connection),
+                Some(Connection::Searching)
+            );
+            bridge.shutdown().unwrap();
+            assert_eq!(bridge.pairing_uri(), None, "the code stays after stopping");
+            assert_eq!(bridge.snapshot(), None);
+            bridge.shutdown().unwrap();
+        }
     }
 }

@@ -1,14 +1,17 @@
 // @vitest-environment jsdom
 import { flushSync, mount, unmount } from "svelte";
 import { get, writable } from "svelte/store";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fakeBridge, type FakeBridge, type FakeOptions, type Step } from "../bridge/fake";
 import { t } from "../lib/i18n";
 import { DEFAULT_PREFS, withPrefs, type Prefs } from "./prefs";
 import Settings from "./Settings.svelte";
 
+// Scripted bridge steps fire when a test moves the clock, never on the runner's own timing.
+const wait = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+beforeEach(() => vi.useFakeTimers());
 const settle = async () => {
-  await new Promise((r) => setTimeout(r, 5));
+  await wait(5);
   flushSync();
 };
 let app: ReturnType<typeof mount> | null = null;
@@ -16,6 +19,7 @@ let app: ReturnType<typeof mount> | null = null;
 afterEach(() => {
   if (app) unmount(app);
   app = null;
+  vi.useRealTimers();
   document.body.innerHTML = "";
 });
 
@@ -136,11 +140,11 @@ describe("Settings", () => {
     ]);
     byText(t("settings.connectAnother")).click();
     expect(raw.calls).toEqual([{ name: "openPairing", args: [] }]);
-    await new Promise((r) => setTimeout(r, 15));
+    await wait(15);
     flushSync();
     expect(document.querySelector("svg[role=img]")).not.toBeNull();
     expect(document.body.textContent).toContain(t("pairing.scan"));
-    await new Promise((r) => setTimeout(r, 25));
+    await wait(25);
     flushSync();
     expect(document.querySelector("svg[role=img]")).toBeNull();
   });
@@ -277,7 +281,7 @@ describe("Settings", () => {
     app = mount(Settings, { target: document.body, props: { bridge, prefs: writable<Prefs>({ ...DEFAULT_PREFS }) } });
     flushSync();
     byText(t("settings.connectAnother")).click();
-    await new Promise((r) => setTimeout(r, 15));
+    await wait(15);
     flushSync();
     // The code covers the page: nothing under it takes the keyboard.
     expect(isInert(document.querySelector(".scroll"))).toBe(true);
@@ -287,7 +291,7 @@ describe("Settings", () => {
     flushSync();
     expect(isInert(document.querySelector(".scroll"))).toBe(false);
     paired = true;
-    await new Promise((r) => setTimeout(r, 25));
+    await wait(25);
     await settle();
     expect(document.body.textContent).toContain("Pixel 8");
   });
@@ -321,7 +325,7 @@ describe("Settings", () => {
     const connect = byText(t("settings.connectAnother"));
     connect.focus();
     connect.click();
-    await new Promise((r) => setTimeout(r, 15));
+    await wait(15);
     await settle();
     const layerBack = document.querySelector<HTMLButtonElement>(".pairing button.back")!;
     expect(document.activeElement).toBe(layerBack);
