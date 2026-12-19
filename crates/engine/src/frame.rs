@@ -15,6 +15,9 @@ pub struct Frame {
     /// PC clock, microseconds, when the datagram arrived.
     pub arrival_time_us: u64,
     pub len: u16,
+    /// Made by the voice stage to stand in for a lost frame (never received). The playout plays
+    /// it like any frame; it counts as lost.
+    pub concealed: bool,
     pub samples: [i16; MAX_FRAME_SAMPLES],
 }
 
@@ -27,6 +30,7 @@ impl Frame {
             send_time_us: 0,
             arrival_time_us: 0,
             len: 0,
+            concealed: false,
             samples: [0; MAX_FRAME_SAMPLES],
         }
     }
@@ -51,6 +55,7 @@ impl core::fmt::Debug for Frame {
             .field("send_time_us", &self.send_time_us)
             .field("arrival_time_us", &self.arrival_time_us)
             .field("len", &self.len)
+            .field("concealed", &self.concealed)
             .finish_non_exhaustive()
     }
 }

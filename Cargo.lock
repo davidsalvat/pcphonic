@@ -1570,6 +1570,7 @@ dependencies = [
 name = "pcphonic-engine"
 version = "0.1.0"
 dependencies = [
+ "allocation-counter",
  "pcphonic-dsp",
  "pcphonic-proto",
  "pcphonic-sync",
