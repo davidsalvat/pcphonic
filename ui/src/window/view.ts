@@ -3,13 +3,13 @@ import type { Numbers, Route, UiSnapshot } from "../bridge/types";
 /** What the main window shows, decided from the snapshot alone (pure, tested). The phone's
     position is never shown: it only picks the voice profile. */
 export interface WindowView {
-  /** The one line, bottom left, only when something needs the user. */
+  /** The one line, under the button, only when something needs the user. */
   lineKey: string | null;
   routeIcon: Route | null;
   bars: 0 | 1 | 2 | 3 | 4;
   /** live: the PC hears you (the voice fills the button green); muted: orange, slashed; idle:
-      no phone. */
-  mic: "live" | "muted" | "idle";
+      no phone; off: the PC side could not start, nothing to mute (it cannot be pressed). */
+  mic: "live" | "muted" | "idle" | "off";
   /** 0..1, how much of the mic button the voice fills; 0 unless live. */
   level: number;
   /** The pairing code fills the window (no phone connected, a code open). */
@@ -39,7 +39,7 @@ export function viewOf(s: UiSnapshot, showNumbers: boolean, extra: ViewExtra = {
       lineKey: extra.startErrorKey,
       routeIcon: null,
       bars: 0,
-      mic: quiet,
+      mic: "off",
       level: 0,
       pairing: false,
       numbers,

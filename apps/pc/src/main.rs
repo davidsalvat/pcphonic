@@ -99,12 +99,15 @@ fn open_pairing(app: State<'_, Arc<App>>) {
     app.bridge.open_pairing();
 }
 
-#[tauri::command]
+/// Reads and writes `phones.json`: off the main thread (`async`), so the window never waits on
+/// the disk.
+#[tauri::command(async)]
 fn forget_phone(app: State<'_, Arc<App>>, key: PhoneKey) {
     app.bridge.forget_phone(key);
 }
 
-#[tauri::command]
+/// Reads `phones.json`: off the main thread, like [`forget_phone`].
+#[tauri::command(async)]
 fn phones(app: State<'_, Arc<App>>) -> Vec<PhoneEntry> {
     app.bridge.phones()
 }

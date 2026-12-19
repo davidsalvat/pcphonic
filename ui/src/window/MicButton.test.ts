@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { flushSync, mount, unmount } from "svelte";
 import { afterEach, describe, expect, it } from "vitest";
+import { t } from "../lib/i18n";
 import MicButton from "./MicButton.svelte";
 
 let app: ReturnType<typeof mount> | null = null;
@@ -11,7 +12,7 @@ afterEach(() => {
   document.body.innerHTML = "";
 });
 
-function button(mic: "live" | "muted" | "idle", level: number): HTMLButtonElement {
+function button(mic: "live" | "muted" | "idle" | "off", level: number): HTMLButtonElement {
   app = mount(MicButton, { target: document.body, props: { mic, level, onToggle: () => {} } });
   flushSync();
   return document.querySelector<HTMLButtonElement>("button.mic")!;
@@ -42,5 +43,22 @@ describe("MicButton", () => {
 
   it("idle_is_empty", () => {
     expect(fill(button("idle", 0.9))).toBe("0");
+  });
+
+  it("off_is_empty_and_cannot_be_pressed", () => {
+    const b = button("off", 0.9);
+    expect(fill(b)).toBe("0");
+    expect(b.disabled).toBe(true);
+  });
+
+  it("its_name_stays_put_and_the_pressed_state_says_muted", () => {
+    // A toggle button: a fixed name, and aria-pressed tells whether it is on (muted).
+    for (const mic of ["live", "muted", "idle"] as const) {
+      const b = button(mic, 0.4);
+      expect(b.getAttribute("aria-label"), mic).toBe(t("window.mute"));
+      expect(b.getAttribute("aria-pressed"), mic).toBe(String(mic === "muted"));
+      unmount(app!);
+      app = null;
+    }
   });
 });

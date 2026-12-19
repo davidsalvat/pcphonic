@@ -36,6 +36,52 @@ pub fn start_error_key(e: &anyhow::Error) -> &'static str {
     }
 }
 
+/// Why the receiver could not start, for the log: every cause in the chain, outermost first,
+/// without personal data. An I/O error gives its kind (and Windows code), a setup error its
+/// variant (device names left out), and any other message loses each word that looks like a
+/// path or a network address (a path carries the user's name).
+pub fn start_failure_cause(e: &anyhow::Error) -> String {
+    let parts: Vec<String> = e
+        .chain()
+        .map(|c| {
+            if let Some(io) = c.downcast_ref::<std::io::Error>() {
+                match io.raw_os_error() {
+                    Some(code) => format!("io: {:?} (os {code})", io.kind()),
+                    None => format!("io: {:?}", io.kind()),
+                }
+            } else if let Some(setup) = c.downcast_ref::<SetupError>() {
+                let debug = format!("{setup:?}");
+                let variant = debug
+                    .split(|ch: char| !ch.is_ascii_alphanumeric())
+                    .next()
+                    .unwrap_or_default();
+                format!("setup: {variant}")
+            } else if c.to_string() == pcphonic_desktop::ALREADY_RUNNING {
+                "already running".to_owned()
+            } else {
+                redact(&c.to_string())
+            }
+        })
+        .collect();
+    parts.join(": ")
+}
+
+/// `text` with every word that looks like a path or a network address replaced by `…`.
+fn redact(text: &str) -> String {
+    text.split_whitespace()
+        .map(|word| if personal(word) { "…" } else { word })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn personal(word: &str) -> bool {
+    let bare = word.trim_matches(|c: char| "\"'`()[]{}<>,;".contains(c));
+    let bare_end = bare.trim_end_matches(['.', ':']);
+    bare.contains(['\\', '/', '@'])
+        || bare_end.parse::<std::net::IpAddr>().is_ok()
+        || bare_end.parse::<std::net::SocketAddr>().is_ok()
+}
+
 /// Sends an event to the window (an `AppHandle` in the app, a recorder in tests). Must return
 /// quickly: the receiver's control thread calls it.
 pub trait Emit: Send + Sync + 'static {
@@ -114,10 +160,7 @@ impl AppView {
 
     /// The pairing link to draw as a QR, `None` while no pairing window is open.
     pub fn uri(&self) -> Option<String> {
-        match self.uri.lock() {
-            Ok(u) => u.clone(),
-            Err(poisoned) => poisoned.into_inner().clone(),
-        }
+        lock(&self.uri).clone()
     }
 
     /// The last hint said, kept until a newer one replaces it or it is taken back (`hint`
@@ -129,10 +172,7 @@ impl AppView {
     }
 
     fn set(&self, uri: Option<&str>) {
-        match self.uri.lock() {
-            Ok(mut u) => *u = uri.map(str::to_owned),
-            Err(poisoned) => *poisoned.into_inner() = uri.map(str::to_owned),
-        }
+        *lock(&self.uri) = uri.map(str::to_owned);
         self.out.emit("pairing", json!({ "uri": uri }));
     }
 }
@@ -188,13 +228,13 @@ impl Bridge {
             match pcphonic_desktop::start(cfg, Arc::clone(&view) as Arc<dyn PairingView>) {
                 Ok(h) => (Some(h), None),
                 Err(e) => {
-                    tracing::error!("the receiver could not start: {e:#}");
-                    (
-                        None,
-                        Some(StartError {
-                            key: start_error_key(&e),
-                        }),
-                    )
+                    let key = start_error_key(&e);
+                    // Never the raw chain: its messages can carry paths (the user's name).
+                    tracing::error!(
+                        "the receiver could not start ({key}): {}",
+                        start_failure_cause(&e)
+                    );
+                    (None, Some(StartError { key }))
                 }
             };
         Self {
@@ -414,6 +454,38 @@ mod tests {
             output: OutputChoice::Null,
             console: false,
         }
+    }
+
+    /// Device run D0: a start showed `startError.other` and nothing said why. The log line
+    /// names each cause in the chain without personal data: no paths, no addresses.
+    #[test]
+    fn start_failure_cause_is_logged_without_personal_data() {
+        let bind = anyhow::Error::from(std::io::Error::from(std::io::ErrorKind::AddrInUse))
+            .context("cannot listen on 192.168.1.20:47001 for phones")
+            .context("starting the secure server");
+        let cause = start_failure_cause(&bind);
+        assert!(cause.contains("starting the secure server"), "{cause}");
+        assert!(cause.contains("cannot listen on"), "{cause}");
+        assert!(cause.contains("AddrInUse"), "{cause}");
+        assert!(!cause.contains("192.168"), "{cause}");
+
+        let file = anyhow::anyhow!(
+            r"cannot read C:\Users\Ana Pérez\AppData\Roaming\PCphonic\identity.json"
+        )
+        .context("loading the PC's identity");
+        let cause = start_failure_cause(&file);
+        assert!(cause.contains("loading the PC's identity"), "{cause}");
+        assert!(!cause.contains("Users"), "{cause}");
+        assert!(!cause.contains("Pérez"), "{cause}");
+        assert!(!cause.contains("AppData"), "{cause}");
+
+        let rate = anyhow::Error::from(SetupError::WrongRate {
+            device: "CABLE Input".into(),
+            rate: 44_100,
+        });
+        assert_eq!(start_failure_cause(&rate), "setup: WrongRate");
+        let open = anyhow::anyhow!(pcphonic_desktop::ALREADY_RUNNING);
+        assert_eq!(start_failure_cause(&open), "already running");
     }
 
     #[test]

@@ -48,6 +48,7 @@ pub fn decode_route(v: u8) -> Option<Route> {
         _ => None,
     }
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;

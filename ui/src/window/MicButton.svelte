@@ -1,18 +1,19 @@
 <script lang="ts">
   /* The microphone switch, the window's centrepiece. At rest it is the raised blue-grey with a
-     ring; while
-     the PC hears you the voice fills it green from the bottom up (the level's calm ballistics
-     come from the PC side); muted it is full orange with a slashed mic. The icon is drawn twice:
-     once for the resting part and once, clipped to the filled part, in the colour that reads on
-     the fill. */
+     ring; while the PC hears you the voice fills it green from the bottom up (the level's calm
+     ballistics come from the PC side); muted it is full orange with a slashed mic; off (the PC
+     side could not start) it cannot be pressed. The icon is drawn twice: once for the resting
+     part and once, clipped to the filled part, in the colour that reads on the fill. A toggle
+     button: its name stays "Silenciar" and aria-pressed says whether it is muted. */
   import { t } from "../lib/i18n";
+  import type { WindowView } from "./view";
   import { MIC_ICON, MIC_SLASH } from "./icons";
 
   let {
     mic,
     level,
     onToggle,
-  }: { mic: "live" | "muted" | "idle"; level: number; onToggle: () => void } = $props();
+  }: { mic: WindowView["mic"]; level: number; onToggle: () => void } = $props();
 
   /** How much of the button is filled, 0..1. */
   const fill = $derived(mic === "muted" ? "1" : mic === "live" ? level.toFixed(2) : "0");
@@ -30,8 +31,9 @@
   type="button"
   class="mic {mic}"
   style:--fill={fill}
-  aria-label={t(mic === "muted" ? "window.unmute" : "window.mute")}
+  aria-label={t("window.mute")}
   aria-pressed={mic === "muted"}
+  disabled={mic === "off"}
   onclick={onToggle}
 >
   <span class="fill" aria-hidden="true"></span>
@@ -79,8 +81,12 @@
     box-shadow: none;
   }
 
-  .mic:active {
+  .mic:active:not(:disabled) {
     transform: scale(0.95);
+  }
+
+  .mic:disabled {
+    cursor: default;
   }
 
   .fill,

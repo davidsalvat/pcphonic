@@ -111,7 +111,9 @@ describe("viewOf", () => {
     expect(v.lineKey).toBe("startError.cableMissing");
     expect(v.pairing).toBe(false);
     expect(v.routeIcon).toBeNull();
-    expect(v.mic).toBe("idle");
+    // Nothing to mute: the button is off (a press would only flash orange and snap back).
+    expect(v.mic).toBe("off");
+    expect(viewOf(snap({ muted: true }), false, { startErrorKey: "startError.other" }).mic).toBe("off");
   });
 
   it("hint_only_while_searching", () => {

@@ -41,6 +41,19 @@ describe("Window", () => {
     expect(document.body.textContent).toContain(t("startError.alreadyOpen"));
   });
 
+  it("the_mic_cannot_be_pressed_while_the_pc_side_could_not_start", async () => {
+    const bridge = fakeBridge([], { startError: { key: "startError.other" } });
+    open(bridge);
+    await tick();
+    flushSync();
+    const mic = document.querySelector<HTMLButtonElement>("button.mic")!;
+    expect(mic.disabled).toBe(true);
+    mic.click();
+    flushSync();
+    expect(mic.classList.contains("muted")).toBe(false);
+    expect(bridge.calls).toEqual([]);
+  });
+
   it("pairing_code_is_drawn_when_one_is_open", async () => {
     open(fakeBridge([], { pairingUri: "https://pcphonic.app/p#x" }));
     await tick();

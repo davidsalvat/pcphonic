@@ -227,6 +227,20 @@ fn connection_of(fatal: bool, session: bool, audio_age_us: u64, loss_pct: f32) -
     }
 }
 
+/// What the window is shown of the stats thread's last snapshot. Once the receiver stopped by
+/// itself nothing plays any more, whatever that snapshot said: the output can die between the
+/// stats loop's last tick and its fatal check, which leaves a healthy snapshot behind.
+fn shown(mut s: UiSnapshot, stopped: bool) -> UiSnapshot {
+    if stopped {
+        s.connection = Connection::Problem;
+        s.voice_level = 0.0;
+        s.speaking = false;
+        s.route = None;
+        s.bars = 0;
+    }
+    s
+}
+
 /// A level in dBFS on the meter's 0..1 scale.
 fn meter_01(db: f32) -> f32 {
     ((db - METER_FLOOR_DB) / -METER_FLOOR_DB).clamp(0.0, 1.0)
@@ -327,11 +341,10 @@ impl StatsObserver for UiObserver {
             .last_tick_us
             .map_or(0.0, |t| now_us.saturating_sub(t) as f32 / 1e6);
         self.last_tick_us = Some(now_us);
-        let db = if live {
-            lin_to_db(health.take_out_level())
-        } else {
-            -100.0
-        };
+        // Taken every tick, so a peak from while no phone was live never shows after one comes
+        // back.
+        let out = health.take_out_level();
+        let db = if live { lin_to_db(out) } else { -100.0 };
         let level = meter_01(self.meter.update(db, dt_s));
         let speaking = if live && voice {
             self.speaking.update(load_f32(&stats.voice.vad), now_us)
@@ -719,10 +732,11 @@ fn stop_elsewhere(r: Running, stop: &Arc<AtomicBool>) -> anyhow::Result<()> {
 impl ReceiverHandle {
     /// What the window shows now.
     pub fn snapshot(&self) -> UiSnapshot {
-        let mut s = match self.ui.snap.lock() {
+        let last = match self.ui.snap.lock() {
             Ok(s) => s.clone(),
             Err(poisoned) => poisoned.into_inner().clone(),
         };
+        let mut s = shown(last, self.is_stopped());
         s.muted = self.ui.muted.load(Ordering::Relaxed);
         s.chosen_by_user = self.ui.chosen_by_user.load(Ordering::Relaxed);
         s
@@ -896,6 +910,57 @@ mod tests {
             connection_of(false, true, SILENT_PHONE_US, 0.0),
             Connection::Unstable
         );
+    }
+
+    /// Final review: the output can die between the stats loop's last tick and its fatal
+    /// check; the loop then ends and the last (healthy) snapshot would stay on screen forever.
+    #[test]
+    fn a_stopped_receiver_never_looks_healthy() {
+        let healthy = UiSnapshot {
+            connection: Connection::Connected,
+            voice_level: 0.7,
+            speaking: true,
+            route: Some(Route::Wifi),
+            bars: 4,
+            ..UiSnapshot::default()
+        };
+        let s = shown(healthy.clone(), true);
+        assert_eq!(s.connection, Connection::Problem);
+        assert_eq!((s.bars, s.route, s.speaking), (0, None, false));
+        assert_eq!(s.voice_level, 0.0);
+        assert_eq!(shown(healthy.clone(), false), healthy);
+    }
+
+    fn observer() -> (UiObserver, Arc<UiState>) {
+        let ui = Arc::new(UiState {
+            snap: Mutex::new(UiSnapshot::default()),
+            muted: Arc::new(AtomicBool::new(false)),
+            chosen_by_user: AtomicBool::new(false),
+            snapshot_updates: AtomicU64::new(0),
+        });
+        (UiObserver::new(Arc::clone(&ui)), ui)
+    }
+
+    /// Final review (T3 M1): the output's peak is taken every tick, so one raised while no
+    /// phone was live is not shown as a burst of voice when a phone comes back.
+    #[test]
+    fn no_stale_peak_after_a_reconnect() {
+        let (mut obs, ui) = observer();
+        let stats = Stats::default();
+        let shared = NetShared::new();
+        let health = StreamHealth::default();
+        let t0 = 10_000_000;
+        health.raise_out_level(0.9);
+        obs.tick(&stats, &shared, &health, t0);
+        shared.connected.store(true, Ordering::Relaxed);
+        shared.last_audio_us.store(t0 + 20_000, Ordering::Relaxed);
+        obs.tick(&stats, &shared, &health, t0 + 20_000);
+        let level = ui.snap.lock().map(|s| s.voice_level).unwrap_or(f32::NAN);
+        assert_eq!(level, 0.0, "the peak from before the phone came back");
+        health.raise_out_level(0.5);
+        obs.tick(&stats, &shared, &health, t0 + 40_000);
+        let level = ui.snap.lock().map(|s| s.voice_level).unwrap_or(f32::NAN);
+        assert!(level > 0.5, "live voice still shows: {level}");
     }
 
     #[test]

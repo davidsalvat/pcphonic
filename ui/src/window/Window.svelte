@@ -1,7 +1,7 @@
 <script lang="ts">
-  /* The main window, minimal: the mic button bottom right (the voice fills it), the route bars
-     and the settings button top right, one line bottom left only when something needs the user.
-     With no phone, the pairing code. Everything it shows comes from `viewOf` (view.ts). */
+  /* The main window, minimal: the mic button centred (the voice fills it), the route bars and
+     the settings button top right, one line under the button only when something needs the
+     user. With no phone, the pairing code. Everything it shows comes from `viewOf` (view.ts). */
   import { untrack } from "svelte";
   import { emptySnapshot, type Bridge, type UiSnapshot } from "../bridge/types";
   import { t } from "../lib/i18n";
@@ -85,6 +85,8 @@
   });
 
   function toggleMute() {
+    // Nothing runs to mute (the PC side could not start).
+    if (view.mic === "off") return;
     const next = view.mic !== "muted";
     mute.want(next);
     bridge.setMute(next);
