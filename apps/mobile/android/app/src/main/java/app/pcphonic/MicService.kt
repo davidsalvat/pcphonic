@@ -168,7 +168,9 @@ class MicService : Service() {
 
     override fun onDestroy() {
         // Killed or stopped by the system: do not leave the microphone open.
-        sensors?.stop()
+        // Sensors first (the end of a handling span goes out), and for good: a tick in flight cannot
+        // turn them on again.
+        sensors?.close()
         if (Engine.phase == Engine.Phase.Running || Engine.phase == Engine.Phase.Starting) {
             Engine.stop()
         }

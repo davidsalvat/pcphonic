@@ -60,6 +60,59 @@ class SensorsTest {
         assertTrue("tremor is not handling: $events", handling(events).isEmpty())
     }
 
+    /** Upright, a 9 Hz tremor of [tremor] m/s² and a slow sway, like a phone held at the ear. */
+    private fun atEar(rnd: Random, tremor: Double) = { t: Double ->
+        val shake = tremor * Math.sin(2 * Math.PI * 9 * t)
+        val sway = 0.05 * Math.sin(2 * Math.PI * 0.3 * t)
+        Triple(
+            1.2 + shake + 0.01 * rnd.nextGaussian(),
+            9.2 + sway + 0.01 * rnd.nextGaussian(),
+            2.8 + shake + 0.01 * rnd.nextGaussian(),
+        )
+    }
+
+    /** Upright (a pocket, a bag, a stand) and resting: only the sensor's own noise. */
+    private fun restingUpright(rnd: Random) = { _: Double ->
+        Triple(1.2 + 0.01 * rnd.nextGaussian(), 9.2 + 0.01 * rnd.nextGaussian(), 2.8 + 0.01 * rnd.nextGaussian())
+    }
+
+    @Test
+    fun still_and_tilted_is_lying_still_after_the_hold() {
+        val rnd = Random(4)
+        val r = PostureReducer()
+        val held = feed(r, 0, 2.0, atEar(rnd, 0.15))
+        assertEquals(listOf(PostureValue.HANDHELD), postures(held))
+        val restFrom = 2 * second
+        val rest = feed(r, restFrom, 4.0, restingUpright(rnd))
+        val p = rest.filter { it.kind == SensorKind.POSTURE }
+        // Never a different class on the way (no Hand blip before the hold ends).
+        assertEquals(listOf(PostureValue.LYING_STILL), p.map { it.value })
+        assertTrue(
+            "after the hold: ${p[0]}",
+            p[0].tNs - restFrom in PostureReducer.RESTING_HOLD_NS..PostureReducer.RESTING_HOLD_NS + PostureReducer.WINDOW_NS,
+        )
+    }
+
+    @Test
+    fun held_still_at_the_ear_stays_handheld() {
+        val rnd = Random(5)
+        val r = PostureReducer()
+        // A steady hand: a small tremor (0.06 m/s²) for 20 s.
+        val events = feed(r, 0, 20.0, atEar(rnd, 0.06))
+        assertEquals(listOf(PostureValue.HANDHELD), postures(events))
+        assertTrue(handling(events).isEmpty())
+    }
+
+    @Test
+    fun a_rest_shorter_than_the_hold_changes_nothing() {
+        val rnd = Random(6)
+        val r = PostureReducer()
+        val a = feed(r, 0, 2.0, atEar(rnd, 0.15))
+        val b = feed(r, 2 * second, 2.0, restingUpright(rnd))
+        val c = feed(r, 4 * second, 3.0, atEar(rnd, 0.15))
+        assertEquals(listOf(PostureValue.HANDHELD), postures(a + b + c))
+    }
+
     @Test
     fun shaking_starts_and_ends_handling() {
         val rnd = Random(3)

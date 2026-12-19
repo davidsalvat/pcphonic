@@ -47,7 +47,8 @@ data class SensorEvent(val kind: Int, val value: Int, val tNs: Long)
  *
  * Posture: each [WINDOW_NS] the spread of the samples (the root of the summed per-axis
  * variances) and the direction of gravity give a class; a class is reported once it holds for
- * [POSTURE_WINDOWS] windows in a row. Handling: a jolt between two samples starts a span, which
+ * [POSTURE_WINDOWS] windows in a row. A phone as still as a resting one ([RESTING_SPREAD]) for
+ * [RESTING_HOLD_NS] is lying still whatever its orientation (pocket, bag, stand). Handling: a jolt between two samples starts a span, which
  * ends once the phone has been calm for [HANDLING_QUIET_NS].
  */
 class PostureReducer {
@@ -61,7 +62,8 @@ class PostureReducer {
     private var syy = 0.0
     private var szz = 0.0
 
-    // Posture debounce.
+    // Posture debounce, and windows in a row as still as a resting phone.
+    private var restingWindows = 0
     private var candidate = -1
     private var candidateWindows = 0
     private var reported = -1
@@ -76,10 +78,8 @@ class PostureReducer {
 
     /** One accelerometer sample at [tNs]; returns the events it completes (usually none). */
     fun onAccel(x: Float, y: Float, z: Float, tNs: Long): List<SensorEvent> {
+        // Allocated only when there is an event (a plain local, no closure: nothing boxed per sample).
         var out: MutableList<SensorEvent>? = null
-        fun emit(e: SensorEvent) {
-            (out ?: mutableListOf<SensorEvent>().also { out = it }).add(e)
-        }
 
         // Handling: the change between consecutive samples. After a gap (sensor off, a lost
         // batch) there is no "previous" sample to compare with.
@@ -92,12 +92,12 @@ class PostureReducer {
             if (!handling && jolt >= HANDLING_START_JOLT) {
                 handling = true
                 lastJoltNs = tNs
-                emit(SensorEvent(SensorKind.HANDLING, 1, tNs))
+                out = append(out, SensorEvent(SensorKind.HANDLING, 1, tNs))
             }
         }
         if (handling && tNs - lastJoltNs >= HANDLING_QUIET_NS) {
             handling = false
-            emit(SensorEvent(SensorKind.HANDLING, 0, tNs))
+            out = append(out, SensorEvent(SensorKind.HANDLING, 0, tNs))
         }
         prevT = tNs
         px = x
@@ -107,7 +107,7 @@ class PostureReducer {
         // Posture: close the window this sample does not belong to, then add the sample.
         if (windowStart < 0) windowStart = tNs
         if (tNs - windowStart >= WINDOW_NS) {
-            closeWindow(tNs)?.let(::emit)
+            closeWindow(tNs)?.let { out = append(out, it) }
             windowStart = tNs
         }
         n++
@@ -115,6 +115,9 @@ class PostureReducer {
         sxx += x.toDouble() * x; syy += y.toDouble() * y; szz += z.toDouble() * z
         return out ?: emptyList()
     }
+
+    private fun append(list: MutableList<SensorEvent>?, e: SensorEvent): MutableList<SensorEvent> =
+        (list ?: ArrayList(2)).also { it.add(e) }
 
     /** Ends an open handling span (sensors going off): the "end" event, or nothing. */
     fun finish(tNs: Long): List<SensorEvent> {
@@ -129,6 +132,7 @@ class PostureReducer {
         clearWindow()
         candidate = -1
         candidateWindows = 0
+        restingWindows = 0
         reported = -1
         prevT = -1L
         handling = false
@@ -153,16 +157,23 @@ class PostureReducer {
         val g = sqrt(mx * mx + my * my + mz * mz)
         val flat = g > 0 && kotlin.math.abs(mz) / g >= FLAT_COS
         clearWindow()
+        restingWindows = if (spread <= RESTING_SPREAD) restingWindows + 1 else 0
         val cls = when {
             spread >= MOVING_SPREAD -> PostureValue.MOVING
             flat && spread <= STILL_SPREAD -> PostureValue.LYING_STILL
+            // Upright but resting (a pocket, a bag, a stand): no hand is that still for that long.
+            restingWindows >= RESTING_WINDOWS -> PostureValue.LYING_STILL
+            // Resting upright, not for long enough yet: no change (no Hand blip on the way).
+            restingWindows > 0 -> return null
             else -> PostureValue.HANDHELD
         }
         if (cls == candidate) candidateWindows++ else {
             candidate = cls
             candidateWindows = 1
         }
-        if (candidateWindows >= POSTURE_WINDOWS && cls != reported) {
+        // The resting hold is already longer than the debounce.
+        val held = candidateWindows >= POSTURE_WINDOWS || restingWindows >= RESTING_WINDOWS
+        if (held && cls != reported) {
             reported = cls
             return SensorEvent(SensorKind.POSTURE, cls, tNs)
         }
@@ -181,6 +192,18 @@ class PostureReducer {
 
         /** Spread (m/s²) of a phone lying on a surface: only the sensor's own noise (~0.02) and small knocks. */
         const val STILL_SPREAD = 0.05
+
+        /**
+         * Spread (m/s²) of a phone resting in any orientation: sensor noise (~0.02) only. A hand held
+         * very still at the ear still moves it by ~0.05 or more (tremor, breathing, pulse).
+         */
+        const val RESTING_SPREAD = 0.03
+
+        /** That still for 3 s (six windows) is resting, not held: a hand never stays that still that long. */
+        const val RESTING_WINDOWS = 6
+
+        /** [RESTING_WINDOWS] in time. */
+        const val RESTING_HOLD_NS = RESTING_WINDOWS * WINDOW_NS
 
         /** Spread (m/s²) of walking or carrying the phone; a hand holding it stays well below (~0.1–0.3). */
         const val MOVING_SPREAD = 1.0
@@ -229,6 +252,7 @@ class PhoneSensors(context: Context, private val sink: (kind: Int, value: Int, t
     private val reducer = PostureReducer()
     private var thread: HandlerThread? = null
     private var active = false
+    private var closed = false
     private var lastNear: Boolean? = null
 
     private val listener = object : SensorEventListener {
@@ -255,7 +279,7 @@ class PhoneSensors(context: Context, private val sink: (kind: Int, value: Int, t
     /** Registers the sensors (nothing if already on, or if the phone has none). */
     fun start() {
         synchronized(lock) {
-            if (active || manager == null) return
+            if (active || closed || manager == null) return
             val t = HandlerThread("pcphonic-sensors").also { it.start() }
             val handler = Handler(t.looper)
             thread = t
@@ -281,6 +305,17 @@ class PhoneSensors(context: Context, private val sink: (kind: Int, value: Int, t
             manager?.unregisterListener(listener)
             thread?.quitSafely()
             thread = null
+        }
+    }
+
+    /**
+     * [stop], for good: a later [start] does nothing. For the service's end, so a watcher tick still in
+     * flight cannot register the sensors again (review M2).
+     */
+    fun close() {
+        synchronized(lock) {
+            closed = true
+            stop()
         }
     }
 
