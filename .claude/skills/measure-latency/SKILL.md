@@ -16,6 +16,18 @@ UDP, QUIC + floor and QUIC default Cubic, prints a table and the §10.5 8a verdi
 Keep the PC otherwise idle while it runs (it measures real time). Record results like
 `docs/measurements/2026-12-phase2.md` §8a.
 
+**Phase 3, voice chain (no phone, no sound, unattended).** Spec
+`docs/superpowers/specs/2026-12-19-phase3-voice-quality-design.md` §6/§7. After any change to `crates/dsp::voice`,
+the voice stage, its rings or the voice thread, run both (release builds; keep the PC otherwise idle):
+- `voice_timing`: `cargo nextest run -p pcphonic-dsp --release --test voice_timing --run-ignored only --no-capture`.
+  Chain compute per 10 ms frame over 60 s of voice + noise, clean and "less delay": p99 ≤ 1 ms, max ≤ 3 ms.
+- `voice_e2e`: `cargo nextest run -p pcphonic-transport --release --test voice_e2e --run-ignored only --no-capture`
+  (~4.5 min). The real QUIC server, a fake phone and the receiver, chain off (`voice: None`) vs on, as a clean
+  pair and a lossy pair (67 frames dropped in gaps of 1–5). Asserts method A total on − off p50 ≤ 12 ms and
+  p99 ≤ 14 ms, a chirp moving by `voice_delay_us` ± 0.25 ms, lost/shed/late unchanged ±1/min, silence on ≤ off
+  +1/min, wake-up p99 ≤ 1 ms. Writes `target/measurements/phase3-e2e.json`.
+Record the results like `docs/measurements/2026-12-phase3.md`.
+
 The device measurements below are all from `pcphonic-desktop` (see `/dev-desktop` for setup).
 Since phase 2, `run` uses the encrypted QUIC connection by default; the hidden
 `--transport udp-legacy` (phase-1 baseline) and `--cc floor|default` exist for 8b comparisons
@@ -27,6 +39,12 @@ until task 8b removes them.
    (system clocks, phone audio vs PC, phone audio vs VB-CABLE) and the clock-sync round trip.
    Ctrl+C writes `target/measurements/<UTC timestamp>.csv` (per second) and `.json` (summary,
    including total p95 in the first and last minute). VB-CABLE's own delay is not included here.
+   **Since phase 3 the voice chain is on by default** (`--voice hand`). Its fixed delay (`voice_delay_us`: 11 000
+   µs clean, 1 000 µs with `--less-delay`) is in the audio content, not in the timestamps, so method A **adds it to
+   the total**; the CSV's `voice_delay_us` column shows the value used. For an A/B of the chain on the device, run
+   the same session twice, same room and wifi: default, then `--voice off` (no voice stage at all, `voice_delay_us`
+   0). The on − off total must stay within p50 ≤ 12 ms and p99 ≤ 14 ms; also compare `voice_late` (≈ 0, else the
+   reorder-window decision of spec §2.b), `voice_concealed`, `lost` and `silence_frames`.
 2. **Method B, acoustic (on demand, only with the user present and their go-ahead in that
    session; never unattended or in automated runs).** Keep `run` going in one terminal, put the phone next to the
    PC speaker, then in another terminal:
@@ -41,6 +59,27 @@ until task 8b removes them.
    chirp into "CABLE Input", recorded from "CABLE Output" = VB-CABLE's own delay (silent for the
    user). Method B is the only measurement that needs `run` (and the phone) going.
    Both `measure` commands write `target/measurements/<UTC timestamp>-measure-<kind>.json`.
+   The raw median moves by up to ~20 ms from one stream start to the next (fixed for the session, tiny spread
+   inside it), so compare several sessions, alternating the order, never one run against one run.
+3b. **Output-buffer experiment E1 (phase 3, PC only, silent).** Stop `run`/`pair` first; nothing else may play
+   into VB-CABLE. Both commands open only "CABLE Input" and "CABLE Output" (by name, 48 kHz, or exit code 2) and
+   never touch the VB-CABLE driver's own settings:
+   - `measure cable --runs 20 [--output-frames N]` (hidden flag): the cable test with N frames requested for the
+     output stream instead of the default.
+   - `soak --minutes 30 [--output-frames N]` (hidden command): the real renderer, jitter buffer and playout play a
+     440 Hz tone from an in-process fake phone (PC clock, offset 0, no voice chain: it would remove a steady tone)
+     into "CABLE Input" while "CABLE Output" is recorded and scanned. Prints and writes
+     `<UTC timestamp>-soak.json` with `output_frames`, `ring_frames`, `output_latency_p50_us`/`p99_us`,
+     `health_errors`, `silence_frames` and `discontinuities` (a step > 1.5× the tone's largest step, or 0.5 ms of
+     silence, merged within 10 ms), plus the playout's drift corrections and the fake phone's punctuality.
+     Run it in the background with a time cap. A single-sample drift correction on the tone can itself count as a
+     discontinuity, so read `discontinuities` next to `samples_dropped`. Breaks with every playout counter and
+     `health_errors` at 0 come from downstream (VB-CABLE or the Windows audio engine): the 2026-12-19 soaks saw 7–21
+     per 30 min that way, varying with time, so compare runs back to back and more than once.
+   Adopt a smaller request only if it saves ≥ 5 ms (cable test, several sessions) with zero extra discontinuities,
+   health errors and silence frames in the soak. Results and the decision: `docs/measurements/2026-12-phase3.md`.
+   With cpal 0.18 on WASAPI shared mode the request only sets the ring duration (the callback stays the device
+   period), so check `ring_frames` first: if it did not change, nothing was tried.
 4. Compare with the budget in `CLAUDE.md` (~55 ms over wifi). The headline number is method B's
    median minus the reported output latency; also report method B raw, method A p50/p95/p99 and
    the cable delay. Compare with the last saved measurement in `docs/measurements/`; if it is more

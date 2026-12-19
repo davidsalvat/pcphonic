@@ -1,0 +1,39 @@
+{
+  "callback_frames": 480,
+  "discontinuities": 7,
+  "fake_phone": {
+    "frames": 180200,
+    "late_max_us": 429,
+    "late_over_1ms": 0
+  },
+  "health_errors": 0,
+  "input_device": "CABLE Output (VB-Audio Virtual Cable)",
+  "kind": "soak",
+  "minutes_requested": 30,
+  "output_buffer": "Fixed(240)",
+  "output_device": "CABLE Input (VB-Audio Virtual Cable)",
+  "output_frames": 240,
+  "output_latency_max_us": 46834,
+  "output_latency_p50_us": 44800,
+  "output_latency_p99_us": 45800,
+  "playout": {
+    "frames_shed": 0,
+    "late": 0,
+    "lost": 0,
+    "resyncs": 0,
+    "ring_full": 0,
+    "samples_dropped": 0,
+    "samples_duplicated": 0
+  },
+  "realtime_denied": false,
+  "ring_frames": 1056,
+  "seconds_scanned": 1800.0,
+  "silence_frames": 0,
+  "started_utc": "20261219T055803Z",
+  "stopped_early": false,
+  "tone": {
+    "hz": 440.0,
+    "peak": 0.5,
+    "step_factor": 1.5
+  }
+}

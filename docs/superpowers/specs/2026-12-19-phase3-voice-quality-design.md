@@ -1,6 +1,10 @@
 # Phase 3 — voice quality: design
 
 Date: 2026-12-19. Status: approved by the controller (the user pre-approved the designs of this phase).
+Amended in Task 9 (end of 3a) with the controller's rulings from Tasks 1–8, each marked *Amended in Task n* where it
+applies: biquad state (§2.c), concealment joins, playout and late stand-ins, sequence bound, denoiser reset (§2.b),
+leveler energy gate, deadband and guard hold, de-esser band and gate, compressor (§5), de-esser, concealment and
+end-to-end rows (§7), and two risks (§10). Measurements: `docs/measurements/2026-12-phase3.md`.
 Scope: phase 3 of `docs/DESIGN.md` §11: the voice chain on the PC, profiles, sensors and vibrations.
 Builds on phase 2 (`2026-12-18-phase2-secure-connection-design.md`): transport, pairing, jitter buffer, playout and
 clock sync stay as they are. What changes is what happens to the voice between "frame received" and "frame queued
@@ -118,6 +122,24 @@ new `Frame::concealed` flag. The playout plays it like a received frame and so i
 that slot. `AudioSide` adds concealed frames to `Stats::lost`, so the loss figures keep today's meaning. A real
 frame N that arrives after its slot was concealed is dropped as late.
 
+Amendments from the build (Tasks 5 and 8):
+- **Joins.** Every join between real and concealment audio gets a 120-sample (2.5 ms) equal-power crossfade. The
+  continuation is clamped to the peak of the last real frame's tail. The peak at a join is at most 1.0× that of the
+  surrounding real frames, on voiced, unvoiced and mixed content.
+- **Playout.** Concealment frames go through `Playout::push_concealed`. They are stored in their slot and play,
+  but they are not arrivals, so they never enter the arrival-spread / target estimator. Their timestamps are made
+  up: fed to the estimator, a frame concealed for a k-frame gap looked k × 10 ms late and raised the target from 2
+  to 4 frames (p99 +20.9 ms in the Task 8 loss run).
+- **Late stand-ins.** A concealment frame that reaches the playout after its slot already played (the slot was
+  counted as missing, so in `lost`) is dropped and **not** counted in `late`. One lost frame is counted once.
+  A late *real* frame still counts in `late`.
+- **Sequence bound.** `d ≤ −100` (the table) is 99 or more frames behind the highest frame seen.
+  `receiver.rs`'s stream tracking adopted the same shared rule (`engine::seq::classify`); it used to restart at
+  100 behind the highest, so its bound moved by one frame.
+- **Denoiser reset.** The session-reset rules reset RNNoise by running 8 silent frames through it (~0.3 ms).
+  `DenoiseState::default()` is crate-private in `nnnoiseless` 0.5.2, and `new()`/`clone()` allocate. The input,
+  pitch and overlap-add history are cleared (residue −109 dBFS); the GRU state is not identical to a fresh one.
+
 **Decision: late or duplicate frames are dropped, not reordered — why: QUIC datagrams on a LAN almost never
 reorder, and holding frames would add delay — cost if wrong: if `voice_late` is not ~0 on device runs, add a 1-frame
 reorder window (+10 ms).** Frames shorter than 480 samples (possible on the wire, never sent by phase-1/2 phones) skip the
@@ -128,7 +150,7 @@ loudness window but keeps its gain (§5), and it clears `expected`.
 
 | Block | Pick | Why |
 |---|---|---|
-| Biquads (HPF, peaking, shelves, de-esser detector, K-weighting) | **Ours** (RBJ cookbook, transposed direct form II, `f32`, coefficients in `f64`) | ~60 lines. `biquad` 0.6 exists (MIT OR Apache-2.0) but we need coefficient ramps and K-weighting anyway |
+| Biquads (HPF, peaking, shelves, de-esser detector, K-weighting) | **Ours** (RBJ cookbook, transposed direct form II, `f32` samples, state and coefficients in `f64`. Amended in Task 1: an `f32` state left low-frequency noise at about −50 dB) | ~60 lines. `biquad` 0.6 exists (MIT OR Apache-2.0) but we need coefficient ramps and K-weighting anyway |
 | Leveler (loudness AGC), de-esser, compressor, limiter | **Ours** | Each is 50–150 lines, must be allocation-free and fit our frame model; crates in this space are either plugin frameworks or allocate |
 | Loudness meter | **Ours** for the real-time leveler (K-weighting = 2 biquads, mean square over 400 ms blocks), **`ebur128` 0.1.11 (MIT) as a dev-dependency oracle** | Real-time needs one tiny fixed-size meter. `ebur128` is the reference for tests: our meter must agree within 0.5 LU |
 | Allocation check in tests | **`allocation-counter` 0.8.1 (MIT/Apache-2.0)**, dev-dependency | `assert_no_alloc` is BSD-1-Clause (not on our allow list), and a hand-written counting allocator needs `unsafe`, forbidden in `crates/` |
@@ -237,6 +259,21 @@ Order, per 480-sample frame:
    down. The first 2 s of speech in a session go faster (+12 dB/s). With no counted block the gain **holds** (it never
    rises in silence). Starting gain +12 dB. A session marker clears the window but keeps `g`, since it is usually the
    same phone (my call, minor 11).
+   *Amended in Task 4:*
+   - **Energy gate (the step-4 fallback, adopted).** RNNoise's VAD reads 0.98–0.99 on steady pink noise, which broke
+     the no-breathing row (+12.6 dB in 10 s). The leveler gets a frame's VAD only when the frame is ≥ 12 dB above
+     the lowest 10 ms frame energy of the last 2 s (referred to the leveler's input). Digital silence neither sets
+     the floor nor counts.
+   - **Deadband.** Once settled, `g` does not move while the measured loudness is within ±0.5 dB of the target.
+     Without it the gain reversed 12–14 times in 5 s by hundredths of a dB.
+   - **Guard hold.** After a peak-guard drop, `g` does not rise for 1 s, so the guard and the slow rise do not take
+     turns.
+   - **Lowering the maximum is not ramped (deferred, Task 11).** When a profile change lowers the leveler maximum
+     (for example Far +36 → Ear +24 dB), a gain above the new maximum is clamped at once and only the frame's 10 ms
+     apply ramp smooths it. Manual profile changes are rare and moving the phone to the ear makes the input louder
+     anyway. The automatic profile (Task 11) switches on its own, so Task 11 must ramp the drop (at the −10 dB/s
+     slew or a 20 ms coefficient ramp) and its `auto_switch_is_click_free` test must include a switch from a
+     profile at its maximum gain to Ear.
 6. **EQ** (profile): low shelf, mud cut, presence, air (§4). Peaking/shelf biquads, coefficient ramps of 20 ms.
 7. **De-esser** (redesigned so it can trigger). Detector: the **ratio of sibilance-band energy to full-band energy**.
    - The band is 5–10 kHz (2nd-order high-pass at 5 kHz followed by a 2nd-order low-pass at 10 kHz).
@@ -247,8 +284,13 @@ Order, per 480-sample frame:
      reduction, and R ≥ −2 dB gives the full 8 dB. The gain is smoothed with attack 1 ms and release 60 ms.
    - Applied as a dynamic high band: y = x + (g − 1)·HP₅ₖ(x), with g = 10^(−GR/20). No lookahead.
    The band edges and T are fixed. §4 tunes only the max.
-8. **Compressor**: feed-forward, log-domain peak detector, attack 5 ms, release 80 ms, threshold −22 dBFS, ratio
-   2.5:1, soft knee 6 dB, make-up +2 dB. No lookahead.
+   *Amended in Tasks 2 and 4:* HP₅ₖ is the **complement band** x − LP₅ₖ(x), an exact identity at g = 1. The absolute
+   gate reads a **fast 1 ms band mean square** instead of the 60 ms envelope: with both 60 ms envelopes decaying
+   together, the reduction stayed at ~7 dB after a sibilant that ended in silence.
+8. **Compressor**: feed-forward, log-domain peak detector, attack 5 ms, release 80 ms, threshold **−14 dBFS**, ratio
+   2.5:1, soft knee 6 dB, make-up **+4.5 dB**. No lookahead. *(Amended in Task 4: with −22 dBFS and +2 dB the output
+   was −25.5 LUFS; +8.5 dB make-up hit −19 LUFS but lifted the noise floor by ~7 dB. −14 dBFS / +4.5 dB gives the
+   same −19 LUFS with the speech-to-floor ratio 4 dB better: 17.7 vs 13.7 dB on the dry path with pink noise.)*
 9. **Compare crossfade**: chooses between the chain (step 8) and "Original" (below). It is a 10 ms linear
    **equal-gain** crossfade, because the two paths are highly correlated and an equal-power law would bump the level
    by ~3 dB mid-fade (my call, minor 9).
@@ -260,7 +302,7 @@ Order, per 480-sample frame:
 **Decision: gain early, shaping in the middle, the limiter last — why: DESIGN §5 puts "loudness normalization" after
 the limiter, which can push peaks past the ceiling. Gain first (where it also helps the VAD), then shaping, then a
 hard ceiling, is the safe order — cost if wrong: the measured loudness misses −18 LUFS by the compressor's reduction.
-The make-up gain (+2 dB) is the knob, and §7 checks the result.** The builder updates DESIGN §5 (chain order and the
+The make-up gain is the knob (set to +4.5 dB with a −14 dBFS threshold in Task 4, step 8), and §7 checks the result.** The builder updates DESIGN §5 (chain order and the
 denoiser row) in the same PR.
 
 Every stage carries a "bypass" flag for tests and Advanced. **"Original"** (the compare switch) = the delay-matched
@@ -325,13 +367,13 @@ domain), resampled to 48 kHz. Mixing is done in the test at a stated SNR and lev
 | Distortion | Dynamics only (denoiser off; RNNoise removes steady tones by design): 1 kHz at −20 dBFS → THD+N **≤ 1 %**; at −3 dBFS (compressor and limiter working) → **≤ 3 %** |
 | Loudness meter | Our K-weighted meter vs `ebur128` momentary/short-term on the fixtures: **within 0.5 LU** |
 | Delay | Chirp 500 Hz–8 kHz, cross-correlation. With HPF and EQ bypassed: **528 ± 1 samples** (480 + 48) in clean mode, **48 ± 1** in "less delay"; the same with the denoiser toggled at run time (stays 528). With the flat profile (HPF on, EQ 0 dB): **528 +0/+8** (HPF group delay) (my call, minor 10) |
-| De-esser | A synthetic sibilant burst (band-limited noise 5–10 kHz, −12 dBFS, 120 ms) mixed into the synthetic voice: GR **≥ 6 dB** within 3 ms of its onset, back to ≤ 0.5 dB within 150 ms after it ends. Voiced synthetic speech with no burst: GR ≤ 0.5 dB on ≥ 99 % of frames. Recorded clip: mean GR ≤ 1.5 dB over the whole clip |
+| De-esser | A synthetic sibilant burst (band-limited noise 5–10 kHz, −12 dBFS, 120 ms) mixed into the synthetic voice: GR **≥ 6 dB** within 3 ms and within 10 ms of its onset after a pause, **≥ 5.0 dB** within 3 ms for a burst inside speech (amended in Task 4: the voiced energy already in the full-band envelope delays the ratio's rise; the 1 ms attack is kept), back to ≤ 0.5 dB within **300 ms** after it ends (amended in Task 2: a 60 ms release from 8 dB needs ≥ 166 ms). Voiced synthetic speech with no burst: GR ≤ 0.5 dB on ≥ 99 % of frames. Recorded clip: mean GR ≤ 1.5 dB over the whole clip |
 | Compare | Toggling Original on full-scale input: every sample ≤ −1.0 dBFS + 0.05 dB; Original's short-term loudness within ±1.5 LU of the clean output on the noise-free recorded clip |
 | Clicks | Profile switch, bypass toggle and denoiser toggle during a 440 Hz sine: the largest sample-to-sample step ≤ **1.5×** the sine's own maximum step |
 | Real time | `allocation-counter`: **0 allocations** in 1 000 `process` calls after `warm_up()`, including commands. Release timing over 60 s of audio: p99 ≤ 1 ms, max ≤ 3 ms per frame (timed test, `#[ignore]` in debug CI, run by `/measure-latency`) |
 | Stage in the engine | `VoiceStage::run_once`, one case per row of the §2.b table: in order; gaps of 1, 3 and 5 frames (k concealment frames pushed with consecutive seqs and the `concealed` flag, `voice_concealed` = k, `Stats::lost` += k, the playout inserts no silence for them); a gap of 6 (chain reset, pushed as is); late and duplicate frames (dropped, `voice_late`); a restart ≥ 100 behind and ≥ 300 ahead, including across u32 wrap (re-anchored, **the stream keeps playing**); session markers (reset, `expected` cleared). Real frames keep their seq and timestamps untouched |
-| Concealment content | Speech with 1 frame removed vs the same speech uninterrupted, both through the chain: the output differs only within the 2 frames after the gap (sample-aligned), with no step larger than the speech's own largest step |
-| End to end | The phase-2 in-process QUIC loopback with a fake phone, "chain off" = `voice: None`: total p50/p99 **chain on − chain off within the §6 bounds**. Loss, silence and shed counters **unchanged** (±1 per minute; concealed frames count as lost). Because method A is timestamp-based, a **content check** is also required: a chirp from the fake phone, cross-correlated at the playout output, shows the chain-on/off difference = `voice_delay_us` ± 1 ms (my call, minor 8). `measure cable` is not needed, since it does not pass through the stage |
+| Concealment content | Speech with 1 frame removed vs the same speech uninterrupted, both through the chain: the output differs only within the 2 frames after the gap (sample-aligned), with no step larger than the speech's own largest step. *Amended in Task 5:* "differs only" = the difference outside the window is ≤ **−40 dB**, where the window is the lost frame, the 2 frames after it (delay-aligned) and 1 frame before it, judged on losses after the leveler settles (> 3 s). Asserted on voiced content in every mode; unvoiced and mixed content are printed only (see §10, RNNoise on steady hiss). Join peak ≤ 1.0× the surrounding real frames on all content |
+| End to end | The phase-2 in-process QUIC loopback with a fake phone, "chain off" = `voice: None`: total p50/p99 **chain on − chain off within the §6 bounds**. Loss, shed and late counters **unchanged** (±1 per minute; concealed frames count as lost). *Amended in Task 8:* silence **silence_on ≤ silence_off + 1 per minute**: concealed frames are not silence (measured: silence_on = silence_off − concealed), and bursts can underrun with the chain on or off. A concealment frame that reaches the playout after its slot played is not counted in `late` (§2.b amendments). The test runs a clean pair and a lossy pair (67 frames dropped in gaps of 1–5). Because method A is timestamp-based, a **content check** is also required: a chirp from the fake phone, cross-correlated at the playout output, shows the chain-on/off difference = `voice_delay_us` ± 1 ms (my call, minor 8). `measure cable` is not needed, since it does not pass through the stage |
 
 Reviews to run: `/review-realtime` (voice stage, chain, rings, commands), `/review-protocol` (3b messages),
 `/review-permissions` (3b sensors: none are needed, see §8), `/review-copy` (§9 strings), `/tests` before each commit.
@@ -411,6 +453,13 @@ poco el móvil o habla un poco más bajo." Numbers (dB, LUFS, ms) only in Advanc
 - **Upkeep of `nnnoiseless`** (0.5.2; release history not checked) → it sits behind the trait and is small enough to vendor.
 - **Leveler on a far or whispering speaker** stops at +30/+36 dB and raises the room too → speech-gated, and the denoiser
   runs before it.
+- **RNNoise is unstable on steady high-frequency hiss** (found in Task 5): after any one-frame disturbance (a
+  concealed loss, but also a control run with no loss) it can flip its suppression of steady > 3 kHz hiss, so the
+  output changes well outside the concealment window. The −40 dB concealment-locality criterion is therefore asserted
+  on voiced content only → judged by ear in the listening test (Task 14); the DF3 backend is the fallback.
+- **Pink-noise removal margin is thin:** the noise-only reduction is 20.82 dB median over 8 seeds against the 20 dB
+  minimum (19.40 dB on the worst seed) → the regression floor is the measured minimum − 1 dB; re-check on the
+  recorded clip.
 
 ## 11. Left to the builder
 
@@ -419,7 +468,7 @@ poco el móvil o habla un poco más bajo." Numbers (dB, LUFS, ms) only in Advanc
 - Choosing the CC0/public-domain speech clips and writing their licence note.
 - Fine-tuning the profile numbers in §4 within ±3 dB after listening to `voice-file` output (the golden criteria in §7 stay fixed).
 - The histogram for the processing-time p99, the CSV column names, and how the console key is read.
-- E1 values, and whether E1 is adopted.
+- E1 values, and whether E1 is adopted. *(Done in Task 9: see `docs/measurements/2026-12-phase3.md`.)*
 - The task-by-task plan (`superpowers:writing-plans`), committed before code.
 
 ## 12. Builder-check rulings
