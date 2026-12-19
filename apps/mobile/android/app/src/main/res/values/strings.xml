@@ -64,6 +64,7 @@
     <string name="dev_frame">Frame: 10 ms (fixed in phase 1)</string>
     <string name="dev_stats">State: %1$s\nFrames sent: %2$s\nOverruns: %3$s\nExclusive mic: %4$s\nBurst: %5$s samples\nTimestamp fallbacks: %6$s</string>
     <string name="dev_net_stats">RTT: %1$s µs\nCable: %2$s\nDiagnostic: %3$s\nPC: port %4$s, %5$s</string>
+    <string name="dev_event_stats">Sensor event datagrams sent: %1$s\nSensor events not sent: %2$s</string>
     <string name="dev_transport">Transport (applies on the next Start)</string>
     <string name="dev_transport_quic">QUIC (paired, encrypted)</string>
     <string name="dev_transport_legacy">Phase-1 UDP (no pairing, unencrypted, A/B only)</string>

@@ -751,6 +751,7 @@ class MainActivity : ComponentActivity() {
                                 s.pcAddresses.joinToString(", "),
                             ),
                         )
+                        Text(stringResource(R.string.dev_event_stats, *devEventStatsArgs(s)))
                     }
                     if (computer != null) {
                         Spacer(Modifier.height(8.dp))

@@ -6,6 +6,7 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 import uniffi.pcphonic_mobile.Diagnostic
 import uniffi.pcphonic_mobile.EngineState
+import uniffi.pcphonic_mobile.EngineStats
 import uniffi.pcphonic_mobile.PairResult
 import uniffi.pcphonic_mobile.TrustedPc
 
@@ -64,5 +65,15 @@ class StatusTextTest {
             }
         }
         return samples
+    }
+
+    /** Final review I2: the Advanced view shows the sensor-event counters, sent then unsent. */
+    @Test
+    fun dev_event_stats_show_sent_and_unsent_events() {
+        val s = EngineStats(
+            EngineState.STREAMING, 0uL, 0uL, false, 0u, 0uL, emptyList(), 0u, null, 0uL, false,
+            eventDatagrams = 42uL, eventsUnsent = 3uL,
+        )
+        assertEquals(listOf("42", "3"), devEventStatsArgs(s).toList())
     }
 }
