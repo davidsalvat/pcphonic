@@ -11,6 +11,8 @@ publish = false
 
 [dev-dependencies]
 proptest.workspace = true
+# Loudness oracle for the voice chain meter tests (MIT).
+ebur128 = "0.1.11"
 
 [lints]
 workspace = true
