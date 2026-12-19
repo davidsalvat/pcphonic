@@ -250,6 +250,10 @@ pub fn soak(args: &SoakArgs, stop: &Arc<AtomicBool>) -> anyhow::Result<()> {
     // VB-CABLE on both ends at 48 kHz, by name, or a setup error (exit code 2) before anything
     // is opened. Nothing else is ever opened.
     let devs = run::check_devices()?;
+    let unix = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |t| t.as_secs());
+    let stamp = report::utc_stamp(unix);
     let (net, audio, stats) = receiver(ReceiverConfig {
         frame_len: FRAME_LEN,
         target_frames: 2,
@@ -414,10 +418,6 @@ pub fn soak(args: &SoakArgs, stop: &Arc<AtomicBool>) -> anyhow::Result<()> {
         latency.p99_us,
         ring_frames
     );
-    let unix = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |t| t.as_secs());
-    let stamp = report::utc_stamp(unix);
     fs::create_dir_all(&args.out_dir)
         .with_context(|| format!("cannot create {}", args.out_dir.display()))?;
     let path = args.out_dir.join(format!("{stamp}-soak.json"));
