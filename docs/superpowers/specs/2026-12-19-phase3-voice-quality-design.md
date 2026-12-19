@@ -421,11 +421,15 @@ Reviews to run: `/review-realtime` (voice stage, chain, rings, commands), `/revi
    far → Table; table + low speech level for 5 s → Far. Hysteresis of 2 s, and a switch only during non-speech (VAD < 0.3)
    so a word is never cut. A user choice always overrides the automatic one until the session ends. Handling spans → extra
    denoiser attenuation (−10 dB) during the span plus 100 ms.
-   *Amended in Task 11:* "still" = handheld or lying still (not moving); moving, or no posture yet, keeps the
+   *Amended in Task 11 (controller ruling):* Ear = near + handheld (held, tilted); near + lying flat and still is a
+   phone face down on a table → Table (and Far after 5 s of quiet speech, as face up); to be checked on the device in
+   Task 14. Moving, or no posture yet, keeps the
    profile. Far's own wait is the 5 s of quiet speech (no extra 2 s); a second without speech neither starts nor ends
    it. The switch uses the previous frame's VAD (in clean mode that frame's audio is what the switch's ramps touch).
    Own-vibration spans duck like handling spans, and the duck works whether the profile is automatic or chosen.
    `--voice auto` (starts as Hand) is the desktop default; a `SetProfile` is the user's choice until the session marker.
+   The active profile is the per-second CSV column `voice_profile` (empty without the stage); the session JSON keeps
+   the starting profile and the first 16 automatic switches (seconds from the start, from, to, reason) plus their total.
 4. **Mic source:** test `UNPROCESSED` (falling back to `VOICE_RECOGNITION` when
    `PROPERTY_SUPPORT_AUDIO_SOURCE_UNPROCESSED` is false) against `VOICE_COMMUNICATION`, each with the chain on. **Decision
    (provisional): `UNPROCESSED` becomes the default unless the listening test prefers the other — why: phase 1 showed that

@@ -23,6 +23,7 @@ pub use receiver::{
 pub use sender::{CaptureSide, SendSide, sender};
 pub use seq::{SeqClass, classify};
 pub use stats::{
-    Histogram, Percentiles, SharedOffset, SmallHistogram, Stats, VoiceStats, load_f32, store_f32,
+    AUTO_LOG, AutoSwitch, Histogram, Percentiles, SharedOffset, SmallHistogram, Stats, VoiceStats,
+    load_f32, store_f32,
 };
 pub use voice::{SensorState, VoiceItem, VoiceStage, VoiceWaker};

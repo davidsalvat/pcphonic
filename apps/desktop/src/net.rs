@@ -312,7 +312,7 @@ pub fn run_quic(
     }
 
     // 5. Stats loop on this thread until Ctrl+C.
-    let mut rec = Recording::start(&args.out_dir, voice_cfg)?;
+    let mut rec = Recording::start(&args.out_dir, voice_cfg, args.voice.is_auto())?;
     let rows = rec.record(&stats, &shared, &output, stop);
     stop.store(true, Ordering::Relaxed);
 

@@ -77,8 +77,10 @@ Console text is English (developer tool); numbers are fine here.
    `quic_rtt_us` column and, at the end, the `voice_*` columns: input peak/RMS/clips, VAD, gain,
    de-esser/compressor/limiter reduction, short-term output loudness, processing p99/max, wake-up
    p99, and per-second counts of bypassed, short, late, concealed, gap resets, restarts, ring
-   full, saturated, plus `voice_delay_us`; empty cells with `--voice off`) and `.json` (config +
-   transport + summary + `voice`: profile, less delay, delay, worst timings and counters; `null`
+   full, saturated, plus `voice_delay_us` and the active profile `voice_profile`; empty cells with
+   `--voice off`) and `.json` (config +
+   transport + summary + `voice`: starting profile, less delay, delay, worst timings and counters,
+   and under `--voice auto` the first 16 automatic switches with time, from, to and reason; `null`
    with `--voice off`) are written. A process started
    in the background from Git Bash does not receive Ctrl+C (`kill -INT` does not reach native
    programs): the summary is lost but the CSV is complete, and `pair.png` is removed at the next

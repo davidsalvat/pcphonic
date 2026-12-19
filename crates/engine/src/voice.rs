@@ -36,7 +36,7 @@ use rtrb::{Consumer, Producer};
 
 use crate::frame::Frame;
 use crate::seq::{SeqClass, classify};
-use crate::stats::{Stats, store_f32};
+use crate::stats::{AutoSwitch, Stats, store_f32};
 
 /// Slots of the command queue.
 pub(crate) const COMMAND_SLOTS: usize = 16;
@@ -199,6 +199,7 @@ impl VoiceStage {
     ) -> Self {
         let delay_us = chain.latency_samples() as u64 * 1_000_000 / RATE as u64;
         stats.voice.delay_us.store(delay_us, Ordering::Relaxed);
+        stats.voice.set_profile(chain.config().profile);
         let mut auto = AutoProfile::new();
         auto.set_enabled(false);
         auto.set_current(chain.config().profile);
@@ -422,7 +423,7 @@ impl VoiceStage {
         // The raw input, not the crossfaded one, is the source of a later concealment.
         from_i16(&frame.samples[..FRAME], &mut self.last_raw);
         let mut out = *frame;
-        self.auto_step();
+        self.auto_step(now_us);
         self.process_into(&mut out);
         self.publish_input();
         pushed + self.push(out)
@@ -460,26 +461,36 @@ impl VoiceStage {
     }
 
     /// The automatic profile, before a real frame: a switch goes to the chain as `SetProfile`
-    /// (applied to this frame), and a handling span sets the extra denoiser attenuation. The
-    /// VAD is the previous frame's: in clean mode this frame's output is the previous frame's
-    /// input (the denoiser's 10 ms), so a switch starts on the very audio whose VAD allowed it.
-    fn auto_step(&mut self) {
+    /// (applied to this frame) and into the stats' switch log (at `now_us`, the PC clock), and
+    /// a handling span sets the extra denoiser attenuation. The VAD is the previous frame's: in
+    /// clean mode this frame's output is the previous frame's input (the denoiser's 10 ms), so
+    /// a switch starts on the very audio whose VAD allowed it.
+    fn auto_step(&mut self, now_us: u64) {
         let now = self.frames;
-        if let Some(id) = self
+        let from = self.auto.current();
+        if let Some(to) = self
             .auto
             .update(&self.sensor, self.report.vad, self.speech_level, now)
         {
-            self.chain.command(VoiceCommand::SetProfile(id));
+            self.chain.command(VoiceCommand::SetProfile(to));
+            if let Some(reason) = self.auto.last_reason() {
+                self.stats.voice.record_auto_switch(AutoSwitch {
+                    at_ms: now_us / 1_000,
+                    from,
+                    to,
+                    reason,
+                });
+            }
         }
         self.chain.set_extra_atten_db(self.auto.extra_atten_db(now));
     }
-
     /// Runs `self.buf` through the chain into `out`'s samples and publishes the chain's gauges.
     fn process_into(&mut self, out: &mut Frame) {
         #[cfg(test)]
         self.tap.push((out.seq, self.buf));
         let t0 = Instant::now();
         self.chain.process(&mut self.buf, &mut self.report);
+        self.stats.voice.set_profile(self.chain.config().profile);
         self.frames += 1;
         let saturated = to_i16(&self.buf, &mut out.samples[..FRAME]);
         let us = u64::try_from(t0.elapsed().as_micros()).unwrap_or(u64::MAX);
@@ -565,8 +576,11 @@ impl VoiceStage {
 mod tests {
     use super::*;
     use crate::receiver::{NetEvent, ReceiverConfig, ReceiverParts, receiver, receiver_with_voice};
+    use crate::stats::AutoSwitch;
     use crate::stats::load_f32;
-    use pcphonic_dsp::voice::{Biquad, Coeffs, Posture, ProfileId, VoiceConfig, db_to_lin};
+    use pcphonic_dsp::voice::{
+        AutoReason, Biquad, Coeffs, Posture, ProfileId, VoiceConfig, db_to_lin,
+    };
     use pcphonic_proto::datagram::{MicHeader, encode_mic, encode_mic_event, event_kind, posture};
     use pcphonic_proto::wire::{AudioHeader, Packet, SAMPLE_RATE, encode, encode_audio};
     use pcphonic_proto::{CODEC_PCM_I16LE, MicEvent, ModuleId, ModuleOpen};
@@ -1954,6 +1968,58 @@ mod tests {
         assert_eq!(r.stage.chain.config().profile, ProfileId::Ear);
     }
 
+    /// Under the automatic profile the active profile is visible: the `profile` gauge after
+    /// every frame, and each switch in the log with its time, profiles and reason.
+    #[test]
+    fn auto_switches_are_published_in_the_stats() {
+        let mut r = rig(16);
+        assert_eq!(
+            r.stats.voice.profile(),
+            Some(ProfileId::Hand),
+            "set at start"
+        );
+        r.stage.set_auto(true);
+        // Face down on the table, then picked up to the ear.
+        let face_down = [
+            sensor(0, event_kind::POSTURE, i16::from(posture::LYING_STILL)),
+            sensor(1, event_kind::PROXIMITY, 1),
+        ];
+        let held = [sensor(2, event_kind::POSTURE, i16::from(posture::HANDHELD))];
+        let mut events = at_frame(0, &face_down);
+        events.extend(at_frame(300, &held));
+        let p = run_silent(&mut r, 0, 600, &events);
+        assert_eq!(p[250], ProfileId::Table, "face down is a table");
+        assert_eq!(r.stats.voice.profile(), Some(ProfileId::Ear));
+        let (log, total) = r.stats.voice.auto_switch_log();
+        assert_eq!(total, 2);
+        // `run_silent` runs frame `seq` at PC time arrival(seq) + 300 us.
+        let ms = |seq: u32| (arrival(seq) + 300) / 1_000;
+        assert_eq!(
+            log,
+            [
+                AutoSwitch {
+                    at_ms: ms(200),
+                    from: ProfileId::Hand,
+                    to: ProfileId::Table,
+                    reason: AutoReason::FaceDown,
+                },
+                AutoSwitch {
+                    at_ms: ms(500),
+                    from: ProfileId::Table,
+                    to: ProfileId::Ear,
+                    reason: AutoReason::NearAndHeld,
+                },
+            ]
+        );
+        // The user's choice is published too, and is not an automatic switch.
+        r.commands
+            .push(VoiceCommand::SetProfile(ProfileId::Far))
+            .expect("queue");
+        run_silent(&mut r, 600, 2, &[]);
+        assert_eq!(r.stats.voice.profile(), Some(ProfileId::Far));
+        assert_eq!(r.stats.voice.auto_switch_log().1, 2);
+    }
+
     #[test]
     fn auto_is_off_until_asked() {
         let mut r = rig(16);
@@ -2099,7 +2165,7 @@ mod tests {
     /// 2 s, then Table -> Far after 5 s of quiet speech, both in pauses, while the leveler
     /// climbs to Far's +36 dB maximum. Then a 2 kHz tone at -58 dBFS while the phone goes to
     /// the ear (Far at its maximum -> Ear, whose maximum is 12 dB lower), back to the hand,
-    /// onto the table, to the ear lying down, and a handling span.
+    /// onto the table, picked up to the ear, and a handling span.
     /// - On the tone, a switch's window (1.5 s, the leveler's whole ramp) is compared with the
     ///   tone's own step: the larger of the steady second before and the steady second after.
     /// - On speech, as in the concealment test, the window (50 ms: the 20 ms ramps and the
@@ -2126,8 +2192,12 @@ mod tests {
                 sensor(5, event_kind::POSTURE, i16::from(posture::LYING_STILL)),
             ),
             (B + 1_400, sensor(6, event_kind::PROXIMITY, 1)),
-            (B + 1_800, sensor(7, event_kind::HANDLING, 1)),
-            (B + 1_830, sensor(8, event_kind::HANDLING, 0)),
+            (
+                B + 1_400,
+                sensor(7, event_kind::POSTURE, i16::from(posture::HANDHELD)),
+            ),
+            (B + 1_800, sensor(8, event_kind::HANDLING, 1)),
+            (B + 1_830, sensor(9, event_kind::HANDLING, 0)),
         ]
         .into();
         let mut worst = 0.0f64;

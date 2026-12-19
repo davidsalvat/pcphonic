@@ -45,7 +45,7 @@ use crate::devices::{self, Direction};
 use crate::health::StreamHealth;
 use crate::instance::InstanceLock;
 use crate::paths::DataDir;
-use crate::report::{self, Snapshot, VoiceSnapshot};
+use crate::report::{self, AutoTimeline, Snapshot, VoiceSnapshot};
 
 pub const FRAME_LEN: usize = MAX_FRAME_SAMPLES;
 /// Jitter-buffer capacity (and ring size between the net and audio threads), in frames.
@@ -336,12 +336,21 @@ pub struct Recording {
     started: Instant,
     /// The voice chain of the session (`None`: no voice stage).
     voice: Option<VoiceConfig>,
+    /// The automatic profile's switches (`None`: the automatic profile is off).
+    auto: Option<AutoTimeline>,
+    /// Whether the automatic profile is on.
+    auto_on: bool,
     /// The voice checks raised during the session ([`VoiceChecks::seen`]).
     voice_checks: Vec<&'static str>,
 }
 
 impl Recording {
-    pub fn start(out_dir: &std::path::Path, voice: Option<VoiceConfig>) -> anyhow::Result<Self> {
+    /// `auto`: the voice stage chooses the profile itself (only with `voice`).
+    pub fn start(
+        out_dir: &std::path::Path,
+        voice: Option<VoiceConfig>,
+        auto: bool,
+    ) -> anyhow::Result<Self> {
         fs::create_dir_all(out_dir)
             .with_context(|| format!("cannot create {}", out_dir.display()))?;
         let unix = SystemTime::now()
@@ -362,6 +371,8 @@ impl Recording {
             started: Instant::now(),
             voice,
             voice_checks: Vec::new(),
+            auto: None,
+            auto_on: auto && voice.is_some(),
         })
     }
 
@@ -384,6 +395,13 @@ impl Recording {
             &mut self.csv,
         )?;
         self.voice_checks = voice_checks;
+        if self.auto_on {
+            // The session started `started.elapsed()` ago on the PC clock of the switch log.
+            let elapsed_us = u64::try_from(self.started.elapsed().as_micros()).unwrap_or(u64::MAX);
+            let start_us = output.clock.now_us().saturating_sub(elapsed_us);
+            let (log, total) = stats.voice.auto_switch_log();
+            self.auto = Some(report::auto_timeline(&log, total, start_us));
+        }
         if output.health.fatal().is_some() {
             stop.store(true, Ordering::Relaxed);
         }
@@ -436,7 +454,7 @@ impl Recording {
                 |k| format!("output stream error: {k}"),
             ),
             "summary": summary,
-            "voice": report::voice_summary(rows, self.voice),
+            "voice": report::voice_summary(rows, self.voice, self.auto.as_ref()),
             "voice_checks": self.voice_checks,
         });
         fs::write(&json_path, serde_json::to_string_pretty(&json)?)
@@ -490,7 +508,7 @@ pub fn run_legacy(args: &RunArgs, dir: &DataDir, stop: &Arc<AtomicBool>) -> anyh
     };
 
     // 5. Stats loop on this thread until Ctrl+C.
-    let mut rec = Recording::start(&args.out_dir, None)?;
+    let mut rec = Recording::start(&args.out_dir, None, false)?;
     let rows = rec.record(&stats, &shared, &output, stop)?;
 
     // 6. Shutdown.
@@ -811,6 +829,7 @@ fn voice_snapshot(v: &VoiceStats, prev: &mut VoiceCounters) -> VoiceSnapshot {
         ring_full: now.ring_full - prev.ring_full,
         saturated: now.saturated - prev.saturated,
         delay_us: v.delay_us.load(Ordering::Relaxed),
+        profile: v.profile(),
     };
     *prev = now;
     snap
@@ -1234,6 +1253,9 @@ mod tests {
         v.process.record(120);
         v.wake.record(300);
         v.delay_us.store(11_000, Ordering::Relaxed);
+        // The stage has not published a profile yet: the CSV cell will be empty.
+        assert_eq!(v.profile(), None);
+        v.set_profile(pcphonic_dsp::voice::ProfileId::Table);
         let s = voice_snapshot(&v, &mut prev);
         assert!(
             (s.in_peak_dbfs - lin_to_db(0.5)).abs() < 1e-6,
@@ -1244,6 +1266,7 @@ mod tests {
         assert_eq!((s.concealed, s.late), (3, 2));
         assert!(s.proc_max_us >= 120 && s.wake_p99_us > 0, "{s:?}");
         assert_eq!(s.delay_us, 11_000);
+        assert_eq!(s.profile, Some(pcphonic_dsp::voice::ProfileId::Table));
         // The next interval: counters are deltas, the peak and timings start over, the delay
         // and gauges stay.
         v.concealed.fetch_add(1, Ordering::Relaxed);

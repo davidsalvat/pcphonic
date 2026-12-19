@@ -2,6 +2,8 @@
 
 use std::sync::atomic::{AtomicI64, AtomicU32, AtomicU64, Ordering};
 
+use pcphonic_dsp::voice::{AutoReason, ProfileId};
+
 const BUCKETS: usize = 5_000;
 const BUCKET_US: u64 = 100;
 
@@ -164,6 +166,38 @@ pub fn load_f32(a: &AtomicU32) -> f32 {
     f32::from_bits(a.load(Ordering::Relaxed))
 }
 
+/// Automatic profile switches kept in [`VoiceStats::auto_log`].
+pub const AUTO_LOG: usize = 16;
+
+/// One automatic profile switch: when (PC clock, ms), from which profile to which, and why.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AutoSwitch {
+    /// PC clock at the switch, ms (kept to 40 bits).
+    pub at_ms: u64,
+    pub from: ProfileId,
+    pub to: ProfileId,
+    pub reason: AutoReason,
+}
+
+impl AutoSwitch {
+    /// `at_ms` (40 bits) << 24 | from << 16 | to << 8 | reason.
+    fn pack(self) -> u64 {
+        ((self.at_ms & ((1 << 40) - 1)) << 24)
+            | (u64::from(self.from as u8) << 16)
+            | (u64::from(self.to as u8) << 8)
+            | u64::from(self.reason as u8)
+    }
+
+    fn unpack(v: u64) -> Option<Self> {
+        let byte = |shift: u32| u8::try_from((v >> shift) & 0xFF).unwrap_or(u8::MAX);
+        Some(Self {
+            at_ms: v >> 24,
+            from: ProfileId::from_u8(byte(16))?,
+            to: ProfileId::from_u8(byte(8))?,
+            reason: AutoReason::from_u8(byte(0))?,
+        })
+    }
+}
 /// What the voice stage measures (spec §3). Written only by the voice thread, read by the
 /// stats loop; all relaxed atomics. `f32` values are stored as bits ([`store_f32`],
 /// [`load_f32`]); every level is finite (floored at -120) except the two `*_1s` speech
@@ -219,6 +253,13 @@ pub struct VoiceStats {
     pub process: SmallHistogram,
     /// Frame arrival on the PC -> the stage picked it up, us.
     pub wake: Histogram,
+    /// The active voice profile: the `ProfileId` value + 1; 0 before the stage sets it.
+    pub profile: AtomicU32,
+    /// The first [`AUTO_LOG`] automatic profile switches, packed ([`AutoSwitch`]); slot `k`
+    /// is written before `auto_switches` passes `k`.
+    pub auto_log: [AtomicU64; AUTO_LOG],
+    /// Automatic profile switches so far (also those past the log).
+    pub auto_switches: AtomicU64,
 }
 
 impl Default for VoiceStats {
@@ -249,6 +290,9 @@ impl Default for VoiceStats {
             delay_us: AtomicU64::new(0),
             process: SmallHistogram::default(),
             wake: Histogram::new(),
+            profile: AtomicU32::new(0),
+            auto_log: std::array::from_fn(|_| AtomicU64::new(0)),
+            auto_switches: AtomicU64::new(0),
         }
     }
 }
@@ -265,6 +309,43 @@ impl VoiceStats {
         if peak.is_finite() && peak > 0.0 {
             self.in_peak.fetch_max(peak.to_bits(), Ordering::Relaxed);
         }
+    }
+
+    /// Publishes the active profile (voice thread).
+    pub fn set_profile(&self, id: ProfileId) {
+        self.profile
+            .store(u32::from(id as u8) + 1, Ordering::Relaxed);
+    }
+
+    /// The active profile; `None` before the stage set it.
+    pub fn profile(&self) -> Option<ProfileId> {
+        let v = self.profile.load(Ordering::Relaxed);
+        v.checked_sub(1)
+            .and_then(|p| u8::try_from(p).ok())
+            .and_then(ProfileId::from_u8)
+    }
+
+    /// Records an automatic switch (voice thread only: one writer). Kept in the log while it
+    /// has room; always counted. No allocation, no lock.
+    pub fn record_auto_switch(&self, s: AutoSwitch) {
+        let n = self.auto_switches.load(Ordering::Relaxed);
+        if let Some(slot) = usize::try_from(n).ok().and_then(|k| self.auto_log.get(k)) {
+            slot.store(s.pack(), Ordering::Relaxed);
+        }
+        // Release: a reader that sees the new count sees the slot.
+        self.auto_switches.store(n + 1, Ordering::Release);
+    }
+
+    /// The logged switches (at most [`AUTO_LOG`], oldest first) and how many there were in all.
+    /// For the stats thread (allocates).
+    pub fn auto_switch_log(&self) -> (Vec<AutoSwitch>, u64) {
+        let n = self.auto_switches.load(Ordering::Acquire);
+        let kept = usize::try_from(n).unwrap_or(usize::MAX).min(AUTO_LOG);
+        let log = self.auto_log[..kept]
+            .iter()
+            .filter_map(|a| AutoSwitch::unpack(a.load(Ordering::Relaxed)))
+            .collect();
+        (log, n)
     }
 }
 
@@ -426,5 +507,53 @@ mod tests {
     #[test]
     fn empty_histogram_is_all_zero() {
         assert_eq!(Histogram::new().take(), Percentiles::default());
+    }
+
+    #[test]
+    fn active_profile_is_none_until_set() {
+        let v = VoiceStats::default();
+        assert_eq!(v.profile(), None);
+        v.set_profile(ProfileId::Far);
+        assert_eq!(v.profile(), Some(ProfileId::Far));
+        v.set_profile(ProfileId::Ear);
+        assert_eq!(v.profile(), Some(ProfileId::Ear));
+    }
+
+    #[test]
+    fn auto_switch_log_keeps_the_first_entries_and_counts_all() {
+        let v = VoiceStats::default();
+        assert_eq!(v.auto_switch_log(), (Vec::new(), 0));
+        let sw = |k: u64| AutoSwitch {
+            at_ms: k * 1_000 + (1 << 39),
+            from: ProfileId::Far,
+            to: if k.is_multiple_of(2) {
+                ProfileId::Ear
+            } else {
+                ProfileId::Table
+            },
+            reason: AutoReason::FaceDown,
+        };
+        for k in 0..AUTO_LOG as u64 + 5 {
+            v.record_auto_switch(sw(k));
+        }
+        let (log, total) = v.auto_switch_log();
+        assert_eq!(total, AUTO_LOG as u64 + 5);
+        assert_eq!(log.len(), AUTO_LOG);
+        for (k, e) in log.iter().enumerate() {
+            assert_eq!(*e, sw(k as u64), "entry {k} round-trips");
+        }
+        // Times beyond 40 bits of ms (35 years) wrap, never corrupt the other fields.
+        let v = VoiceStats::default();
+        let big = AutoSwitch {
+            at_ms: u64::MAX,
+            ..sw(0)
+        };
+        v.record_auto_switch(big);
+        let (log, _) = v.auto_switch_log();
+        assert_eq!(log[0].at_ms, (1 << 40) - 1);
+        assert_eq!(
+            (log[0].from, log[0].to, log[0].reason),
+            (big.from, big.to, big.reason)
+        );
     }
 }

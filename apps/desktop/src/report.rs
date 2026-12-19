@@ -1,7 +1,7 @@
 //! Per-second report: console line, CSV row and the end-of-session summary.
 
-use pcphonic_dsp::voice::{ProfileId, VoiceConfig};
-use pcphonic_engine::Percentiles;
+use pcphonic_dsp::voice::{AutoReason, ProfileId, VoiceConfig};
+use pcphonic_engine::{AutoSwitch, Percentiles};
 
 /// One reporting interval (normally one second).
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -75,6 +75,8 @@ pub struct VoiceSnapshot {
     pub ring_full: u64,
     pub saturated: u64,
     pub delay_us: u64,
+    /// The active profile at the end of the interval (`None`: not published yet).
+    pub profile: Option<ProfileId>,
 }
 
 pub const CSV_HEADER: &str = "elapsed_s,connected,\
@@ -89,10 +91,10 @@ target_frames,frames_skipped_quiet,quic_rtt_us,\
 voice_in_peak_dbfs,voice_in_rms_dbfs,voice_in_clips,voice_vad,voice_gain_db,voice_deess_gr_db,\
 voice_comp_gr_db,voice_lim_gr_db,voice_out_lufs_s,voice_proc_p99_us,voice_proc_max_us,\
 voice_wake_p99_us,voice_bypassed,voice_short,voice_late,voice_concealed,voice_gap_resets,\
-voice_restarts,voice_ring_full,voice_saturated,voice_delay_us";
+voice_restarts,voice_ring_full,voice_saturated,voice_delay_us,voice_profile";
 
 /// The `voice_*` columns at the end of [`CSV_HEADER`] (empty without the voice stage).
-const VOICE_COLUMN_COUNT: usize = 21;
+const VOICE_COLUMN_COUNT: usize = 22;
 
 /// The `voice_*` cells of one row, in [`CSV_HEADER`] order. A non-finite level is empty.
 fn voice_cells(v: &VoiceSnapshot) -> [String; VOICE_COLUMN_COUNT] {
@@ -125,12 +127,53 @@ fn voice_cells(v: &VoiceSnapshot) -> [String; VOICE_COLUMN_COUNT] {
         v.ring_full.to_string(),
         v.saturated.to_string(),
         v.delay_us.to_string(),
+        v.profile
+            .map_or_else(String::new, |p| profile_name(p).to_owned()),
     ]
 }
 
-/// The session JSON's `voice` object: the chain's configuration, its worst per-second timings
-/// and its counters over the session. `null` without the voice stage (`--voice off`).
-pub fn voice_summary(rows: &[Snapshot], cfg: Option<VoiceConfig>) -> serde_json::Value {
+/// The automatic profile switches of a session, for its JSON ([`auto_timeline`]).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AutoTimeline {
+    /// The logged switches (the first [`pcphonic_engine::AUTO_LOG`]), oldest first.
+    pub switches: Vec<TimedSwitch>,
+    /// All the switches of the session, also those past the log.
+    pub total: u64,
+}
+
+/// One automatic switch, `t_s` seconds after the session's start.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TimedSwitch {
+    pub t_s: f64,
+    pub from: ProfileId,
+    pub to: ProfileId,
+    pub reason: AutoReason,
+}
+
+/// The stage's switch log as times from the session's start (`start_us`, PC clock); a switch
+/// before it counts as 0.
+pub fn auto_timeline(log: &[AutoSwitch], total: u64, start_us: u64) -> AutoTimeline {
+    let switches = log
+        .iter()
+        .map(|s| TimedSwitch {
+            t_s: s.at_ms.saturating_mul(1_000).saturating_sub(start_us) as f64 / 1e6,
+            from: s.from,
+            to: s.to,
+            reason: s.reason,
+        })
+        .collect();
+    AutoTimeline { switches, total }
+}
+
+/// The session JSON's `voice` object: the chain's configuration (`profile` is the starting
+/// profile), its worst per-second timings, its counters over the session, and under the
+/// automatic profile (`auto`, `None` when off) its switches. `null` without the voice stage
+/// (`--voice off`).
+pub fn voice_summary(
+    rows: &[Snapshot],
+    cfg: Option<VoiceConfig>,
+    auto: Option<&AutoTimeline>,
+) -> serde_json::Value {
     let Some(cfg) = cfg else {
         return serde_json::Value::Null;
     };
@@ -150,6 +193,14 @@ pub fn voice_summary(rows: &[Snapshot], cfg: Option<VoiceConfig>) -> serde_json:
         "restarts": sum(|v| v.restarts),
         "ring_full": sum(|v| v.ring_full),
         "saturated": sum(|v| v.saturated),
+        "auto": auto.is_some(),
+        "auto_switches": auto.map_or_else(Vec::new, |a| a.switches.iter().map(|s| serde_json::json!({
+            "t_s": s.t_s,
+            "from": profile_name(s.from),
+            "to": profile_name(s.to),
+            "reason": s.reason.name(),
+        })).collect()),
+        "auto_switches_total": auto.map_or(0, |a| a.total),
     })
 }
 
@@ -528,6 +579,7 @@ pub fn utc_stamp(unix_secs: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pcphonic_engine::AUTO_LOG;
 
     fn pct(p50: u64) -> Percentiles {
         Percentiles {
@@ -668,7 +720,8 @@ mod tests {
     const VOICE_COLUMNS: &str = "voice_in_peak_dbfs,voice_in_rms_dbfs,voice_in_clips,voice_vad,\
 voice_gain_db,voice_deess_gr_db,voice_comp_gr_db,voice_lim_gr_db,voice_out_lufs_s,\
 voice_proc_p99_us,voice_proc_max_us,voice_wake_p99_us,voice_bypassed,voice_short,voice_late,\
-voice_concealed,voice_gap_resets,voice_restarts,voice_ring_full,voice_saturated,voice_delay_us";
+voice_concealed,voice_gap_resets,voice_restarts,voice_ring_full,voice_saturated,voice_delay_us,\
+voice_profile";
 
     fn voice_sample() -> VoiceSnapshot {
         VoiceSnapshot {
@@ -693,6 +746,7 @@ voice_concealed,voice_gap_resets,voice_restarts,voice_ring_full,voice_saturated,
             ring_full: 10,
             saturated: 0,
             delay_us: 11_000,
+            profile: Some(ProfileId::Ear),
         }
     }
 
@@ -736,22 +790,28 @@ voice_concealed,voice_gap_resets,voice_restarts,voice_ring_full,voice_saturated,
         s.voice = Some(voice_sample());
         let row = csv_row(&s);
         assert_eq!(row.split(',').count(), CSV_HEADER.split(',').count());
-        let tail: Vec<&str> = row.rsplit(',').take(21).collect::<Vec<_>>();
+        let tail: Vec<&str> = row.rsplit(',').take(22).collect::<Vec<_>>();
         let tail: Vec<&str> = tail.into_iter().rev().collect();
         assert_eq!(
             tail,
             [
                 "-6.50", "-38.25", "3", "0.875", "14.50", "1.25", "2.50", "0.50", "-18.50", "150",
-                "410", "300", "4", "5", "6", "7", "8", "9", "10", "0", "11000"
+                "410", "300", "4", "5", "6", "7", "8", "9", "10", "0", "11000", "ear"
             ]
         );
+        // A profile not published yet is an empty cell.
+        s.voice = Some(VoiceSnapshot {
+            profile: None,
+            ..voice_sample()
+        });
+        assert_eq!(cell(&csv_row(&s), "voice_profile"), "");
     }
 
     #[test]
     fn voice_columns_empty_without_voice() {
         let row = csv_row(&sample());
         assert_eq!(row.split(',').count(), CSV_HEADER.split(',').count());
-        assert!(row.rsplit(',').take(21).all(str::is_empty), "{row}");
+        assert!(row.rsplit(',').take(22).all(str::is_empty), "{row}");
         assert_eq!(
             cell(&row, "quic_rtt_us"),
             "",
@@ -796,7 +856,7 @@ voice_concealed,voice_gap_resets,voice_restarts,voice_ring_full,voice_saturated,
         }
         // A row without the stage (before it started) is ignored.
         rows.push(sample());
-        let v = voice_summary(&rows, Some(cfg));
+        let v = voice_summary(&rows, Some(cfg), None);
         assert_eq!(v["profile"], "table");
         assert_eq!(v["less_delay"], true);
         assert_eq!(v["delay_us"], 1_000);
@@ -810,8 +870,50 @@ voice_concealed,voice_gap_resets,voice_restarts,voice_ring_full,voice_saturated,
         assert_eq!(v["ring_full"], 100);
         assert_eq!(v["saturated"], 0);
         let keys: Vec<&String> = v.as_object().unwrap().keys().collect();
-        assert_eq!(keys.len(), 12, "{keys:?}");
-        assert!(voice_summary(&rows, None).is_null(), "--voice off");
+        assert_eq!(keys.len(), 15, "{keys:?}");
+        assert_eq!(v["auto"], false);
+        assert_eq!(v["auto_switches"], serde_json::json!([]));
+        assert_eq!(v["auto_switches_total"], 0);
+        assert!(voice_summary(&rows, None, None).is_null(), "--voice off");
+    }
+
+    /// Under auto the JSON keeps the starting profile and the switches: time from the session's
+    /// start, from, to and why, at most `AUTO_LOG` of them, plus how many there were in all.
+    #[test]
+    fn voice_summary_records_the_auto_switches() {
+        let cfg = VoiceConfig {
+            profile: ProfileId::Hand,
+            less_delay: false,
+            denoise: true,
+        };
+        let start_us = 5_000_000;
+        let log: Vec<AutoSwitch> = (0..AUTO_LOG as u64)
+            .map(|k| AutoSwitch {
+                at_ms: 5_000 + 2_500 * (k + 1),
+                from: if k == 0 {
+                    ProfileId::Hand
+                } else {
+                    ProfileId::Table
+                },
+                to: ProfileId::Table,
+                reason: AutoReason::FaceDown,
+            })
+            .collect();
+        let t = auto_timeline(&log, AUTO_LOG as u64 + 4, start_us);
+        let v = voice_summary(&[sample()], Some(cfg), Some(&t));
+        assert_eq!(v["profile"], "hand", "the starting profile");
+        assert_eq!(v["auto"], true);
+        assert_eq!(v["auto_switches_total"], AUTO_LOG + 4);
+        let sw = v["auto_switches"].as_array().unwrap();
+        assert_eq!(sw.len(), AUTO_LOG, "capped");
+        assert_eq!(
+            sw[0],
+            serde_json::json!({"t_s": 2.5, "from": "hand", "to": "table", "reason": "face_down"})
+        );
+        assert_eq!(sw[AUTO_LOG - 1]["t_s"], 2.5 * AUTO_LOG as f64);
+        // A switch logged before the session's start (another clock) never goes negative.
+        let early = auto_timeline(&log[..1], 1, 60_000_000);
+        assert_eq!(early.switches[0].t_s, 0.0);
     }
     #[test]
     fn summary_reports_the_adaptive_target() {
