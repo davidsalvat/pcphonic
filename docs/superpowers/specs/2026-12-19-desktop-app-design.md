@@ -144,29 +144,52 @@ ui/                   Svelte 5 + TypeScript + Vite, built into apps/pc
 
 ## 7. The figure
 
-- One SVG, continuous-line style (single stroke look, round caps, 2.5 px), colour `#C9D6E3` on
-  the background; the phone is the orange accent; green sound waves when voice is detected.
-- **Poses**: ear, hand, table, pocket, far. A pose change morphs over ~400 ms (ease-out). The
-  body pose comes from the **voice profile state** (the same one the chain uses), so drawing and
-  sound never disagree. "Pocket" is not a voice profile: the PC's auto logic exposes it as a
-  display-only *situation* (proximity near + moving + muffled voice, the same condition the
-  pocket fix uses to refuse Ear) alongside the profile it picked; the figure shows the pocket
-  pose while the chain keeps its own profile.
-- **Reference frame**: roll and pitch are taken against gravity (absolute; they never drift).
-  Yaw has no fixed heading in the game rotation vector, so it is **relative**: re-zeroed when the
-  window opens and at every pose change, and shown only as a mild width foreshortening clamped
-  to ±45°. With the "no yaw" flag, yaw is 0.
-- **Live phone**: the drawn phone's in-plane rotation (roll) follows the real one, and pitch
-  shrinks the rectangle's height (a phone tilted flat becomes a thin bar). Live tilt applies in
-  the **hand** and **ear** poses. In table, pocket and far the phone is drawn in the pose's fixed
-  place, and only the motion shake applies. The forearm and hand follow the
-  phone through a 2-bone inverse kinematics (upper arm, forearm) within comfortable limits.
-  Motion energy adds a subtle shake to the phone (capped). Rendering at the display refresh with
-  interpolation between samples so 30 Hz looks smooth.
-- When the Pose stream is unavailable (older phone, window just opened): the figure shows the
-  pose only, without live tilt. Nothing breaks.
-- `prefers-reduced-motion`: no shake, instant pose changes.
-- Artwork is in code (SVG paths in a Svelte component), drawn by us. No stock art.
+Settled with the user through mockups v1-v6 (visual companion). The SVG line drawing of the first
+draft is replaced.
+
+- **Technique**: a rigged 3D person (CC0 humanoid and animations, Quaternius Universal Animation
+  Library) rendered as line art: flat fills plus an edge pass (outlines from depth, folds from
+  normals) in the `--figure` colour. The phone is the orange accent. Three.js in the webview.
+- **Framing**: three-quarter back view, seated at a desk in front of a computer, face without
+  features. The drawing fills the window; text sits over it.
+- **The person is shown only while a hand is on the phone** (hand, ear, pocket). On the table or
+  far, the person is removed (otherwise it reads as watching the user):
+  - **table**: the desk, the computer and the phone on it, no person;
+  - **far**: the phone alone on a neutral side table, **no computer**. "Away from you" is
+    inferred from posture (lying still) plus a weak voice; the app never claims a room.
+- **Transitions are human motion, not fades**: sit, stand, reach, put down, pick up, pocket.
+  The only cross-fade is the change to or from the far scene (no person there to move).
+- **Phone fidelity (non-negotiable)**: the drawn phone has the real phone's size (model table on
+  the PC; fallback from the phone's physical screen size) and the sensor's orientation applied
+  as-is, with no smoothing or clamping. Samples arrive at about 30 Hz; the drawing predicts
+  between them, and the phone also sends its motion energy so shakes the samples miss still
+  show. The body adapts to the phone, never the other way round.
+- **Collisions**: the phone never enters the body. Per-bone capsules are fitted to the mesh; the
+  phone is pushed out along the contact normal and keeps its orientation (at the ear it rests on
+  the head, neither inside it nor floating).
+- **Joint limits and natural posture**: wrist flexion and extension about 70 degrees, radial and
+  ulnar deviation about 25, forearm pronation and supination about 85 each way, elbow 0-150,
+  shoulder within a comfort cone. The elbow swivel and the grip are chosen by a cost (joint
+  strain, elbow low and outside the torso, continuity with the previous frame).
+- **Body size**: an optional "Tu altura" in Ajustes (stored on this PC only) scales the person
+  with standard proportions. Measuring ear or waist height from the phone is not reliable (no
+  barometer, integration drift); a later refinement may average repeated desk-to-ear lifts.
+- **Defects seen in the mockups that the app must not have** (acceptance checks):
+  1. *Unnatural grip*: fingers straight across the phone. The hand wraps the long edges: palm on
+     the back, fingers curled on one edge, thumb on the other; a grip library with per-finger
+     curl to the phone's edges.
+  2. *Pocket*: the phone floated by the hip. It sits inside a front trouser pocket, mostly
+     hidden with its top edge showing, and moves with the thigh.
+  3. *Limb jitter at pose changes*: animation cross-fades fight the per-frame IK, and the
+     discrete grip and elbow search switches between solutions. The grip and elbow swivel are
+     chosen once per reach and then followed continuously (damped springs); IK weight blends in
+     joint space; no discrete switch mid-motion.
+  4. *Elbow and shoulder dislocating between desk and ear or hand*: straight-line interpolation
+     of the phone position drives the arm through impossible poses. Reaches follow authored key
+     poses (desk, lift, ear or hand, and back) interpolated in joint space with shoulder limits;
+     IK only does the final fit to the live phone.
+- `prefers-reduced-motion`: instant changes, no shake.
+- When the Pose stream is unavailable: the pose only, without live tilt.
 
 ## 8. Visual identity (v1, dark)
 
@@ -186,7 +209,15 @@ ui/                   Svelte 5 + TypeScript + Vite, built into apps/pc
 | `--figure` | `#C9D6E3` | The line drawing |
 
 Contrast: all text pairs meet WCAG AA (4.5:1) on `--bg` and `--bg-raised`; checked in a test.
-Font: Segoe UI Variable (Windows system font), weights 400/600.
+Fonts (OFL, bundled): Instrument Serif for the position title and headings, Instrument Sans for
+the rest. No cards, pills or icon rail: the drawing fills the window, settings are a plain page
+with hairline rules, and a faint paper grain covers the surface.
+
+**UI rules from the user, for the whole program**: never write what the visuals already show
+(four bars need no "very good connection"); avoid the generic AI-app look. Connection: every
+route (wifi, cable, Bluetooth) can be up at once; the active one shows as its icon and bars and
+the rest fold out below; switching is automatic and must not click or drop audio (transport
+work, a later phase).
 
 ## 9. Copy
 
