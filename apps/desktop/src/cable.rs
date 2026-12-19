@@ -3,6 +3,12 @@
 //! tethered interface a high metric (9000, IPv4 and IPv6). Windows keeps the setting for that
 //! adapter.
 //!
+//! Which adapter is the phone's follows the route rule (`netif::is_phone_tether`): an RNDIS
+//! adapter always is; an NCM one (the driver also runs USB-C docks' network ports) only when the
+//! phone is its gateway. This command runs on its own, with no phone streaming to it, so it
+//! cannot see the phone's address: the running app's cable warning names the adapter it saw
+//! (`--interface`), and without one an NCM adapter is never guessed.
+//!
 //! Changing an interface metric needs admin rights, so a normal process relaunches itself
 //! through `ShellExecuteExW` with the `runas` verb (one UAC prompt) as `cable protect
 //! --elevated` and waits for it. The elevated copy changes the metric and prints what it did.
@@ -18,15 +24,64 @@ use crate::netif::{self, NetIf};
 /// 5–100 for real links), so a wifi or Ethernet default route always wins.
 pub const TETHER_METRIC: u32 = 9000;
 
-/// Arguments of the elevated relaunch.
-pub const ELEVATED_ARGS: &str = "cable protect --elevated";
+/// The elevated relaunch's arguments for `interface` (the one the user named, if any).
+pub fn elevated_args(interface: Option<u32>) -> String {
+    match interface {
+        Some(i) => format!("cable protect --elevated --interface {i}"),
+        None => "cable protect --elevated".to_owned(),
+    }
+}
+
+/// The command that protects tethering adapter `interface` (an OS interface number, not
+/// personal data), as the running app's cable warning prints it.
+pub fn protect_command(interface: u32) -> String {
+    format!("pcphonic-desktop cable protect --interface {interface}")
+}
 
 const NO_CABLE: &str = "No phone cable connection found. Plug the phone in with a USB cable, turn \
 on USB tethering on the phone, and try again.";
 
-/// The tethered phone's interface (the first one, if several phones are plugged in).
-pub fn pick_tether(ifs: &[NetIf]) -> Option<&NetIf> {
-    ifs.iter().find(|i| netif::is_tether(i))
+const UNSURE: &str = "A USB network connection was found, but it may be a dock or adapter rather \
+than the phone. Start PCphonic (`pcphonic-desktop run`) with the phone plugged in and streaming: \
+if the phone's cable carries this PC's internet, it prints the exact `cable protect` command for \
+that connection.";
+
+/// Why no adapter was picked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoTether {
+    /// No USB tethering adapter (or not the one named).
+    NotFound,
+    /// Only NCM adapters, which may be a dock's: the phone's address is needed to tell.
+    Unsure,
+}
+
+impl NoTether {
+    fn message(self) -> &'static str {
+        match self {
+            Self::NotFound => NO_CABLE,
+            Self::Unsure => UNSURE,
+        }
+    }
+}
+
+/// The tethered phone's interface: the one numbered `interface` if it is a USB tethering
+/// adapter with a home-network gateway (the running app saw the phone as its gateway);
+/// otherwise the first adapter that is a phone without knowing its address (RNDIS).
+pub fn pick_tether(ifs: &[NetIf], interface: Option<u32>) -> Result<&NetIf, NoTether> {
+    if let Some(index) = interface {
+        return ifs
+            .iter()
+            .find(|i| i.index == index && netif::is_tether(i))
+            .ok_or(NoTether::NotFound);
+    }
+    if let Some(i) = ifs.iter().find(|i| netif::is_phone_tether(i, None)) {
+        return Ok(i);
+    }
+    if ifs.iter().any(netif::is_tether) {
+        Err(NoTether::Unsure)
+    } else {
+        Err(NoTether::NotFound)
+    }
 }
 
 /// `s` as a NUL-terminated UTF-16 string for Win32.
@@ -35,26 +90,26 @@ fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-/// `cable protect` (with `elevated` set by the relaunched copy).
-pub fn protect(elevated: bool) -> anyhow::Result<()> {
+/// `cable protect` (with `elevated` set by the relaunched copy) on `interface`, if named.
+pub fn protect(elevated: bool, interface: Option<u32>) -> anyhow::Result<()> {
     if elevated {
         // The elevated copy runs in its own console window, which closes when it exits: show
         // the outcome, success or not, and wait before closing. (`apply` checks the cable.)
-        let result = apply();
+        let result = apply(interface);
         if let Err(e) = &result {
             println!("{e:#}");
         }
         win::pause_before_closing();
         return result;
     }
-    if pick_tether(&netif::list()).is_none() {
-        anyhow::bail!(NO_CABLE);
+    if let Err(why) = pick_tether(&netif::list(), interface) {
+        anyhow::bail!(why.message());
     }
     if win::is_elevated() {
-        return apply();
+        return apply(interface);
     }
     println!("Windows will ask for permission to change a network setting.");
-    let code = win::relaunch_elevated(ELEVATED_ARGS)?;
+    let code = win::relaunch_elevated(&elevated_args(interface))?;
     if code == 0 {
         println!("Done: Windows will not use the phone's cable for this PC's internet.");
         Ok(())
@@ -64,10 +119,11 @@ pub fn protect(elevated: bool) -> anyhow::Result<()> {
 }
 
 /// The elevated part: the metric on both IP versions of the tethered interface.
-fn apply() -> anyhow::Result<()> {
+fn apply(interface: Option<u32>) -> anyhow::Result<()> {
     let ifs = netif::list();
-    let Some(tether) = pick_tether(&ifs) else {
-        anyhow::bail!(NO_CABLE);
+    let tether = match pick_tether(&ifs, interface) {
+        Ok(t) => t,
+        Err(why) => anyhow::bail!(why.message()),
     };
     let mut changed = 0;
     for family in [win::Family::V4, win::Family::V6] {
@@ -285,29 +341,98 @@ mod tests {
         }
     }
 
+    const RNDIS: &str = "Remote NDIS based Internet Sharing Device";
+    const NCM: &str = "UsbNcm Host Device";
+
+    fn ncm(index: u32) -> NetIf {
+        NetIf {
+            index,
+            gateways: vec!["192.168.1.1".parse().unwrap()],
+            ..netif(NCM, true)
+        }
+    }
+
     #[test]
     fn picks_the_tethered_interface_only() {
         let wifi = netif("Intel(R) Wi-Fi 6", true);
-        let tether = netif("Remote NDIS based Internet Sharing Device", true);
-        assert_eq!(pick_tether(&[wifi.clone(), tether.clone()]), Some(&tether));
-        assert_eq!(pick_tether(&[wifi]), None);
+        let tether = netif(RNDIS, true);
         assert_eq!(
-            pick_tether(&[netif("Remote NDIS based Internet Sharing Device", false)]),
-            None
+            pick_tether(&[wifi.clone(), tether.clone()], None),
+            Ok(&tether)
         );
+        assert_eq!(pick_tether(&[wifi], None), Err(NoTether::NotFound));
+        assert_eq!(
+            pick_tether(&[netif(RNDIS, false)], None),
+            Err(NoTether::NotFound)
+        );
+    }
+
+    /// Review follow-up: Windows' NCM driver also runs USB-C docks' network ports, and with no
+    /// phone streaming nothing tells a phone's NCM tethering from a dock (the route rule needs
+    /// the phone's address as the link's gateway). So an NCM adapter is never picked on its
+    /// description alone: an RNDIS one still is (only phones present it).
+    #[test]
+    fn an_ncm_adapter_alone_is_not_picked_without_the_running_app() {
+        assert_eq!(pick_tether(&[ncm(12)], None), Err(NoTether::Unsure));
+        let rndis = NetIf {
+            index: 14,
+            ..netif(RNDIS, true)
+        };
+        assert_eq!(pick_tether(&[ncm(12), rndis.clone()], None), Ok(&rndis));
+    }
+
+    /// The running app names the adapter it saw carrying the PC's internet from the phone (the
+    /// phone was its gateway): `--interface` picks exactly that one, if it is still a USB
+    /// tethering adapter with a home-network gateway.
+    #[test]
+    fn the_named_interface_is_picked_only_if_it_is_a_usb_tether() {
+        let wifi = NetIf {
+            index: 3,
+            ..netif("Intel(R) Wi-Fi 6", true)
+        };
+        let ifs = [wifi, ncm(12), ncm(15)];
+        assert_eq!(pick_tether(&ifs, Some(15)), Ok(&ifs[2]));
+        assert_eq!(pick_tether(&ifs, Some(12)), Ok(&ifs[1]));
+        assert_eq!(pick_tether(&ifs, Some(3)), Err(NoTether::NotFound), "wifi");
+        assert_eq!(pick_tether(&ifs, Some(99)), Err(NoTether::NotFound), "gone");
+        let public = NetIf {
+            index: 20,
+            ..netif(NCM, false)
+        };
+        assert_eq!(pick_tether(&[public], Some(20)), Err(NoTether::NotFound));
+    }
+
+    fn parse_protect(line: &str) -> (bool, Option<u32>) {
+        use clap::Parser as _;
+        let mut words = line.split(' ');
+        assert_eq!(words.next(), Some("pcphonic-desktop"));
+        let args = std::iter::once("pcphonic-desktop").chain(words);
+        let cli = crate::cli::Cli::try_parse_from(args).unwrap();
+        let crate::cli::Command::Cable {
+            action:
+                crate::cli::CableCommand::Protect {
+                    elevated,
+                    interface,
+                },
+        } = cli.command
+        else {
+            panic!("cable protect expected")
+        };
+        (elevated, interface)
     }
 
     #[test]
     fn relaunch_arguments_are_the_hidden_elevated_command() {
-        use clap::Parser as _;
-        let args = std::iter::once("pcphonic-desktop").chain(ELEVATED_ARGS.split(' '));
-        let cli = crate::cli::Cli::try_parse_from(args).unwrap();
-        assert!(matches!(
-            cli.command,
-            crate::cli::Command::Cable {
-                action: crate::cli::CableCommand::Protect { elevated: true }
-            }
-        ));
+        for interface in [None, Some(15)] {
+            let line = format!("pcphonic-desktop {}", elevated_args(interface));
+            assert_eq!(parse_protect(&line), (true, interface), "{line}");
+        }
+    }
+
+    /// The cable warning's command names the adapter, so `cable protect` needs no guess.
+    #[test]
+    fn the_warning_command_names_the_interface() {
+        assert_eq!(parse_protect(&protect_command(15)), (false, Some(15)));
     }
 
     #[cfg(windows)]
