@@ -7,8 +7,14 @@ Scope: design only. Implementation is wave 3, after the own-driver research
 and speaker mode (sibling session). No product code, no proto change, nothing captured or injected on any PC.
 
 Rulings in this document are marked **Ruling:** (my calls, open to correction). Decisions only the user can make are
-marked **Decision D1–D5** and collected in §12. Facts about platform APIs are cited in §14; where a source was thin
-or anecdotal it says so, and the item becomes a spike (§11, stage G0) rather than an assumption.
+marked **Decision D1–D9** and collected in §12 (there is no decision "D7": that name belongs to the phase-3 wifi
+clumping finding, cited as [D7]). Facts about platform APIs are cited in §18; where a source was thin or anecdotal it
+says so, and the item becomes a spike (§11, stage G0) rather than an assumption.
+
+**Revision 2 (2026-12-19, user request):** adds two more receivers of the same stream — **TVs** (§14) and **cars:
+Android Auto and Android Automotive** (§15) — a catalogue of **latency tricks** (§16) and the **"do nothing" setup**
+(§17). The user's words: lowest possible latency on both, every trick including unusual ones, and for the user it must
+feel natural: ideally nothing to do, otherwise ultra-basic instructions.
 
 ---
 
@@ -298,6 +304,23 @@ default device | application session id. Owned by the speaker-mode spec; listed 
 | Input: phone → PC → injected | 6 ms | 15 ms | plus the gamepad's own Bluetooth link to the phone, 4–8 ms |
 | **Press → visible result** | **~45 ms + one game frame** | **≤ 90 ms** | what the player feels |
 
+**Per receiver** (image, glass to glass, home network, p50 target / realistic p95; "TV lag" is the panel's own
+processing, which PCphonic only controls through game mode, §16):
+
+| Receiver | Network + decode + display | TV / head-unit lag | Image total | Source of the extra |
+|---|---|---|---|---|
+| Phone (above) | as above | — | ~30 / 65 ms | — |
+| Android TV / Google TV / Fire TV app, TV in game mode (ALLM) | ~25 / 55 ms (TV SoC decoders are slower than phones) | +10–20 ms | **~40 / 75 ms** | panel |
+| Same, TV not in game mode | same | +40–120 ms | ~80 / 170 ms | motion smoothing, noise reduction |
+| Dongle on Ethernet (Google TV Streamer, Shield) | −3–10 ms network | as above | ~35 / 65 ms | — |
+| Samsung/LG web receiver (§14.2) | unknown: +1–3 frames if the platform decoder buffers | as above | ~60–120 ms, to measure | platform media pipeline |
+| Miracast / Windows "Proyectar" (§14.4) | not ours | — | ~70–120 ms reported [S24] | whole-desktop encode, receiver buffer |
+| Android Auto, parked (§15.2) | phone path, then Android Auto re-encodes for the car | +60–150 ms (estimate, DESIGN §13) | **~100–180 ms** | second encode/decode, 30 fps when idle [S25] |
+| Android Automotive car (§15.3), parked, on home wifi | like a TV app | car screen ~0–10 ms | ~40 / 80 ms | car SoC |
+
+Input never goes through the TV or the car: it stays phone → PC (or car touch → phone → PC for Android Auto), so the
+input row above is unchanged for every receiver.
+
 Cable (USB tethering) roughly halves the network rows. Away from home (relay/4G): +30–80 ms (DESIGN §13); playable for
 slow games only, and heavy on mobile data — warned in plain words.
 
@@ -409,6 +432,10 @@ does not: game streaming is foreground only). `/review-permissions` checks it.
 | **G3 Play on the phone** | G1 + G2 together; touch as clicks; on-screen controller over the image | G1, G2 | 30 min session without stuck input or focus leaks (scripted focus-change tests) |
 | **G4 Keyboard and mouse** | `Input` module, foreground guard, blocked combos | G3 | security review passes; red-team list of §6.4 replayed |
 | **G5 Hard games** | Approach C virtual display for exclusive fullscreen | own driver | named games that failed in G0 work |
+| **TV1 TV as the screen** (parallel to G3) | Android TV / Google TV / Fire TV app; TV pairing by QR (§14.5); phone becomes the controller; minimal post-processing (ALLM); launch from the phone via Cast Connect where available | G2 | §8 TV row met on one Google TV and one Fire TV; no step beyond install + one scan |
+| **CAR1 Parked play on Android Auto** (after G3) | The phone app declared in the Games parked category; stops and goes silent when the car moves | G3, D9; phone on Android 15+ | Play review passes; image and touch work parked; blocked on moving, audio stops |
+| **TV2 Web TVs** (after G5, only if D6 says so) | Samsung (Tizen WASM player) and/or LG (webOS) packaged apps | TV1, G0-style spike per platform | measured ≤ 120 ms on one model per brand |
+| **CAR2 Android Automotive** (with G6) | Same TV app as a Games/Video parked app on cars with Google built in | TV1, away-from-home relay if not on home wifi | parked play on one AAOS car or the emulator |
 | **G6 Later ideas** | Away from home (with D4), several controllers (local co-op), per-game controller layouts | relay work | — |
 
 G1 is useful alone (and is what DESIGN §13 phase 7 already planned); if D1 says "controller only", the roadmap stops
@@ -427,6 +454,17 @@ there.
    away from home at first; input away from home only if the PC owner turns it on per phone.
 5. **D5 — Keyboard and mouse at all.** Ship keyboard/mouse (G4), or gamepad + touch only? It is the riskiest piece
    (focus leaks, UIPI, anti-cheat flags injected input). Proposal: ship it last, admin-only, off by default.
+6. **D6 — Which TVs.** Android TV / Google TV / Fire TV only (one app, same engine, covers most smart TVs sold with
+   those systems and every cheap dongle), or also packaged apps for Samsung (Tizen) and LG (webOS), which are separate
+   code bases, separate store reviews and an unproven latency? Proposal: Android-based TVs only; for other TVs, say
+   "conecta un Chromecast con Google TV o un Fire TV Stick" and revisit after measuring one Samsung and one LG (TV2).
+7. **D8 — Adding a TV.** Is scanning the TV's code with an **administrator** phone enough, or must someone also accept
+   on the PC? Proposal: admin phone scan + a notification on the PC ("Se ha añadido la tele del salón · Quitar"), no
+   blocking prompt; a normal phone cannot add a TV.
+8. **D9 — Cars.** (a) Build parked play on Android Auto (needs a phone with Android 15 or newer, the Play review of a
+   game-streaming app in the car Games category is uncertain, and the image is ~100–180 ms behind)? (b) Offer the PC's
+   sound as a car media app while driving (allowed, but of limited use)? Proposal: (a) yes, after G3, as an extra;
+   (b) only if speaker mode wants it; never video while moving (not allowed, and we would not want it).
 
 ## 13. Risks
 
@@ -443,7 +481,174 @@ there.
 | Thermal/battery on the phone during long sessions | Throttling, drops | Thermal API lowers fps/resolution; "save battery" 30 fps |
 | Licensing of encoder paths | — | MF is part of Windows; vendor SDK licences reviewed before a direct NVENC path |
 
-## 14. Sources (checked 2026-12-19)
+## 14. The TV as the screen
+
+The PC still runs the game, the **phone stays the controller** (gamepad paired to the phone, on-screen controller,
+touch), and the **TV only shows the image and plays the sound** of the one shared application. Same single-window rule,
+same permissions (§6): the TV is a display, never an input source.
+
+### 14.1 Android TV / Google TV / Fire TV app (recommended, TV1)
+- A third build of the same Android shell (leanback launcher entry, D-pad navigable, no touch) with the **same Rust
+  engine**: QUIC, Video, Speaker; no Mic, no input modules. Fire OS is Android without Google Play services, so the app
+  must not depend on them (Cast Connect is optional, §17).
+- Decode with `AMediaCodec` into a `SurfaceView` exactly as on the phone; ask the TV for game mode with
+  `Window.setPreferMinimalPostProcessing(true)` (Android 11+). Over HDMI this makes the player send **ALLM** and the
+  **Game content type**; `Display.isMinimalPostProcessingSupported()` says whether the TV supports either [S18].
+- Match the TV's refresh to the stream (`Surface.setFrameRate(60)`) so frames are not held for a 50 Hz panel; only at
+  session start (a mode switch blanks HDMI for 1–2 s).
+- **Builds:** many TV SoCs and older Fire TV Sticks run 32-bit Android; the engine must also build for
+  `armeabi-v7a` (today `build-rust.ps1` targets arm64-v8a only).
+- Covers: TVs running Google TV/Android TV (Sony, TCL, Hisense, Philips…), every Chromecast with Google TV / Google TV
+  Streamer, Nvidia Shield, Fire TV sticks and Fire TV-based TVs.
+
+### 14.2 Web receiver for other TVs (Samsung Tizen, LG webOS) — later, D6
+- There is no single "TV browser" path: each brand needs its own packaged app and store review.
+- **Samsung:** Samsung documents MSE/EME for web apps, and a Samsung-specific **Tizen WASM Player** that accepts
+  encoded elementary-stream packets and decodes them in the TV's media pipeline [S19]. That packet-level API is the
+  only promising low-latency path found; WebCodecs support on Tizen was not documented anywhere we found.
+- **LG:** webOS TV 24 uses Chromium 108, webOS 23 Chromium 94 [S20]. WebCodecs and WebTransport exist in those Chromium
+  versions on desktop, but LG documents neither for TV apps; WebRTC is reported as partner-only or unreliable in web
+  apps [S21]. Unproven.
+- **Transport idea (unusual, to verify):** a browser cannot speak our QUIC with pinned certificates directly, but
+  WebTransport's `serverCertificateHashes` option pins a server certificate by hash, which matches our fingerprint-in-
+  the-QR trust model. Only worth a spike if D6 includes these TVs.
+- MSE-based playback buffers by design (hundreds of ms) and is rejected for games.
+
+### 14.3 Google Cast custom receiver — rejected
+The Cast Web Receiver SDK is built around DASH/HLS/Smooth Streaming media playback [S22]; nothing documents a
+low-latency interactive path, the receiver page must be hosted online (an online piece that is not the blind relay,
+against principle 5), and every Cast device that can run a fast decoder today is a Google TV device, which TV1 already
+covers. **Ruling:** no custom Cast receiver. Cast is used only to **launch** the TV app (Cast Connect, §17).
+
+### 14.4 Miracast / Windows "Proyectar" (Win + K) — zero-install fallback, outside PCphonic
+- Built into Windows and into most TVs; nothing to install. But it shows **the whole desktop** (breaks the
+  single-window promise) and measured latency is roughly 70–120 ms, with no maximum in the certification [S24].
+- **When acceptable:** to watch someone play, slow or turn-based games, or the TV has no app store PCphonic supports.
+- **Ruling:** PCphonic does not drive Miracast. When no TV app is found, the phone may show one hint, with the privacy
+  warning: "Sin instalar nada: en el PC pulsa Windows + K y elige tu tele. Ojo: se verá todo el escritorio, no solo el
+  juego." (Unusual combination for later: project the private virtual display of approach C over Miracast, which
+  would keep the single-window promise. Not planned.)
+- If the TV is next to the PC, an **HDMI cable** beats everything; the TV flow says so when the PC reports an HDMI
+  display that is a TV (name from EDID, not shown in logs).
+
+### 14.5 Adding a TV without typing (TV pairing)
+The TV has no camera, so the trust runs the other way round from phone pairing, with the same ingredients
+(certificate fingerprint + single-use token):
+1. The TV app, on first open, creates its own key and shows a **QR** with its fingerprint, a single-use token (valid
+   5 minutes) and its local addresses: "Escanea este código con PCphonic en tu móvil."
+2. An **administrator** phone scans it (Google code scanner, no camera permission) and **introduces** the TV to the PC
+   over the existing trusted connection: `TvIntroduce { tv_fingerprint, token, addresses }` (flag for
+   `/review-protocol` and `/review-security`).
+3. The PC connects to the TV, both pin each other, the TV checks the token (single use), and the PC stores the TV with
+   role **screen**. Notification on the PC (D8).
+4. The TV now trusts only that PC; "Olvidar esta tele" on the PC, or "Olvidar este PC" on the TV, revokes.
+
+**Threat model of a TV in a shared space** (living room, shared flat, hotel, office):
+
+| Threat | Mitigation |
+|---|---|
+| Anyone with the TV remote opens PCphonic on the TV and starts watching a game | The TV **cannot start or request** a session; only a phone (with view permission for that game) or the PC sends video to a TV. The TV app idle screen shows only "Elige «Ver en la tele» en tu móvil." |
+| Someone photographs the TV's QR and pairs their own phone or PC | The token is single-use and expires in 5 min; only an admin phone of the PC can introduce it; the PC notifies; a TV paired to a PC shows no QR until "Olvidar" |
+| A hostile TV app / a TV on a hotel network | The TV only receives the shared game's image and sound, which the user chose to show on it; it never gets input, the PC's addresses beyond the session, or other games' names. The PC shows the TV's name in the banner (§6.3) |
+| Stream left on after the player leaves | The session ends when the controlling phone disconnects for 30 s; the TV returns to its idle screen |
+| Logs on the TV | Same rules as phone and PC: no names, addresses or tokens |
+
+### 14.6 Session with a TV
+- On the phone: "Jugar en el móvil" gains a choice **"En la tele del salón"** when a paired TV is on the network.
+- The PC sends Video + Speaker **directly to the TV** (its own QUIC connection, not through the phone); the phone
+  keeps its connection to the PC for input and control, shows the on-screen controller or "Mando conectado", and dims
+  its screen (battery).
+- Protocol (flag): a device **role** in `Hello` (phone | screen | car), a `PlayRequest` target (this phone | a TV id),
+  and a `VideoOffer` from the TV listing its decoder limits (the TV's own, not the phone's).
+
+## 15. Cars: Android Auto and Android Automotive
+
+### 15.1 What Google allows (checked 2026-12-19)
+- Apps for use **while driving** are limited to Google's categories (media, navigation, messaging, points of interest,
+  weather and similar) built from the **Car App Library templates** or the media framework; the car's system draws the
+  UI, and no custom drawing is possible except a navigation app's map surface.
+- **Parked categories:** **Video** (Android Automotive only), **Games** (Android Auto and Android Automotive) and
+  **Browsers** (Android Automotive only) [S14]. Parked apps are **blocked by the system while the car moves**; a game
+  must stop its audio when driving starts and not let it resume while moving [S15]. Video apps must pause when driving
+  restrictions are active; audio-while-driving for video apps is limited to early-access partners [S16].
+- The **Games** category reached general availability in September 2026; games declare `android:appCategory="game"`,
+  are reviewed against the car app quality guidelines, and on Android Auto need **a phone with Android 15 or newer**
+  [S15][S17].
+
+### 15.2 Android Auto (the phone projects onto the car screen)
+- **While driving: no image at all** — not allowed, and PCphonic would not want it. What is allowed and possibly useful:
+  the PC's sound (or one app's sound) as a **media app** (MediaSession/MediaBrowserService, controls drawn by the car).
+  Value is low; D9 (b).
+- **While parked:** PCphonic's phone app declared as a **Games parked app** is the honest path: the game image is the
+  phone app's own activity shown on the car screen; touches on the car screen reach the app; the gamepad paired to the
+  phone keeps working. Android Auto re-encodes what the phone shows for the car, so the image runs ~100–180 ms behind
+  (estimate; head units also drop to 30 fps when idle [S25]). Good for slow games while waiting in the car, not for
+  action games. Wired Android Auto beats wireless.
+- **Risk:** Play's car review of a game-*streaming* client in the Games category is uncertain; we find out only by
+  submitting. Phones below Android 15 do not get it.
+- This **replaces** DESIGN §13's experimental "navigation map surface" idea, which needed sideloading and Android Auto
+  developer mode (against principle 3): with the Games category generally available, the sanctioned path exists.
+- Impossible or excluded: video or game image while moving; custom UI while driving; installing anything on the car
+  itself; sideloading for users.
+
+### 15.3 Android Automotive (cars with Google built in)
+- The app runs **on the car**, so the TV app (§14.1) can be published as a Games/Video parked app for cars: it decodes
+  our stream directly with no second encode, so latency is like a TV (~40–80 ms) — the best car option.
+- The car must reach the PC: on home wifi (car in the garage) it is local; elsewhere it needs the away-from-home relay
+  (DESIGN §13) and mobile data. Blocked while moving like every parked app.
+
+### 15.4 Copy (Spanish)
+- Car screen, parked: "Elige el juego en tu móvil." · when the car moves: "Seguimos cuando pares el coche." (the system
+  blocks the activity; this text is what shows on our side, image and sound stop).
+- Phone, phone below Android 15: "Para jugar en la pantalla del coche hace falta un móvil más nuevo."
+
+## 16. Latency: every trick
+
+Gains are per stage, not additive guarantees; "G0" means the number is to be measured in the spike before it is
+relied on.
+
+| # | Trick | Where | Expected gain | Cost | Risk / note |
+|---|---|---|---|---|---|
+| 1 | **Fix wifi clumping [D7]** (hard dependency) | phone/TV radio | removes 50 ms spikes and bursts | investigation | game streaming is foreground with the screen on, the case where `WIFI_MODE_FULL_LOW_LATENCY` applies; G0 measures it |
+| 2 | **TV game mode**: `setPreferMinimalPostProcessing` → ALLM + Game content type [S18] | TV app | 20–100 ms of TV processing | none | TV may ignore it; then a one-line hint (§17) |
+| 3 | Refresh matching (`Surface.setFrameRate`) | TV/phone | 0–10 ms of pacing judder | 1–2 s blank at start (TV) | only when the panel is not already at 60/120 Hz |
+| 4 | Low-latency decoder: `KEY_LOW_LATENCY` where `FEATURE_LowLatency` [S7], plus vendor keys on decoders that predate it | receiver | 1–3 frames (16–50 ms) on buffering decoders | per-vendor testing | vendor keys are undocumented; detect, measure, keep a per-model list |
+| 5 | SurfaceView direct, render on decode, newest frame wins | receiver | ~1 frame vs TextureView/composition | none | already in §5 |
+| 6 | Tunneled playback | TV | none expected | — | built for media A/V sync with audio clock; rejected unless G0 shows otherwise |
+| 7 | No B-frames, **intra refresh** instead of keyframes | PC encoder | avoids 10–30 ms queueing spikes from 5–10× keyframes | slightly lower quality | already in §5 |
+| 8 | **Sub-frame transport**: send each slice as the encoder finishes it | PC → receiver | 2–5 ms (encode/network overlap) | high: slice-level output (vendor SDK) and decoders that accept partial frames | G5+; MF may not expose slice output |
+| 9 | FEC instead of retransmission | transport | a lost fragment costs 0 instead of one round trip (5–60 ms) | 10–20 % bandwidth | already in §7.1 |
+| 10 | **Delay-first adaptation**: keep the send queue under one frame; drop to 720p/30 fps before letting delay grow | PC | prevents +50–200 ms build-up | quality drops on bad wifi | copy: "La conexión va lenta: bajando la calidad" |
+| 11 | Input above video in the scheduler; send each input event immediately; WMM voice/video marking (DSCP) for input | transport | input never waits behind a video frame (0–10 ms) | scheduler work (§7.1) | DSCP is ignored by some routers; harmless |
+| 12 | **Uplink keep-awake**: the phone already sends input/reports every ≤ 10–50 ms, which keeps its radio out of power save | phone | may remove the downlink clumping without root access | a little battery | unusual; G0 measures whether it changes [D7] |
+| 13 | **Direct link: PC hotspot / Wi‑Fi Direct** (phone or TV joins the PC's own Windows hotspot) | network | removes the router hop and its power-save buffering (2–20 ms, maybe most of [D7]) | PC needs a wifi adapter; phone loses internet unless the PC shares it | unusual; offered only as an Advanced "Conexión directa" |
+| 14 | Detect cable/5–6 GHz and hint | PC, phone, TV | avoids the slow 2.4 GHz band (5–20 ms + jitter) | none | must not read network names (principle 5); band/link type only, `/review-permissions` |
+| 15 | Minimal audio buffering (10–20 ms AAudio), sync by dropping late video, never delaying audio | receiver | 20–60 ms vs a media-style audio buffer | rare audio glitches | — |
+| 16 | **Local pointer**: draw the mouse/touch pointer on the receiver at once, hide the PC cursor | receiver | pointer feels 0 ms | pointer and game can disagree briefly | gamepad has no prediction |
+| 17 | MMCSS priority for the capture/encode thread on the PC ("Games"/"Capture" task) | PC | avoids scheduler stalls under game load (0–5 ms p99) | none | — |
+| 18 | Capture newest frame only; let the game render faster than the stream | PC | ~half a frame of capture wait | GPU load | user-facing: none |
+| 19 | In-process game hook capture (OBS "game capture" style) | PC | 1–4 ms vs WGC | **injects a DLL into the game** | **Rejected**: anti-cheat flags it (§9.3) |
+| 20 | HDMI cable when the TV is next to the PC | — | everything | none | hint only (§14.4) |
+
+## 17. "Do nothing" setup
+
+What PCphonic does on its own, and the few lines that remain for the user (all strings to `/review-copy`):
+
+| Moment | Automatic | What the user may have to do (one line) |
+|---|---|---|
+| Install the TV app | On Google TV, the phone's Play Store can install it to the TV where Google offers "install on device" (to verify) | "En la tele, abre la tienda de aplicaciones y busca «PCphonic»." |
+| First open on the TV | Shows its code at once | "Escanea el código de la tele con PCphonic en tu móvil." |
+| Finding the TV later | TV announces itself on the home network (mDNS, like the PC); the phone lists it by the name it gave itself ("Tele del salón", editable on the PC) | nothing |
+| Turning the TV on and switching input | Google TV devices: the phone launches the TV app with **Cast Connect** [S23] and the device wakes the TV and switches its input over HDMI-CEC (system behavior of Google TV devices, not an app API) | Fire TV and others: "Abre PCphonic en la tele." |
+| Game mode | ALLM / Game content type requested automatically (§16 #2) | if the TV does not support it: "Si ves retraso, pon la tele en «modo juego» desde los ajustes de imagen." |
+| Sound | Goes with the image (TV); the phone mutes | nothing |
+| Controller | Gamepad already paired to the phone is used; else the on-screen controller | "Para jugar mejor, conecta un mando a tu móvil por Bluetooth." (once) |
+| Slow wifi | Detected (§16 #14) | "Tu tele va por cable o por la otra wifi del router (suele llamarse igual con «5G»): irá más fluido." |
+| Car | Android Auto shows PCphonic in the launcher when parked | "Aparca y abre PCphonic en la pantalla del coche." |
+
+**Ruling:** no setup screen before the first game on any receiver; every hint appears once, at the moment it matters.
+
+## 18. Sources (checked 2026-12-19)
 
 - [S1] `GraphicsCaptureSession.IsBorderRequired` — https://learn.microsoft.com/en-us/uwp/api/windows.graphics.capture.graphicscapturesession.isborderrequired
 - [S2] WebRTC WGC capture session (minimized-window handling) — https://webrtc.googlesource.com/src/+/main/modules/desktop_capture/win/wgc_capture_session.cc
