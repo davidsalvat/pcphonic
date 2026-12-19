@@ -425,6 +425,7 @@ impl Scheduler {
     /// Queues one video fragment of frame `frame_id` for pacing. Never blocks on the network;
     /// holds the queue lock for a bounded section (at most [`VIDEO_QUEUE_FRAGMENTS`] pops).
     /// `Ok(false)`: dropped by policy (late fragment, or its frame is over capacity).
+    /// For the video producer only: it takes a mutex, so never call it from an audio callback.
     pub fn send_video(&self, frame_id: u32, dg: Bytes) -> Result<bool, ScheduleError> {
         if dg.first() != Some(&(ModuleId::Video as u8)) {
             return Err(ScheduleError::ModuleMismatch);
