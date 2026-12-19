@@ -1524,6 +1524,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "pcphonic-access"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.4.4",
+ "ring",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "pcphonic-desktop"
 version = "0.1.0"
 dependencies = [
