@@ -247,6 +247,37 @@ possible, but only after an explicit choice on the PC.
 - Every input event carries its phone timestamp on the shared clock; the PC drops events older than 200 ms (a stall
   must not replay a burst of old presses), and state-based messages make that safe (§7.2).
 
+### 6.6 Strong proof on the phone (D3, D4)
+
+Goal: only the phone's owner can start a session that controls the PC, at home or away, even if the phone is lost
+while unlocked, and the PC can verify it cryptographically, not by trusting the app's screens.
+
+- **Administrator key.** When a phone is made administrator (on the PC, confirmed with **Windows Hello**), the phone
+  creates a second key in the **Android Keystore**, in **StrongBox** where the phone has it, that can only be used
+  after **strong biometrics or the device PIN/pattern** (`setUserAuthenticationRequired`, BIOMETRIC_STRONG |
+  DEVICE_CREDENTIAL) and is **invalidated if a new fingerprint or face is enrolled**
+  (`setInvalidatedByBiometricEnrollment(true)`), so a thief who adds their own fingerprint kills the key. The PC
+  stores its public key next to the phone's pairing key. Optional: Android key attestation lets the PC check that the
+  key really lives in secure hardware (verified offline against Google's published roots). `/review-security`.
+- **Why not "real" passkeys:** passkeys (FIDO2, Credential Manager) are made for websites with a domain, and synced
+  passkeys travel through the Google Password Manager cloud, so a taken-over Google account could restore them on
+  another phone. A device-bound, biometric-locked Keystore key gives the same protection (hardware key, biometric
+  unlock, phishing-proof challenge signing) without a domain, without the cloud (principle 5) and without an account.
+  Ruling: device-bound key, no synced passkeys.
+- **Per session:** the PC sends a fresh random challenge; the phone shows the system biometric prompt ("Confirma que
+  eres tú para usar el mando en el PC"), signs the challenge with the administrator key, and the PC checks it before
+  granting any input. Without it the phone can still view (per D2), never control.
+- **Timings (Ruling):** at home, one proof per session. Away from home, one proof per session and again after 10 min
+  of no input, and every 60 min. Biometric failures fall back to the device PIN, never to a PCphonic password.
+- **Lost or stolen phone:** "Olvidar este móvil" on the PC or on any other administrator phone revokes both its keys
+  at once (propagated to every device of the home, §18.2). The PC also notifies on every away-from-home session with
+  input ("Pixel de Ana está usando el mando desde fuera de casa · Detener"). Five failed proofs in a row lock that
+  phone's input until it is confirmed again on the PC.
+- **Administrator actions also need the proof:** adding a TV, changing permissions from the phone, or starting with
+  no one at the PC (D2).
+- Copy (Spanish, to `/review-copy`): "Confirma que eres tú" · "Por seguridad, vuelve a confirmar que eres tú" ·
+  "Este móvil ya no puede usar el mando en el PC. Confírmalo de nuevo en el PC."
+
 ## 7. Protocol additions (flagged for `/review-protocol`; proto is not changed here)
 
 All are new kinds or messages inside the existing phase-2 framing (`module u8, kind u8, body`, ALPN + `Hello` minor
@@ -479,6 +510,16 @@ there.
   from one device to another, you can. This makes §18 (any source to any sink, best path chosen automatically) a core
   principle of the feature, not an extra: screens, game sound, microphone and controllers are all flows that can be
   routed between any devices of the home where the platform allows it. The order stays G1 (controller) first.
+- **D2 — answered:** an **administrator phone starts a session without anyone at the PC**. Any other phone sends a
+  request, and the PC shows it with three answers: **"Sí, esta vez" / "Sí, siempre" / "No"** ("siempre" is stored per
+  phone and game, and listed on the PC with "Quitar"). No answer in 30 s = no. This replaces the proposal in §6.2.
+- **D3 — answered (left to my judgement):** several administrators per PC, none by default, made administrator only on
+  the PC (confirmed there with Windows Hello), and **strong proof on the phone** for every session with input, designed
+  in §6.6: a hardware-held, biometric-locked key per phone, which works like a passkey bound to the device.
+- **D4 — answered: everything is allowed away from home** (viewing and input), with special care for a lost or stolen
+  phone: §6.6 applies with stricter timings away from home, and losing the phone is handled in §6.6.
+- **D5 — answered: B.** Keyboard and mouse ship last (G4), administrators only, off by default, enabled per game on
+  the PC.
 - **D6 — answered:** start with **one TV, the user's own**, so it can be tested at home; the goal is every TV later.
   The user's TV is an **LG 55SK8100PLA (webOS 4.0)**: TV1 starts there (§14.7); the Android TV app follows.
 - **D8 — answered:** an **administrator phone is enough** to add a TV. The user goes further: after the scan, the
