@@ -1,0 +1,120 @@
+{
+  "attempts": 20,
+  "chirp": {
+    "f0_hz": 1000.0,
+    "f1_hz": 8000.0,
+    "ms": 50,
+    "threshold": 0.30000001192092896
+  },
+  "detected": 20,
+  "kind": "measure-cable",
+  "minus_output_latency_ms": {
+    "median": 21.099,
+    "p95": 22.274,
+    "sorted": [
+      20.624,
+      20.641,
+      20.668,
+      20.771,
+      20.839,
+      20.924,
+      20.945,
+      20.982,
+      21.032,
+      21.099,
+      21.123,
+      21.168,
+      21.188,
+      21.274,
+      21.544,
+      21.822,
+      21.933,
+      22.085,
+      22.274,
+      23.278
+    ]
+  },
+  "raw_ms": {
+    "max": 32.816,
+    "median": 31.146,
+    "min": 30.607,
+    "p95": 32.278,
+    "sorted": [
+      30.607,
+      30.645,
+      30.654,
+      30.756,
+      30.808,
+      30.836,
+      30.877,
+      30.983,
+      31.058,
+      31.146,
+      31.177,
+      31.377,
+      31.383,
+      31.512,
+      31.933,
+      31.957,
+      31.981,
+      32.272,
+      32.278,
+      32.816
+    ]
+  },
+  "runs_requested": 20,
+  "split": {
+    "reader_ms": {
+      "median": 6.119,
+      "p95": 6.896
+    },
+    "render_ms": {
+      "median": 9.917,
+      "p95": 11.084
+    },
+    "to_capture_ms": {
+      "median": 31.146,
+      "p95": 32.278
+    },
+    "to_reader_ms": {
+      "median": 37.576,
+      "p95": 38.371
+    },
+    "vbcable_ms": {
+      "median": 21.099,
+      "p95": 22.274
+    }
+  },
+  "started_utc": "20261219T211717Z",
+  "streams": {
+    "cable_input_writers": {
+      "inactive": 0,
+      "others_active": 0,
+      "own_active": 0
+    },
+    "cable_output_readers": {
+      "inactive": 1,
+      "others_active": 0,
+      "own_active": 0
+    },
+    "input_device": "CABLE Output (VB-Audio Virtual Cable)",
+    "output_buffer": "Fixed(480)",
+    "output_callback_frames": 240,
+    "output_device": "CABLE Input (VB-Audio Virtual Cable)",
+    "output_frames_requested": null,
+    "output_ring_frames": 240,
+    "output_stream_errors": 0,
+    "recording_stream_errors": 0,
+    "render_mode": "exclusive",
+    "render_period_frames": 240,
+    "render_stream": {
+      "buffer_frames": 240,
+      "channels": 2,
+      "device": "CABLE Input (VB-Audio Virtual Cable)",
+      "kind": "I16",
+      "mode": "exclusive",
+      "period_frames": 240,
+      "stream_latency_us": 5000
+    }
+  }
+}

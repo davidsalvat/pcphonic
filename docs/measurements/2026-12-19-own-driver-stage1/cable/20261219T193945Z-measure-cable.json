@@ -1,0 +1,112 @@
+{
+  "attempts": 20,
+  "chirp": {
+    "f0_hz": 1000.0,
+    "f1_hz": 8000.0,
+    "ms": 50,
+    "threshold": 0.30000001192092896
+  },
+  "detected": 20,
+  "kind": "measure-cable",
+  "minus_output_latency_ms": {
+    "median": 61.22,
+    "p95": 62.739,
+    "sorted": [
+      59.715,
+      59.721,
+      60.454,
+      60.681,
+      60.723,
+      60.725,
+      61.216,
+      61.216,
+      61.219,
+      61.22,
+      61.226,
+      61.227,
+      61.23,
+      61.23,
+      61.232,
+      61.235,
+      61.237,
+      62.202,
+      62.739,
+      62.758
+    ]
+  },
+  "raw_ms": {
+    "max": 104.716,
+    "median": 103.014,
+    "min": 102.074,
+    "p95": 104.614,
+    "sorted": [
+      102.074,
+      102.518,
+      102.538,
+      102.841,
+      102.901,
+      102.902,
+      102.908,
+      102.917,
+      102.949,
+      103.014,
+      103.043,
+      103.077,
+      103.153,
+      103.246,
+      103.253,
+      103.368,
+      103.391,
+      103.487,
+      104.614,
+      104.716
+    ]
+  },
+  "runs_requested": 20,
+  "split": {
+    "reader_ms": {
+      "median": 0.343,
+      "p95": 1.628
+    },
+    "render_ms": {
+      "median": 41.875,
+      "p95": 43.187
+    },
+    "to_capture_ms": {
+      "median": 103.014,
+      "p95": 104.614
+    },
+    "to_reader_ms": {
+      "median": 103.58,
+      "p95": 104.547
+    },
+    "vbcable_ms": {
+      "median": 61.22,
+      "p95": 62.739
+    }
+  },
+  "started_utc": "20261219T193945Z",
+  "streams": {
+    "cable_input_writers": {
+      "inactive": 0,
+      "others_active": 0,
+      "own_active": 0
+    },
+    "cable_output_readers": {
+      "inactive": 1,
+      "others_active": 0,
+      "own_active": 0
+    },
+    "input_device": "CABLE Output (VB-Audio Virtual Cable)",
+    "output_buffer": "Fixed(480)",
+    "output_callback_frames": 480,
+    "output_device": "CABLE Input (VB-Audio Virtual Cable)",
+    "output_frames_requested": null,
+    "output_ring_frames": 1056,
+    "output_stream_errors": 0,
+    "recording_stream_errors": 0,
+    "render_mode": "cpal",
+    "render_period_frames": null,
+    "render_stream": null
+  }
+}

@@ -8,6 +8,7 @@
 //! - [`stats`]: lock-free latency histograms and counters.
 //! - [`chirp`]: offline chirp generation and detection for acoustic measurements.
 
+pub mod cable_split;
 pub mod chirp;
 pub mod frame;
 pub mod receiver;

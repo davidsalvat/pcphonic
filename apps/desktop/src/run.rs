@@ -44,8 +44,10 @@ use crate::clock::{self, PcClock};
 use crate::devices::{self, Direction};
 use crate::health::StreamHealth;
 use crate::instance::InstanceLock;
+use crate::listeners;
 use crate::paths::DataDir;
 use crate::report::{self, AutoTimeline, Snapshot, VoiceSnapshot};
+use crate::wasapi_lowlat::{self, LowLatStream, RenderMode, StreamInfo};
 
 pub const FRAME_LEN: usize = MAX_FRAME_SAMPLES;
 /// Jitter-buffer capacity (and ring size between the net and audio threads), in frames.
@@ -229,6 +231,20 @@ impl Renderer {
         self.render(out, callback_us, latency_us);
     }
 
+    /// The low-latency path's entry point: as [`render`](Self::render) for an f32 buffer of
+    /// `channels` (known once that stream is open). Its health is recorded by the stream itself.
+    /// Real-time safe: no allocation, lock, log or I/O.
+    pub fn render_channels(
+        &mut self,
+        out: &mut [f32],
+        channels: usize,
+        callback_us: u64,
+        latency_us: u64,
+    ) {
+        self.channels = channels.max(1);
+        self.render(out, callback_us, latency_us);
+    }
+
     /// Fills an interleaved buffer. `callback_us` is when its first frame is handed to the
     /// device (PC clock) and `latency_us` what the device adds after that (`playback − callback`).
     /// The mono stream goes to every channel. Bounded work, no allocation.
@@ -360,6 +376,8 @@ pub fn engine(args: &RunArgs, voice: Option<VoiceConfig>) -> anyhow::Result<Engi
 pub struct Output {
     sink: Sink,
     pub stream_cfg: cpal::StreamConfig,
+    /// How the low-latency stream was opened (`None` with cpal or the null sink).
+    pub lowlat: Option<StreamInfo>,
     pub health: Arc<StreamHealth>,
     pub clock: PcClock,
     /// The mute target the renderer follows (`true` mutes, with a 10 ms fade).
@@ -367,11 +385,15 @@ pub struct Output {
     /// For the session JSON: the device played into, and its sample format.
     pub device_name: String,
     pub format: String,
+    /// Logs when other apps start or stop reading "CABLE Output" (counts only; VB-CABLE only).
+    _listeners: Option<listeners::Watcher>,
 }
 
 /// What plays the audio side. Dropping it stops it.
 enum Sink {
     Cable(#[expect(dead_code, reason = "held to keep the stream playing")] cpal::Stream),
+    /// The low-latency WASAPI path into "CABLE Input" (`--render-mode`, own-driver plan stage 1).
+    LowLat(#[expect(dead_code, reason = "held to keep the stream playing")] LowLatStream),
     Null(#[expect(dead_code, reason = "held to keep the pulling thread running")] NullSink),
 }
 
@@ -436,11 +458,13 @@ pub fn open_null(audio: AudioSide) -> anyhow::Result<Output> {
             sample_rate: SAMPLE_RATE,
             buffer_size: cpal::BufferSize::Fixed(NULL_FRAMES as u32),
         },
+        lowlat: None,
         health,
         clock,
         mute,
         device_name: "none (null output)".to_owned(),
         format: "f32".to_owned(),
+        _listeners: None,
     })
 }
 
@@ -452,7 +476,13 @@ pub fn start_output(
     args: &RunArgs,
     print: bool,
 ) -> anyhow::Result<Output> {
-    let output = open_output(devs, audio, args.output_frames)?;
+    let output = open_output(
+        devs,
+        audio,
+        args.output_frames,
+        args.render_mode,
+        args.render_period_frames,
+    )?;
     info!(
         device = %devs.out_name,
         channels = output.stream_cfg.channels,
@@ -464,21 +494,36 @@ pub fn start_output(
     );
     output.health.wait_for_callbacks(Duration::from_secs(1));
     if print {
-        println!("VB-CABLE output: {}", output.health.sizes_text());
+        match &output.lowlat {
+            Some(i) => println!(
+                "VB-CABLE output: {:?}, period {} frames, buffer {} frames",
+                i.mode, i.period_frames, i.buffer_frames
+            ),
+            None => println!("VB-CABLE output: {}", output.health.sizes_text()),
+        }
     }
     Ok(output)
 }
 
 /// Opens and starts the real [`Renderer`] on "CABLE Input" (never another device), with
-/// `output_frames` requested instead of the default when given (experiment E1).
+/// `output_frames` requested instead of the default when given (experiment E1, cpal only), and
+/// through the low-latency WASAPI path when `mode` is not [`RenderMode::Cpal`].
 pub fn open_output(
     devs: &Devices,
     audio: AudioSide,
     output_frames: Option<u32>,
+    mode: RenderMode,
+    period: Option<u32>,
 ) -> anyhow::Result<Output> {
+    if mode == RenderMode::Cpal && period.is_some() {
+        bail!("--render-period-frames applies to the iac3 and exclusive render modes only");
+    }
+    if mode != RenderMode::Cpal && output_frames.is_some() {
+        bail!("--output-frames applies to the cpal render mode only");
+    }
     let stream_cfg = devices::config_with_frames(&devs.out_mix, output_frames);
     let health = Arc::new(StreamHealth::default());
-    let renderer = Renderer::new(
+    let mut renderer = Renderer::new(
         audio,
         usize::from(stream_cfg.channels),
         SAMPLE_RATE,
@@ -486,25 +531,45 @@ pub fn open_output(
         Arc::clone(&health),
     );
     let mute = renderer.mute_target();
-    let stream = build_output(
-        &devs.out_dev,
-        &stream_cfg,
-        devs.out_mix.sample_format(),
-        renderer,
-        &health,
-    )?;
-    stream
-        .play()
-        .context("cannot start the VB-CABLE output stream")?;
-    let clock = PcClock::anchored(stream.now());
+    let (sink, lowlat, clock, format) = if mode == RenderMode::Cpal {
+        let stream = build_output(
+            &devs.out_dev,
+            &stream_cfg,
+            devs.out_mix.sample_format(),
+            renderer,
+            &health,
+        )?;
+        stream
+            .play()
+            .context("cannot start the VB-CABLE output stream")?;
+        let clock = PcClock::anchored(stream.now());
+        let format = devs.out_mix.sample_format().to_string();
+        (Sink::Cable(stream), None, clock, format)
+    } else {
+        // Anchored before the first buffer: the render thread's timestamps are QPC time too.
+        let clock = PcClock::anchored(wasapi_lowlat::now_instant());
+        let stream = LowLatStream::start(
+            mode,
+            period,
+            Arc::clone(&health),
+            move |out, ch, cb, lat| {
+                renderer.render_channels(out, ch, cb, lat);
+            },
+        )?;
+        let info = stream.info.clone();
+        let format = format!("{:?}", info.kind);
+        (Sink::LowLat(stream), Some(info), clock, format)
+    };
     Ok(Output {
-        sink: Sink::Cable(stream),
+        sink,
         stream_cfg,
+        lowlat,
         health,
         clock,
         mute,
         device_name: devs.out_name.clone(),
-        format: devs.out_mix.sample_format().to_string(),
+        format,
+        _listeners: Some(listeners::Watcher::start()),
     })
 }
 
@@ -602,6 +667,7 @@ impl Recording {
         let Output {
             sink,
             stream_cfg,
+            lowlat,
             health,
             device_name,
             format,
@@ -628,6 +694,9 @@ impl Recording {
                 "output_buffer": format!("{:?}", stream_cfg.buffer_size),
                 "output_ring_frames": health.ring_frames(),
                 "output_callback_frames": health.callback_frames(),
+                "render_mode": args.render_mode,
+                "render_period_frames": args.render_period_frames,
+                "render_stream": lowlat,
                 "transport": transport,
             },
             "audio_stream_errors": health.errors(),

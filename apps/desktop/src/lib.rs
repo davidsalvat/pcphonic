@@ -17,6 +17,7 @@ pub mod health;
 pub mod identity_store;
 pub mod instance;
 pub mod listen;
+pub mod listeners;
 pub mod measure;
 pub mod net;
 pub mod netif;
@@ -32,6 +33,7 @@ pub mod soak;
 pub mod view;
 pub mod voice;
 pub mod voice_file;
+pub mod wasapi_lowlat;
 
 pub use cli::RunArgs;
 pub use instance::ALREADY_RUNNING;
