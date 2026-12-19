@@ -60,9 +60,9 @@
 - Produces:
   - `version.rs`: `PROTO_MINOR: u8 = 2` (doc list gains "2: Speaker module datagrams, `ModuleOpen.source`, `ModuleState.reason`, `MicEvent` kind 4"); `pub const SPEAKER_MIN_MINOR: u8 = 2`; `pub const fn peer_takes_speaker(minor: u8, modules: u32) -> bool` (minor ≥ 2 and bit 2 set).
   - `datagram.rs`: `pub struct FrameHeader { seq, capture_time_us, send_time_us, codec, samples }` with `pub type MicHeader = FrameHeader;` (Mic bytes unchanged); `pub const CODEC_OPUS: u8 = 1`; `pub const KIND_SPEAKER_FRAME: u8 = 0, KIND_SPEAKER_REPORT: u8 = 1, KIND_SPEAKER_IDLE: u8 = 2`; `SPEAKER_REPORT_LEN = 35`, `SPEAKER_IDLE_LEN = 14`; `pub struct SpeakerReport { seq: u32, arrival_time_us: u64, play_time_us: u64, depth_frames: u8, lost: u32, underruns: u32, late: u32 }`; `Datagram` gains `SpeakerFrame { header: FrameHeader, payload: &'a [u8] }`, `SpeakerReport(SpeakerReport)`, `SpeakerIdle { next_seq: u32, send_time_us: u64 }`; `pub fn encode_speaker(h: &FrameHeader, pcm: &[i16], out: &mut [u8]) -> Result<usize, DatagramError>`, `encode_speaker_report(r: &SpeakerReport, out) -> Result<usize, _>`, `encode_speaker_idle(next_seq: u32, send_time_us: u64, out) -> Result<usize, _>`; `event_kind::MIC_SOURCE: u8 = 4` and `pub mod mic_source { RAW = 0, VOICE_COMMUNICATION = 1 }`.
-  - `control.rs`: `ModuleOpen` gains `pub source: Option<u8>` (new TLV tag, absent on Mic); `pub mod speaker_source { DISCORD = 0, EVERYTHING = 1 }`; `ControlMsg::ModuleState` gains `reason: Option<u8>` (new TLV tag); `pub mod state_reason { NONE = 0, DISCORD_NOT_RUNNING = 1, WINDOWS_TOO_OLD = 2, CAPTURE_FAILED = 3, SOURCE_UNSUPPORTED = 4 }`.
+  - `control.rs`: `ModuleOpen` gains `pub source: Option<u8>` (new TLV tag, absent on Mic) and `pub channels: Option<u8>` (new TLV tag, absent = 1; the PC accepts only 1 until Task 15); `pub mod speaker_source { DISCORD = 0, EVERYTHING = 1 }`; `ControlMsg::ModuleState` gains `reason: Option<u8>` (new TLV tag); `pub mod state_reason { NONE = 0, DISCORD_NOT_RUNNING = 1, WINDOWS_TOO_OLD = 2, CAPTURE_FAILED = 3, SOURCE_UNSUPPORTED = 4 }`.
 
-- [ ] **Step 1: Write failing tests:** `speaker_frame_round_trip_is_985_bytes`; `mic_frame_bytes_unchanged` (a golden byte vector captured from the current encoder before the change); `speaker_report_round_trip` and `speaker_report_longer_is_accepted` (36+ bytes decode, extra ignored); `speaker_idle_round_trip`; `speaker_truncated_is_error` for every kind at every length below the minimum; `unknown_speaker_kind_is_unknown` (kind 3); `opus_codec_payload_left_to_codec` (codec 1 decodes with the rest as payload, like the Mic rule); proptest `any_bytes_never_panic` extended to module 2; `module_open_source_round_trip` and `module_open_without_source_is_none` (a minor-1 encoded `ModuleOpen` decodes with `source: None`); `phone_closes_speaker_with_module_state_closed` (existing type, module 2); `module_state_reason_round_trip`; `minor1_reader_skips_new_tags` (decode the new `ModuleOpen`/`ModuleState` with the tag-skipping rule, as an older reader would: known fields intact); `peer_takes_speaker_table` ((1, bit set) false, (2, bit clear) false, (2, bit set) true, (255, bit set) true).
+- [ ] **Step 1: Write failing tests:** `speaker_frame_round_trip_is_985_bytes`; `mic_frame_bytes_unchanged` (a golden byte vector captured from the current encoder before the change); `speaker_report_round_trip` and `speaker_report_longer_is_accepted` (36+ bytes decode, extra ignored); `speaker_idle_round_trip`; `speaker_truncated_is_error` for every kind at every length below the minimum; `unknown_speaker_kind_is_unknown` (kind 3); `opus_codec_payload_left_to_codec` (codec 1 decodes with the rest as payload, like the Mic rule); proptest `any_bytes_never_panic` extended to module 2; `module_open_channels_round_trip` (absent = `None`, read as 1); `module_open_source_round_trip` and `module_open_without_source_is_none` (a minor-1 encoded `ModuleOpen` decodes with `source: None`); `phone_closes_speaker_with_module_state_closed` (existing type, module 2); `module_state_reason_round_trip`; `minor1_reader_skips_new_tags` (decode the new `ModuleOpen`/`ModuleState` with the tag-skipping rule, as an older reader would: known fields intact); `peer_takes_speaker_table` ((1, bit set) false, (2, bit clear) false, (2, bit set) true, (255, bit set) true).
 - [ ] **Step 2: Run** `cargo nextest run -p pcphonic-proto` — expected: failures.
 - [ ] **Step 3: Implement** the interfaces above; module docs list every value in the tables of spec §5.
 - [ ] **Step 4: Run** `cargo nextest run -p pcphonic-proto` — expected: pass; `cargo clippy --workspace -- -D warnings` clean (callers of `ModuleOpen`/`ModuleState` get `source: None` / `reason: None`).
@@ -185,6 +185,7 @@
   - `MicService`: `startForeground(id, notification, types)` with exactly the types in use; Wifi lock while either module streams.
   - `SpeakerRouting(audio: AudioPort, power: PowerPort)` with `start(route)`, `setRoute(route)`, `stop()`: `MODE_IN_COMMUNICATION`, `setCommunicationDevice` (API 31+) / `isSpeakerphoneOn` (29–30), focus `AUDIOFOCUS_GAIN`/`USAGE_VOICE_COMMUNICATION` (loss → `set_speaker` pause, gain → resume), headset removal → Earpiece (never Loudspeaker), proximity screen-off lock while Earpiece, Bluetooth devices never chosen; `AcousticEchoCanceler` attached to `capture_session_id()` when available and not already applied; restores `MODE_NORMAL`, clears the device, abandons focus on stop. Calls `set_builtin_mic(id)` with the `TYPE_BUILTIN_MIC` input device (from `getDevices(GET_DEVICES_INPUTS)`) at start and on every device change, and `set_route` on every route change.
   - The speaker choice is enabled only while the mic streams (speaker-only is 4b); with the microphone permission denied it stays at "No".
+  - Volume keys (spec §3.e, Q2): while the speaker plays they set the volume (communication mode does this; nothing intercepts them). No volume-key push-to-talk exists yet; when it is built it must be inactive while the speaker plays (noted in `DESIGN.md` §7 by Task 11).
   - Screen: "Oír el ordenador en el móvil" (No / Solo Discord / Todo) and "Sonar por" (Al oído / Altavoz / Auriculares; Automático arrives in Task 13), a speaker icon with the live level, the §11 sentences for each `Unavailable` reason.
 
 - [ ] **Step 1: Verify** with context7/Android docs (record in the commit body): changing foreground service types on a running service, any `mediaPlayback` time limit at targetSdk 37, `MODIFY_AUDIO_SETTINGS` requirement, Bluetooth permission not needed for `availableCommunicationDevices`.
@@ -228,7 +229,7 @@
 ### Task 11: Docs and the measure-latency skill
 
 **Files:**
-- Modify: `docs/DESIGN.md` (§5 echo row → platform AEC decision, §6 table, §11 phase 4 status, §13 Speaker), `CLAUDE.md` (Structure: downlink, speaker session, playback), `.claude/skills/measure-latency/SKILL.md` (speaker section: method S, `run --speaker`/`--speaker-test`, `speaker_e2e`, device procedures §9.2–9.4), `docs/measurements/2026-12-phase4.md` (in-process figures from Task 5)
+- Modify: `docs/DESIGN.md` (§5 echo row → platform AEC decision, §6 table, §7 push-to-talk on a volume key only while the speaker is off, §11 phase 4 status with 4a/4d/4b/4c, §13 Speaker), `CLAUDE.md` (Structure: downlink, speaker session, playback), `.claude/skills/measure-latency/SKILL.md` (speaker section: method S, `run --speaker`/`--speaker-test`, `speaker_e2e`, device procedures §9.2–9.4), `docs/measurements/2026-12-phase4.md` (in-process figures from Task 5)
 
 - [ ] **Step 1:** Write the changes; every number comes from a test output or the spec.
 - [ ] **Step 2:** `/tests`; commit `docs: speaker mode design status, measurement procedure and in-process figures`.
@@ -244,7 +245,8 @@
 - [ ] **Step 4:** §9.3 echo gate, loudspeaker and earpiece, user's call volume, then double talk: pass/fail per spec. Fail → record it and propose the 4c spec to the controller.
 - [ ] **Step 5:** §9.4 acoustic check (method S within 5 ms), D7 interplay, battery (three 30-min runs).
 - [ ] **Step 6:** Mic source on the device: switch route earpiece ↔ headphones 10 times during a session (the session and Mic stay up; each switch is one restart); with a wired headset that has a mic, the capture stays on the phone's built-in mic (check the device reported by AAudio) and `UNPROCESSED` is honoured in communication mode.
-- [ ] **Step 7:** Listening: the user judges earpiece, loudspeaker and headphones on a Discord call; for the voice communication source, a blind A/B (`listen prepare`) of Task 10's "less delay" setting against chain off. Notes and ranking only, no audio kept.
+- [ ] **Step 7 (Q6 ruling, spec §14):** blind comparison, phone in the hand on headphones, quiet and noisy room (`listen prepare`): the voice communication source with its Task 10 setting vs the raw source with the default chain. If raw is ranked first in both rooms, record it and propose the 4c spec to the controller even if Step 4 passed.
+- [ ] **Step 7b:** Listening: the user judges earpiece, loudspeaker and headphones on a Discord call; for the voice communication source, a blind A/B (`listen prepare`) of Task 10's "less delay" setting against chain off. Notes and ranking only, no audio kept.
 - [ ] **Step 8: Commit** `docs: record the phase 4 device run`.
 
 ### Task 13: 4b — Automático routing and not hearing it twice
@@ -253,7 +255,7 @@
 - Modify: `SpeakerRouting.kt`, `MainActivity` screen, strings; `apps/desktop/src/speaker/session.rs` (+ `speaker/mute.rs` if Task 1 fact 5 is positive)
 
 **Interfaces:**
-- Produces: `Route.Automatic` in Kotlin only (the engine still receives the concrete route): headphones if connected, else Earpiece while proximity near, Loudspeaker after 1 s far. PC (only if fact 5 positive): `EndpointMute::engage()`/`release()` on the default render endpoint (never "CABLE Input"), previous state persisted before muting and repaired at the next start; option `mute_pc_while_speaker` (default per Q5's answer, else on).
+- Produces: `Route.Automatic` in Kotlin only (the engine still receives the concrete route): headphones if connected, else Earpiece while proximity near, Loudspeaker after 1 s far. PC (only if fact 5 positive): `EndpointMute::engage()`/`release()` on the default render endpoint (never "CABLE Input"), previous state persisted before muting and repaired at the next start; option `mute_pc_while_speaker`, remembered in the PC settings (the last choice wins; the first time it is on), with tests `mute_choice_is_remembered` and `first_time_default_is_on`.
 
 - [ ] **Step 1: Write failing tests:** `automatic_near_is_earpiece_at_once`, `automatic_far_waits_1s`, `automatic_prefers_wired_headphones`, `automatic_never_bluetooth`; PC: `mute_restores_previous_state`, `crash_state_repaired_on_start`, `never_mutes_cable_input`.
 - [ ] **Step 2: Run** the JVM and desktop tests — expected: failures.
@@ -279,4 +281,41 @@
 
 ---
 
-**Not in this plan:** phase 4c (PC-side AEC3 with the reference) gets its own spec only if Task 12 step 4 fails; Opus/stereo, Windows 10 fallback and two listening phones wait for the user's answers (spec §14 Q1, Q3, Q4).
+### Task 15: 4d — Opus stereo (right after Task 12; spec §3.b ruling, §3.e) — `/review-protocol`, `/review-realtime`
+
+**Files:**
+- Create: `crates/dsp/src/opus.rs` (thin safe wrapper used by both apps), `crates/engine/src/decode.rs`
+- Modify: `crates/engine/src/{sender.rs,downlink.rs}`, `apps/desktop/src/speaker/{loopback.rs,session.rs}`, `apps/mobile/rust/src/{playback.rs,speaker.rs}`, `SpeakerRouting.kt`, `Cargo.toml` + `deny.toml` if needed
+
+**Interfaces:**
+- Consumes: Tasks 2–8 (the `channels` tag, the frame header, the downlink).
+- Produces: `OpusEncoder::new(channels: u8) -> Result<Self, CodecError>` (48 kHz, `RESTRICTED_LOWDELAY`, constrained VBR 256 kbit/s, complexity 10) and `encode(&mut self, pcm: &[i16], out: &mut [u8]) -> Result<usize, CodecError>`; `OpusDecoder::new(out_channels: u8)` with `decode(&mut self, packet: &[u8], out: &mut [i16]) -> Result<usize, _>` and `conceal(&mut self, out: &mut [i16])`; `engine::decode::DecodeStep` between the downlink net ring and the playout ring (gaps of 1–5 frames → `conceal`, ≥ 6 → as today), run on the phone's playback control thread, never the output callback. The PC loopback asks for stereo when the phone opened `channels = 2`. Headphones route: `MODE_NORMAL`, `usage(Media)`, `content_type(Music)`, 2 output channels; earpiece/loudspeaker: decoder with 1 output channel. PCM mono stays as the fallback when either side cannot create the codec.
+
+- [ ] **Step 1: Choose the binding** with context7/docs.rs and the registry (record in the commit body): a maintained crate that builds libopus for `x86_64-pc-windows-msvc` and `aarch64-linux-android` through cargo-ndk without extra system tools, BSD licence passing `cargo deny`. If none does both, build libopus with `cc` in our own `-sys` crate. Ask the controller before adding a git dependency.
+- [ ] **Step 2: Write failing tests:** `opus_round_trip_snr` (a 1 kHz + 5 kHz stereo tone: decoded SNR ≥ 30 dB after the 120-sample delay); `opus_algorithmic_delay_is_2_5_ms` (chirp cross-correlation: 120 samples ± 1); `packet_under_400_bytes_at_256k`; `conceal_1_to_5_frames_is_not_silence`; `stereo_to_mono_decoder_downmixes`; `codec_init_failure_falls_back_to_pcm_mono`; `encode_decode_alloc_free_after_new`; in `speaker_e2e.rs`: `opus_stereo_total_within_pcm_total_plus_3ms` and `opus_loss_gaps_concealed`; `mic_unchanged_with_opus_speaker`.
+- [ ] **Step 3: Run** `cargo nextest run --workspace` — expected: failures.
+- [ ] **Step 4: Implement**; the encoder runs on `pcphonic-speaker-send`, the decoder off the output callback.
+- [ ] **Step 5: Run** `cargo nextest run --workspace`, `apps/mobile/build-rust.ps1`, `./gradlew :app:testDebugUnitTest :app:assembleDebug` — expected: pass.
+- [ ] **Step 6 (user present):** method S on wifi and cable with Opus (p50 within PCM's + 3 ms), the §9.4 battery run with the speaker playing (within 5 % of Task 12's figure), and a stereo check on headphones (left/right test signal).
+- [ ] **Step 7: `/review-protocol`, `/review-realtime`, `/tests`, commit** `feat: stereo speaker audio with Opus`.
+
+### Task 16: 4b — several phones listen (after Task 14; spec §4)
+
+**Files:**
+- Modify: `crates/transport/src/server.rs` (speaker listeners), `apps/desktop/src/speaker/session.rs`, `apps/mobile/android/...` (warning), strings
+
+**Interfaces:**
+- Consumes: Task 14 (speaker-only sessions), Task 5 `SpeakerHandler`/`SpeakerTx`.
+- Produces: the server keeps up to 4 listeners (`MAX_SPEAKER_LISTENERS = 4`), each with its `SpeakerTx`; the session runs at most one loopback client per source and sends each encoded datagram to every listener of that source; a fifth open gets `Busy`; per-phone reports and stats. Phone: when it is not the mic phone and plays on the loudspeaker, it shows once the §11 listener sentence.
+
+- [ ] **Step 1: Write failing tests:** `two_phones_same_source_share_one_capture`; `two_sources_run_two_captures`; `fifth_listener_is_busy`; `listener_leaving_keeps_others_playing`; `per_phone_reports_kept_apart`; `mic_phone_unaffected_by_listeners` (mic method A within 0.5 ms with 3 listeners in `speaker_e2e`); Kotlin: `non_mic_listener_on_loudspeaker_warns_once`.
+- [ ] **Step 2: Run** `cargo nextest run -p pcphonic-transport -p pcphonic-desktop` and the JVM tests — expected: failures.
+- [ ] **Step 3: Implement.**
+- [ ] **Step 4: Run** — expected: pass.
+- [ ] **Step 5: `/review-protocol` (state machine only, no wire change), `/review-copy`, `/tests`, commit** `feat: several phones can hear the computer at once`.
+
+**Execution order:** Tasks 1–12 (4a), then 15 (4d), then 13, 14, 16 (4b). 4c is not in this plan.
+
+---
+
+**Not in this plan:** phase 4c (echo removal that keeps the raw source) gets its own spec only if Task 12 step 4 fails or step 7 ranks the raw source first in both rooms; away-from-home audio belongs to the relay phase.

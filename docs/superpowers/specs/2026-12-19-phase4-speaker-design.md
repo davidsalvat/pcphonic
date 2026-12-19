@@ -1,6 +1,6 @@
 # Phase 4 — speaker mode: design
 
-Date: 2026-12-19. Status: approved by the controller (the user pre-approved the designs and plans of every phase).
+Date: 2026-12-19. Status: approved by the controller (the user pre-approved the designs and plans of every phase). Open questions answered by the user the same day (§14).
 Scope: phase 4 of `docs/DESIGN.md` §11: the PC's audio (Discord's output, or everything the PC plays) heard on the
 phone, with low delay, over the existing encrypted QUIC connection, as the `Speaker` module (`ModuleId` 2, already
 reserved in `crates/proto/src/module.rs`). Includes echo handling, routing on the phone (earpiece, loudspeaker,
@@ -44,9 +44,10 @@ that keeps a conversation natural, and without the other people in the call hear
 5. Everything measurable without the phone is measured in-process or through VB-CABLE, as in phase 3.
 
 **Non-goals (phase 4)**
-- Stereo, Opus, away-from-home (relay) audio. The codec field and a reserved Opus value keep them possible (§3.b).
+- Away-from-home (relay) audio: Opus (4d, §3.b) makes it affordable, but the relay is its own phase.
 - Bluetooth headphones as a route (they switch the mic too, §3.e); they stay the existing "some delay" diagnostic.
-- Windows 10. Process loopback needs Windows 11 (§3.a); Windows 10 gets a plain sentence, not a fallback.
+- Windows 10 (user's answer, §14). Process loopback needs Windows 11 (§3.a); Windows 10 gets a plain sentence, not a
+  fallback.
 - Our own "PCphonic speaker" Windows device (phase 6 driver).
 - PC-side echo cancellation with a reference signal (designed as the fallback, §3.c option B; built only if the
   gate of §9.3 fails, as phase 4c with its own spec).
@@ -157,7 +158,7 @@ controller).
 |---|---|---|---|---|---|
 | **PCM i16 mono, 480 samples** | 788 kbit/s | 985 bytes (same as Mic) | 0 | jitter buffer + silence (no PLC) | none |
 | PCM i16 stereo, 480 | 1.58 Mbit/s | 1 945 bytes: over the 1 200-byte minimum MTU | 0 | same | none; needs 5 ms frames (200 datagrams/s) |
-| Opus, `RESTRICTED_LOWDELAY`, 10 ms, 96–128 kbit/s stereo | ~0.1 Mbit/s | ~150 bytes | 2.5 ms lookahead + 10 ms frame | built-in PLC, in-band FEC | libopus (C) for Windows and Android (cargo-ndk), decode on the phone |
+| Opus, `RESTRICTED_LOWDELAY` (CELT only), 10 ms, 256 kbit/s stereo | 0.26 Mbit/s | ~345 bytes | 2.5 ms lookahead + 10 ms frame | built-in PLC (no in-band FEC: FEC needs SILK, which this mode excludes) | libopus (C) for Windows and Android (cargo-ndk), decode on the phone |
 
 **Decision: PCM i16 mono, 48 kHz, 480-sample frames, the Mic format mirrored.** — why: zero codec delay, no C
 dependency to build for two platforms, no decoding on the phone (battery goal 4), and the same 985-byte datagram
@@ -166,6 +167,27 @@ datagrams/s, which Opus would not change. Discord's voice is effectively mono. �
 "Todo" lose stereo; away-from-home audio needs ~0.8 Mbit/s of mobile data. Both are covered later by a codec value
 already reserved: `CODEC_OPUS = 1` (named in `proto`, refused by `ModuleOpen` until implemented), so adding Opus is a
 minor bump, not a redesign.
+
+**Ruling after the user's answer (Q1: "the most professional", stereo is wanted): 4d adds Opus stereo right after
+4a and makes it the default for both sources.** 4a keeps PCM mono so the pipeline, the echo gate and the delay are
+proven with nothing else moving; 4d then swaps the codec behind the same frame header:
+- Opus `RESTRICTED_LOWDELAY` (CELT only, 2.5 ms lookahead), 48 kHz stereo, 10 ms frames (480 samples per channel),
+  constrained VBR at 256 kbit/s (transparent for music; ~345-byte datagrams, far under the MTU), complexity 10 on the
+  PC (it is the PC's CPU). No in-band FEC (CELT has none); lost frames are concealed by the decoder's PLC (1–5
+  frames), which replaces the silence PCM leaves.
+- The phone decodes off the output callback, in a decode step between the net thread's ring and the playout's ring
+  (a 10 ms CELT frame decodes in roughly 0.1 ms on a current ARM core; measured in 4d). PLC needs the decoder, so for
+  Opus streams the decode step, not `Playout`, turns a gap of 1–5 frames into concealed frames.
+- Stereo is played as stereo only where Android keeps it: the headphones route (see §3.e, 4d). The earpiece and the
+  loudspeaker in communication mode are mono paths; there the decoder is created with one output channel and Opus
+  down-mixes (no extra work).
+- PCM mono stays in the protocol as the fallback when Opus fails to initialise on either side, and for tests.
+- `ModuleOpen` gains a `channels u8` TLV tag in minor 2 already (absent = 1; until 4d only 1 is accepted), so 4d needs
+  no protocol bump: it only starts accepting `codec = 1, channels = 2`.
+- Added delay: +2.5 ms (lookahead) + decode; the budget of §8 keeps its numbers (the 2.5 ms fits the capture row's
+  range), and 4d re-measures method S.
+- Battery: decoding costs a little CPU on the phone, radio airtime falls by two thirds; the §9.4 battery run is
+  repeated in 4d and must stay within 5 % of 4a's mic + speaker figure.
 
 Down-mix: `(L + R) / 2` in i32, then saturate to i16 (no gain change, no limiter: the PC mix is already limited by
 Windows; a saturation counter is published).
@@ -254,8 +276,14 @@ only reachable in communication mode, and the platform echo canceller (§3.c) ne
   the 1 s hold and only if the user picked Automático.
 - **Proximity:** while the earpiece route is active, a `PROXIMITY_SCREEN_OFF_WAKE_LOCK` (covered by `WAKE_LOCK`, no
   dialog) turns the screen off at the ear, like a call.
-- Volume keys control the call volume while the speaker plays (Android does this in communication mode). The mic's
-  planned push-to-talk on a volume key (`DESIGN.md` §7) conflicts: open question Q2.
+- **Volume keys control the volume while the speaker plays** (user's answer, Q2; Android does this in communication
+  mode). Push-to-talk on a volume key (`DESIGN.md` §7) is available only while the speaker is off; with the speaker
+  on, push-to-talk is the on-screen button.
+- **4d, headphones in stereo:** the headphones route leaves communication mode (`MODE_NORMAL`, output
+  `usage(Media)`, `content_type(Music)`, 2 channels), because communication mode is a mono call path. No echo path
+  exists with headphones, so nothing is lost; the capture stays pinned to the built-in mic with the raw source
+  (§3.c). Switching between headphones and earpiece/loudspeaker reopens the output stream (a route change, not
+  mid-word: the same pause rule as the mic source switch).
 
 ### 3.f Silence: send nothing when the PC is silent
 
@@ -335,8 +363,15 @@ ClockSync (existing ClockPing/Pong) maps phone times to PC time
 - Closing: the phone sends `ModuleState { Speaker, Closed }` ("No"), as it already does for the Mic, or the
   connection ends. The PC stops the loopback client
   within 100 ms.
-- Only one phone gets the speaker at a time (same rule as the Mic's single sink; a second phone gets `Busy`). Open
-  question Q3 covers two phones.
+- 4a: only the phone that owns the Mic gets the speaker; any other phone gets `Busy`.
+- **4b, several phones listen** (user's answer, Q3): up to 4 trusted, connected phones can listen at once. The PC
+  runs one loopback client per source (two at most: Discord and everything), encodes each frame once and sends the
+  same datagram to every listener of that source; each listener has its own sequence anchor only through idle
+  (idle is per source, so all listeners of a source see the same sequence). Reports, stats and the 4-listener limit
+  are per phone; a fifth gets `Busy`. Listening without owning the Mic needs the speaker-only session (§7.2), so it
+  comes after it. **Echo:** a listener that is not the mic phone cannot cancel its sound from the mic phone's
+  microphone; when such a phone plays on its loudspeaker it shows once "Si este móvil está cerca del que usas para
+  hablar, los demás podrían oírse." (earpiece and headphones need no warning).
 
 ---
 
@@ -370,6 +405,8 @@ peer never receives any of it.
 - `ModuleOpen`: new optional TLV tag `source u8` (0 Discord, 1 everything; unknown values → `Closed` with reason
   `SourceUnsupported`). Absent tag on a Speaker open = Discord. Mic opens never carry it. The PC validates
   `sample_rate = 48 000`, `samples_per_frame = 480`, `codec = PCM` and answers `Unsupported` otherwise.
+- `ModuleOpen`: new optional TLV tag `channels u8` (absent = 1). 4a accepts only 1; 4d accepts 2 with `codec = 1`
+  (Opus). For Opus, the frame header's `samples` is samples per channel and the payload is the Opus packet.
 - No new message type: the phone closes the Speaker with `ModuleState { Speaker, Closed }`, the existing phone → PC
   use of `ModuleState` (`PhoneSession::close_mic`). It is only sent to a PC that opened the Speaker.
 - `ModuleState` for Speaker gains an optional TLV tag `reason u8`: 0 none, 1 Discord not running, 2 Windows too old,
@@ -439,7 +476,9 @@ existing Mic tests, which must pass unchanged.
 
 ### 6.4 Not hearing it twice (4b, decided by gate fact 5)
 - If process loopback is unaffected by the endpoint mute: an option "Silenciar el ordenador mientras lo oyes en el
-  móvil" (on by default, changeable on the phone), implemented on the PC with `IAudioEndpointVolume` on the default
+  móvil", changeable on the phone. **Default (user's answer, Q5: it depends on the previous session):** the PC
+  remembers the last choice in its settings; the first time it is on (the phone is the headset, hearing the call
+  twice is never wanted). It is implemented on the PC with `IAudioEndpointVolume` on the default
   render endpoint: remember the previous mute state, mute when the speaker starts playing, restore when it stops.
   The previous state is written to the app's state file first, so a crash is repaired at the next start. Never
   touches "CABLE Input" (the mic sink).
@@ -593,7 +632,8 @@ level, not a sentence, when everything works.
 | Echo risk on the loudspeaker (only while 4c is not built and §9.3 failed) | route = loudspeaker | "Con el altavoz, los demás podrían oírse. Mejor al oído o con auriculares." (once per session) | "Al oído" button |
 | Bluetooth headset connected | Kotlin | "Los auriculares Bluetooth aún no sirven para oír el ordenador. Suena por el móvil." | — |
 | Choppy sound (speaker underruns/lost > 2 % for 5 s) | phone stats | "Se oye a tirones: tu wifi va a golpes. Si tu router tiene una red de 5 GHz, conéctate a ella." (shares the existing wifi check) | — |
-| Another phone has the speaker | PC, `Busy` | "Otro móvil está oyendo este ordenador." | — |
+| Four phones already listen (4b), or the phone does not own the mic (4a) | PC, `Busy` | "Otro móvil está oyendo este ordenador." | — |
+| A listener that is not the mic phone plays on its loudspeaker (4b) | phone | "Si este móvil está cerca del que usas para hablar, los demás podrían oírse." (once) | "Al oído" button |
 | Hearing it twice (gate fact 5 negative) | once | "Baja el volumen del ordenador para no oírlo dos veces." | — |
 | Windows repeats the mic on the PC (R6) | PC | "Windows está repitiendo tu voz en el ordenador y te llegaría con eco." | guide |
 
@@ -604,16 +644,18 @@ The 5 GHz sentence reuses the existing key. New diagnostic checks follow `/new-d
 
 ---
 
-## 12. Split: 4a, 4b, 4c
+## 12. Split: 4a, 4d, 4b, 4c
 
 - **4a — the speaker works** (PC + phone, unattended code, then one user-present device run): gate (process
   loopback), protocol minor 2, engine downlink and idle gate, PC loopback and send, phone output and wiring, Kotlin
   service type, routing (earpiece / loudspeaker / headphones, manual choice), mic source rule, diagnostics, method S,
   in-process e2e. Device run: method S, §9.2, §9.3, §9.4.
-- **4b — comfort**: a speaker-only session (mic off or not allowed, §7.2); Automático routing with proximity and the
-  screen-off lock; "mute the computer" (if gate fact 5
+- **4b — comfort**: a speaker-only session (mic off or not allowed, §7.2), then several phones listening (§4);
+  Automático routing with proximity and the screen-off lock; "mute the computer" (if gate fact 5
   allows); the idle stream pause if the battery run asks for it.
-- **4c — only if §9.3 fails**: PC-side AEC3 with the reference, own spec.
+- **4c — only if §9.3 fails, or the voice-quality check of §14 Q6 asks for it**: echo removal that keeps the raw
+  source, own spec (PC-side AEC3 with the reference, or AEC3 on the phone, chosen then from the measured D7 state).
+- **4d — stereo** (right after 4a, before 4b): Opus stereo as the default codec, stereo on headphones (§3.b, §3.e).
 
 ---
 
@@ -627,18 +669,22 @@ The 5 GHz sentence reuses the existing key. New diagnostic checks follow `/new-d
 - The test-source implementation for §9.2–9.4 (a `--speaker-test` mode of `run`), as long as it renders nothing to a
   PC device.
 
-## 14. Open questions (for the user; none blocks 4a)
+## 14. Open questions: the user's answers (2026-12-19)
 
-- **Q1 Stereo and Opus:** is mono acceptable for "Todo" (music, games, videos), or should stereo + Opus come right
-  after 4a? It is also the way to make away-from-home audio affordable on mobile data.
-- **Q2 Volume keys:** with the speaker on they set the call volume; `DESIGN.md` §7 planned push-to-talk on a volume
-  key. Which wins while the speaker plays (proposal: volume, and push-to-talk moves to the on-screen button)?
-- **Q3 Two phones:** should a second phone be able to listen too (the PC can send to both), or stay `Busy`?
-- **Q4 Windows 10:** add the endpoint-loopback fallback ("Todo" only) for Windows 10, or keep Windows 11 only?
-- **Q5 Muting the PC speakers by default** (4b, if possible): on by default, or ask once?
-- **Q6 Voice quality on the loudspeaker:** the platform echo canceller requires the vendor's call processing on the
-  mic, which ranked below the raw source in the listening test. Acceptable for the loudspeaker and earpiece routes,
-  or should 4c (PC-side echo removal, keeping the raw source) be built even if the echo gate passes?
+- **Q1 Stereo and Opus** — answer: the most professional result. → 4d, Opus stereo as the default right after 4a
+  (§3.b ruling), stereo on headphones (§3.e).
+- **Q2 Volume keys** — answer: volume. → While the speaker plays they set the volume; push-to-talk uses the on-screen
+  button (§3.e). `DESIGN.md` §7 is updated in the plan's docs task.
+- **Q3 Several phones** — answer: they can. → Up to 4 listeners in 4b, after the speaker-only session (§4).
+- **Q4 Windows 10** — answer: Windows 11 only. → No endpoint-loopback fallback (§1 non-goals).
+- **Q5 Muting the PC by default** — answer: it depends on the previous session; otherwise the controller's call. →
+  The PC remembers the last choice; the first time it is on (§6.4), only if gate fact 5 allows muting at all.
+- **Q6 Call processing on the mic while the phone plays out loud** — answer: the controller's call. → **Ruling:** keep
+  the platform echo canceller (exact, free for the battery) in 4a, and let the device decide: Task 12 adds a blind
+  listening comparison, phone in the hand on headphones (no echo, so only the source differs), of the voice
+  communication source with its PC setting against the raw source with the default chain, in the quiet and the noisy
+  room. If the user ranks raw first in both rooms, 4c is opened even when the echo gate passes, to keep the raw source
+  with a software echo canceller; otherwise the platform canceller stays. Either way the evidence is recorded.
 
 ---
 
