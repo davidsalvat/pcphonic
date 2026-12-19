@@ -10,9 +10,11 @@
 
 pub mod flow;
 pub mod measure;
+pub mod score;
 
 pub use flow::{
     Device, DeviceKey, Flow, FlowId, FlowKind, FlowSpec, PairKey, PathKind, Role, RouteError,
     VIDEO_MIN_KBPS, path_allowed,
 };
 pub use measure::{BurstSample, PathMeter, PathStats, ProbeOutcome, ProbeSample};
+pub use score::{Score, battery_cost, best, clearly_better, effective_delay_us, score, viable};
