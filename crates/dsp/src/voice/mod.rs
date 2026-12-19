@@ -11,6 +11,7 @@ pub mod chain;
 pub mod compressor;
 pub mod deesser;
 pub mod denoise;
+mod floor;
 pub mod leveler;
 pub mod limiter;
 pub mod meter;

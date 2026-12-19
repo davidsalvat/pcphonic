@@ -253,6 +253,32 @@ Order, per 480-sample frame:
    0.24 dB per loop delay. That is far from oscillation, and the clamp bounds it. **Peak guard:** if the post-gain
    peak going into RNNoise exceeds 0 dBFS in a frame, `g` drops 1 dB on the next frame, with no hold. RNNoise works
    in `f32`, so there is no clipping before it, and the limiter guards the output.
+   *Amended after device run 2 (choppy voice in a noisy room):* in a blind test with fan/TV noise the take processed by
+   the chain ranked last ("choppy voice") and the unprocessed one first; in a quiet room the chain ranked first. At a
+   low signal-to-noise ratio RNNoise gates parts of words. Fix: **a speech level**. While the speaker is heard, the
+   output moves toward the dry path: `out = wet + a·dry + k·(dry − wet)`, with `k = s − a` and `s = 10^(−12/20)`
+   (`SPEECH_ATTEN_DB` = 12 dB, plus the same extra attenuation as `a`: handling spans and a lowered maximum). What
+   RNNoise removed comes back at −12 dB (the gated syllables, and the noise under the voice, which the voice masks);
+   speech that RNNoise kept stays at its level, so the leveler and the loudness do not change (an additive
+   `wet + s·dry` made speech up to 1.9 dB louder and moved the leveler). `k` opens in 5 ms and closes in 20 ms.
+   **The speaker is heard** (`SpeechGate`, on the input frame, one frame ahead of the delayed output) when the frame
+   is *loud*, its 300 Hz–4 kHz energy (2nd-order Butterworth high- and low-pass) at least **4 dB** above that band's
+   noise floor (the tracker of step 5: lowest 10 ms frame of the last 2 s, referred to the input before `g`), and
+   RNNoise's VAD is **≥ 0.3** (or a VAD dip of up to 100 ms after such a frame, ended by any quiet frame), **inside a
+   phrase**: a phrase starts at a loud frame with VAD **≥ 0.95** and ends after **150 ms** without speech. The energy
+   gate keeps stationary noise out (RNNoise reads pink noise as speech); the phrase rule keeps out noise that is not
+   stationary and that RNNoise half takes for speech (the energy gate with a VAD of 0.3 opened the level on 25 % of the pause
+   frames of the device-run noise, 7 dB up there). Measured on a mix of the run-2 clean take and a looped segment of
+   its real room noise (`--voice hand`; speech frames > 10 dB below the clean take's output): **1.0 % in 9 bursts
+   before, 0.1 % in 2 after**; noise in the pauses −48.0 → −47.8 dB at the same speech level (SNR 29.8 → 29.6 dB).
+   Spec gates unchanged (§7: pink noise-only reduction median 20.82 dB, fan 24.03 dB, both ≥ 20; regression floors met).
+   Constants and the sweep: `target/measurements/device-run2/denoise-fix-report.md` (no audio in the repository).
+   Click checks: the profile-switch test probes the floor with a tone its fake denoiser now calls non-speech (VAD 0),
+   since a tone taken for speech sits at the speech level and the leveler's climb shows as a larger step that is no
+   click; a separate test switches every profile pair with the speech level open and bounds each frame's largest
+   step relative to its peak at 1.05× the tone's own (measured 1.011×; an unramped EQ gives 1.064×). Open items:
+   +0.2 dB of pause noise on non-stationary noise, constants tuned on one 1-minute mix (Hand only), and a quiet talker
+   whose VAD never reaches 0.95 gets no fill — to be checked by ear on the device.
 5. **Leveler measurement**: K-weighted (BS.1770 pre-filter, 2 biquads) mean square of the post-RNNoise signal, over
    a 3 s sliding window of 100 ms blocks. A block counts only when its mean VAD is ≥ 0.6 and it is above −70 LUFS
    absolute. Target −18 LUFS. `g` is clamped to [−10, +30] dB (profile max, §4) and slews at +3 dB/s up and −10 dB/s
