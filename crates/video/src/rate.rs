@@ -118,6 +118,9 @@ pub struct RateController {
     baseline: [u32; BASELINE_SECONDS],
     baseline_second: u64,
     decode_over_since_us: Option<u64>,
+    /// The latest accepted report measured severe queuing delay: every cut is severe until a
+    /// report says otherwise.
+    report_severe: bool,
 }
 
 impl RateController {
@@ -140,6 +143,7 @@ impl RateController {
             baseline: [u32::MAX; BASELINE_SECONDS],
             baseline_second: now_us / 1_000_000,
             decode_over_since_us: None,
+            report_severe: false,
         }
     }
 
@@ -185,7 +189,8 @@ impl RateController {
             self.fec_since_us = now_us;
         }
 
-        let mut severe = false;
+        // Frames lost and none delivered: the link carries nothing at this rate.
+        let mut severe = r.frames_lost > 0 && r.frames_delivered == 0;
         let mut overuse = r.frames_lost > 0;
 
         if r.frames_delivered > 0 {
@@ -205,6 +210,7 @@ impl RateController {
             self.decode_over_since_us = None;
         }
 
+        self.report_severe = severe;
         if overuse || severe {
             self.overuse(severe, now_us);
         }
@@ -272,6 +278,7 @@ impl RateController {
     }
 
     fn overuse(&mut self, severe: bool, now_us: u64) {
+        let severe = severe || self.report_severe;
         self.quiet_since_us = now_us;
         self.at_cap_since_us = None;
         if self
@@ -448,6 +455,23 @@ mod tests {
     }
 
     #[test]
+    fn severe_delay_holds_until_the_next_report() {
+        // The latest report measured severe queuing: the next cut is severe whatever
+        // triggers it, until a report says otherwise.
+        let mut c = RateController::new(0);
+        c.on_report(&report(0, 4_000), 50_000);
+        c.on_queue(20_834, 100_000);
+        assert_eq!(c.bitrate_bps(), 8_500_000);
+        c.on_report(&report(1, 34_001), 150_000);
+        assert_eq!(c.bitrate_bps(), 8_500_000);
+        c.on_queue(20_834, 300_000);
+        assert_eq!(c.bitrate_bps(), 5_950_000);
+        c.on_report(&report(2, 4_000), 350_000);
+        c.on_queue(20_834, 500_000);
+        assert_eq!(c.bitrate_bps(), 5_057_500);
+    }
+
+    #[test]
     fn baseline_forgets_after_10_s() {
         let mut c = RateController::new(0);
         c.on_report(&report(0, 4_000), 50_000);
@@ -615,6 +639,28 @@ mod tests {
         let mut c = RateController::new(0);
         decode_reports(&mut c, |i| if i == 10 { 16_000 } else { 16_667 });
         assert_eq!(c.bitrate_bps(), 10_000_000);
+    }
+
+    #[test]
+    fn nothing_through_is_severe() {
+        // Frames lost and none delivered in a window: the link carries nothing, cut hard.
+        let blackout = VideoReport {
+            frames_lost: 3,
+            ..VideoReport::default()
+        };
+        let mut c = RateController::new(0);
+        c.on_report(&blackout, 50_000);
+        assert_eq!(c.bitrate_bps(), 7_000_000);
+        // Some frames still get through: an ordinary cut.
+        let mut c = RateController::new(0);
+        c.on_report(
+            &VideoReport {
+                frames_lost: 1,
+                ..report(0, 5_000)
+            },
+            50_000,
+        );
+        assert_eq!(c.bitrate_bps(), 8_500_000);
     }
 
     #[test]
