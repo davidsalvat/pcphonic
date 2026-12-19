@@ -36,6 +36,19 @@ const FRAME_US: u64 = (FRAME as u64) * 1_000_000 / (RATE as u64);
 const SPEECH_WINDOW: usize = 100;
 /// VAD at or above this marks a speech frame (the leveler's gate).
 const SPEECH_VAD: f32 = 0.6;
+/// Samples of the equal-power crossfade at each join of a concealment run (2.5 ms).
+const JOIN: usize = 120;
+/// Samples over which the outgoing continuation turns from a point reflection (keeps the
+/// slope at the join) into a mirror reflection (keeps the amplitude), 1 ms.
+const SLOPE_SAMPLES: usize = 48;
+
+/// Gains at the start and end of concealment frame `j` (1-based): a linear fade from
+/// 1 - (j-1)/2 to 1 - j/2, never below 0. `fade(0).1` is 1 (the real frame before the run).
+fn fade(j: u32) -> (f32, f32) {
+    let start = (1.0 - (j as f32 - 1.0) / 2.0).clamp(0.0, 1.0);
+    let end = (1.0 - j as f32 / 2.0).clamp(0.0, 1.0);
+    (start, end)
+}
 
 /// Wakes the voice thread when a frame is queued. Empty until the voice thread registers
 /// itself; waking an empty waker does nothing (the thread's `park_timeout` covers that window).
@@ -92,6 +105,8 @@ pub struct VoiceStage {
     marker_pending: Option<u32>,
     speech: [SpeechSlot; SPEECH_WINDOW],
     speech_head: usize,
+    /// Equal-power weights `(incoming, outgoing)` of the [`JOIN`]-sample crossfade.
+    join: [(f32, f32); JOIN],
 }
 
 impl VoiceStage {
@@ -122,6 +137,10 @@ impl VoiceStage {
             marker_pending: None,
             speech: [SpeechSlot::default(); SPEECH_WINDOW],
             speech_head: 0,
+            join: std::array::from_fn(|i| {
+                let x = (i as f32 + 0.5) / JOIN as f32 * std::f32::consts::FRAC_PI_2;
+                (x.sin(), x.cos())
+            }),
         }
     }
 
@@ -178,6 +197,8 @@ impl VoiceStage {
         let class = self
             .expected
             .map_or(SeqClass::InOrder, |e| classify(frame.seq, e));
+        // Gain of the concealment run's last frame at its end, when this frame follows one.
+        let mut after_conceal = None;
         match class {
             SeqClass::InOrder => {}
             SeqClass::Late => {
@@ -189,6 +210,7 @@ impl VoiceStage {
                 for j in 1..=k {
                     pushed += self.conceal(j, frame.arrival_time_us);
                 }
+                after_conceal = Some(fade(k).1);
             }
             SeqClass::LongGap => {
                 v.gap_resets.fetch_add(1, Ordering::Relaxed);
@@ -202,8 +224,13 @@ impl VoiceStage {
         self.expected = Some(frame.seq.wrapping_add(1));
         self.last_capture_us = frame.capture_time_us;
         self.last_send_us = frame.send_time_us;
+        from_i16(&frame.samples[..FRAME], &mut self.buf);
+        if let Some(gain) = after_conceal {
+            // Join concealed -> real, while `last_raw` still holds the concealment source.
+            self.crossfade_in(gain);
+        }
+        // The raw input, not the crossfaded one, is the source of a later concealment.
         from_i16(&frame.samples[..FRAME], &mut self.last_raw);
-        self.buf = self.last_raw;
         let mut out = *frame;
         self.process_into(&mut out);
         self.publish_input();
@@ -212,14 +239,17 @@ impl VoiceStage {
 
     /// Concealment frame `j` (1-based) for the gap revealed by a frame that arrived at
     /// `arrival_us`: the last real input faded linearly from 1 - (j-1)/2 to 1 - j/2 (silence
-    /// from j = 3), stamped as the slot it stands for.
+    /// from j = 3), stamped as the slot it stands for. Its start is crossfaded from the
+    /// previous frame (see [`VoiceStage::crossfade_in`]).
     fn conceal(&mut self, j: u32, arrival_us: u64) -> usize {
-        let start = (1.0 - (j as f32 - 1.0) / 2.0).max(0.0);
-        let end = (1.0 - j as f32 / 2.0).max(0.0);
+        let (start, end) = fade(j);
         for (i, (b, &x)) in self.buf.iter_mut().zip(&self.last_raw).enumerate() {
             let g = start + (end - start) * (i as f32 / FRAME as f32);
             *b = x * g;
         }
+        // Joins real -> concealed (j = 1) and concealed -> concealed: the previous frame
+        // ended at gain `fade(j - 1).1`, which is `start`.
+        self.crossfade_in(start);
         let mut out = Frame::empty();
         // `expected` is the first missing slot.
         out.seq = self.expected.unwrap_or(0).wrapping_add(j - 1);
@@ -230,6 +260,24 @@ impl VoiceStage {
         out.concealed = true;
         self.process_into(&mut out);
         self.push(out)
+    }
+
+    /// Equal-power crossfade over the first [`JOIN`] samples of `self.buf` (the incoming
+    /// frame) from the outgoing one's continuation. The outgoing frame ended with
+    /// `last_raw[FRAME - 1] * gain`, so its continuation is `last_raw` reflected about its last
+    /// sample, times `gain`: a point reflection at first (value and slope continue across the
+    /// join), turning into a mirror reflection over [`SLOPE_SAMPLES`] (the amplitude stays that
+    /// of the frame). Repeating a frame from its first sample, or starting a real frame after
+    /// a faded one, would otherwise splice two unrelated samples together (a click).
+    /// Arithmetic on fixed arrays only; the chain's delay is unchanged.
+    fn crossfade_in(&mut self, gain: f32) {
+        for (i, (b, &(w_in, w_out))) in self.buf.iter_mut().zip(&self.join).enumerate() {
+            let end = self.last_raw[FRAME - 1];
+            let mirror = self.last_raw[FRAME - 2 - i];
+            let odd = (1.0 - i as f32 / SLOPE_SAMPLES as f32).max(0.0);
+            let out = mirror + 2.0 * (end - mirror) * odd;
+            *b = *b * w_in + out * gain * w_out;
+        }
     }
 
     /// Runs `self.buf` through the chain into `out`'s samples and publishes the chain's gauges.
@@ -840,19 +888,25 @@ mod tests {
 
     /// Speech with frame `lost` missing against the same speech uninterrupted (`clean`), both
     /// through the stage with `cfg`, sample-aligned by seq. The window is the chain's content
-    /// time of the lost frame and the two frames after it (output samples shifted by the
+    /// time of the lost frames (`run` from `lost`) and the two frames after them (output samples shifted by the
     /// chain's delay), plus, with the denoiser in clean mode, the frame before it: RNNoise's
     /// output for a frame is weighted by the next frame's analysis, so a change reaches back
     /// one frame.
-    fn divergence(cfg: VoiceConfig, pcm: &[i16], clean: &[i16], lost: usize) -> Divergence {
+    fn divergence(
+        cfg: VoiceConfig,
+        pcm: &[i16],
+        clean: &[i16],
+        lost: usize,
+        run: usize,
+    ) -> Divergence {
         let gapped = through_stage(
             cfg,
             pcm,
-            (0..CONTENT_FRAMES as u32).filter(|&s| s as usize != lost),
+            (0..CONTENT_FRAMES as u32).filter(|&s| !(lost..lost + run).contains(&(s as usize))),
         );
         let delay = VoiceChain::new(cfg).latency_samples();
         let before = usize::from(cfg.denoise && !cfg.less_delay);
-        let window = (lost - before) * FL + delay..(lost + 3) * FL + delay;
+        let window = (lost - before) * FL + delay..(lost + run + 2) * FL + delay;
         let peak = f64::from(clean.iter().map(|&s| i32::from(s).abs()).max().unwrap_or(1));
         let outside = clean
             .iter()
@@ -900,7 +954,7 @@ mod tests {
         for cfg in modes() {
             let clean = through_stage(cfg, &pcm, 0..CONTENT_FRAMES as u32);
             for &lost in &lost_frames {
-                let d = divergence(cfg, &pcm, &clean, lost);
+                let d = divergence(cfg, &pcm, &clean, lost, 1);
                 println!(
                     "concealment (less_delay {}, denoise {}, frame {lost}): largest |delta| \
                      outside the window {:.1} dB of peak",
@@ -916,29 +970,32 @@ mod tests {
     }
 
     /// §7 "Concealment content", the step half: no step in the window larger than the speech's
-    /// own largest step. Not met by the §2.b concealment as specified: repeating the last frame
-    /// from its first sample splices its end onto its start, and the real frame then starts
-    /// against the faded (or silent) concealment: measured 1.2 to 8.9 times the speech's own
-    /// largest step (3 164 to 23 886 against 2 678 to 2 695, `i16` units). Kept visible (run
-    /// with `--run-ignored`) until the controller rules.
+    /// own largest step, for runs of 1, 3 and 5 lost frames. The equal-power crossfades at the
+    /// joins of the concealment run ([`JOIN`] samples) keep the repeated frame from splicing
+    /// its end onto its start and the real frame from starting against the faded run.
+    /// Prints the largest step in the window as a multiple of the speech's own.
     #[test]
-    #[ignore = "spec §7 step bound not met by the §2.b concealment formula; ruling pending"]
     fn concealment_has_no_step_beyond_the_speech() {
         let pcm = synth_voice(CONTENT_FRAMES, 1);
         let lost_frames = lost_frames(&pcm);
-        let mut over = 0;
+        let mut worst = 0.0f64;
         for cfg in modes() {
             let clean = through_stage(cfg, &pcm, 0..CONTENT_FRAMES as u32);
             for &lost in &lost_frames {
-                let d = divergence(cfg, &pcm, &clean, lost);
-                println!(
-                    "concealment step (less_delay {}, denoise {}, frame {lost}): {} vs speech {}",
-                    cfg.less_delay, cfg.denoise, d.window_step, d.speech_step
-                );
-                over += usize::from(d.window_step > d.speech_step);
+                for run in [1, 3, 5] {
+                    let d = divergence(cfg, &pcm, &clean, lost, run);
+                    let multiple = f64::from(d.window_step) / f64::from(d.speech_step);
+                    println!(
+                        "concealment step (less_delay {}, denoise {}, frame {lost}, run {run}): \
+                         {} vs speech {} = {multiple:.2}x",
+                        cfg.less_delay, cfg.denoise, d.window_step, d.speech_step
+                    );
+                    worst = worst.max(multiple);
+                }
             }
         }
-        assert_eq!(over, 0, "cases with a step above the speech's own");
+        println!("concealment step: largest multiple of the speech's own step {worst:.2}x");
+        assert!(worst <= 1.0, "{worst:.2}x the speech's largest step");
     }
 
     // ---- Through the receiver (NetSide -> ring A -> stage -> ring B -> AudioSide) ----
