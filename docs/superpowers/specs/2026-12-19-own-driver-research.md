@@ -277,3 +277,42 @@ and outside Steam.
    acceptable for the first shipped gamepad?
 6. **Development VM:** go-ahead to create a Hyper-V VM with test signing for stages 2–3 (the dev host is never put in
    test mode).
+
+## 12. The user's answers (2026-12-19) and what they change
+
+1. **D7 first: yes.** Stage 1 waits for D7.
+2. **Separate folder: yes** (`drivers/`). Why C/C++ rather than Rust: `windows-drivers-rs` generates raw bindings from
+   the WDK headers, so a Rust ACX (KMDF-based) audio driver is possible in principle, but nobody has published one,
+   there are no safe wrappers for ACX or PortCls, and almost all of it would be `unsafe` FFI to C APIs, i.e. Rust
+   without most of Rust's guarantees, plus being first to hit every toolchain problem. **Decision:** the gamepad
+   (UMDF) is tried in Rust first; the audio driver starts in C from the ACX sample, and a Rust port is a stage-2
+   side experiment once the C version measures well.
+3. **Zero budget: nothing is paid** (open-source project). This blocks stage 4 as written: Windows loads a
+   third-party kernel driver on a user's PC only with Microsoft's signature, and attestation signing requires a
+   Partner Center hardware account with an EV certificate, which costs money every year (§7). Paths that may be free,
+   none confirmed, to check before stage 4:
+   - **SignPath Foundation** gives open-source projects a free code-signing certificate (key on their HSM) [24]. It is
+     not an EV certificate; whether Partner Center accepts it to register or to sign submissions is **unknown**
+     (one Microsoft page says submissions may be signed with a standard Authenticode certificate [8b]; the
+     registration rule says EV). Ask SignPath and Microsoft.
+   - **Upstreaming into an open-source driver project that already ships signed builds** (Virtual-Audio-Driver reports
+     signed releases [18], **verify**): we contribute the push/pull interface, they sign. Users would still get a
+     driver that is not ours by name, but it is open source and bundling it is allowed by its licence.
+   - **A sponsor** (a company or foundation that holds an EV certificate and signs for us).
+   - **User-mode drivers (the gamepad, G2)**: whether a UMDF driver package installs on 64-bit Windows 11 with a
+     non-Microsoft Authenticode signature (for example SignPath's) is **not confirmed**; forum reports show failures
+     on Arm64 and with publisher trust [25]. Stage 3 tests it in the VM.
+   If none works, users keep downloading VB-CABLE themselves (guided, never bundled) and the driver stays a
+   developer-only build.
+4. **Do not bundle VB-CABLE.** Agreed: bundling is dropped (option A2 out). Until our driver can be signed for free,
+   the guided download of VB-CABLE stays as the interim path, as in `docs/DESIGN.md` §0 row 3.
+5. **Gamepad scope:** for now it must work with the user's own PS4-style controller (connected to the phone). The
+   phone reads it as an Android `InputDevice`; the PC side is the virtual pad of stage 3. Coverage of XInput-only
+   games is deferred.
+6. **VM: yes.** Stages 2–3 run in a Hyper-V VM with test signing; the dev host is untouched.
+
+24. SignPath Foundation, https://signpath.org/ ; SignPath open-source offer, https://signpath.io/product/open-source
+25. Microsoft Q&A, *Signed Arm64 native printer driver will not install* (community),
+    https://learn.microsoft.com/en-us/answers/questions/2225246/signed-arm64-native-printer-driver-will-not-instal ;
+    OSR, *Publisher of an Authenticode signed catalog has not yet been established as trusted* (forum),
+    https://community.osr.com/t/on-arm-64-win-11-we-are-facing-this-issue-error-0xe0000242-the-publisher-of-an-authenticode-tm-signed-catalog-has-not-yet-been-established-as-trusted/59509

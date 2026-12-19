@@ -16,6 +16,8 @@ estimate) stays in `crates/` and is unit-tested.
 
 ## Global constraints
 
+- **The user's answers are in spec §12:** D7 first; drivers in `drivers/`; zero budget; VB-CABLE never bundled;
+  gamepad scope is the user's PS4-style pad for now; the Hyper-V test-signing VM is approved.
 - **Order:** stage 1 starts only after D7 (wifi clumping, `docs/measurements/2026-12-phase3.md` §6) is fixed or
   explained, or the user says to start anyway. A driver does not touch the network delay.
 - **Nothing elevated, no driver install, no test signing, no boot change on the development host.** Stages 2–3 run
@@ -77,7 +79,7 @@ flag on `run` and `measure cable` (developer console only).
 
 ## Stage 2: test-signed virtual microphone in a VM
 
-Needs: the user's answers to §11 q2 (language) and q6 (VM).
+Answered (spec §12): `drivers/` folder, audio driver in C first; VM approved.
 
 ### Task 2.1: VM and toolchain
 
@@ -122,7 +124,7 @@ user agrees to install it in the VM):
 
 ## Stage 3: virtual gamepad
 
-Needs: the user's answer to §11 q5 (scope). Independent of stage 2's result.
+Scope (spec §12): the user's PS4-style pad, read by the phone. Try the UMDF driver in Rust first. Independent of stage 2's result.
 
 ### Task 3.1: reference with ViGEmBus (developer VM only)
 
@@ -156,7 +158,19 @@ decision on G4 (own XUSB bus driver, §6) before doing anything else.
 
 ## Stage 4: signing, installer, release
 
-Needs: §11 q3 (legal entity, EV certificate, Partner Center account) answered and paid for by the user.
+**Blocked by the zero-budget rule (§12 item 3): nothing is paid.** Before any task below, Task 4.0 must find a free
+way to get a driver signature that Windows accepts on users' PCs.
+
+### Task 4.0: free signing path
+
+- [ ] Ask SignPath Foundation whether its free open-source certificate can register a Partner Center hardware
+      account and sign attestation submissions; ask Microsoft Partner Center support the same.
+- [ ] Check open-source driver projects that already ship attestation-signed builds (Virtual-Audio-Driver first)
+      and whether they would take our push/pull interface upstream and sign it.
+- [ ] In the VM with test signing **off**: does a UMDF gamepad package signed only with a non-Microsoft Authenticode
+      certificate install and load on Windows 11 x64?
+- [ ] Write the answer in the report. If no free path exists, stop here: users keep the guided VB-CABLE download
+      (never bundled) and the drivers stay developer-only.
 
 - [ ] One driver package (audio + gamepad INFs, catalog), built reproducibly in CI from pinned EWDK.
 - [ ] Attestation submission via Partner Center; record the steps (no secrets) in `docs/`.
