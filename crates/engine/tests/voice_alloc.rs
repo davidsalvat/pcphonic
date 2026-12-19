@@ -235,8 +235,17 @@ fn no_allocation_with_automatic_profile_switches() {
         samples_per_frame: FL as u16,
         codec: CODEC_PCM_I16LE,
     }));
-    // Silence (VAD 0, so every switch is allowed) and the phone moving around: 2.5 s per
-    // position.
+    // The phone moving around, 2.5 s per position, in silence (VAD 0, so every switch is
+    // allowed) but for 0.6 s of a close "voice" at the ear (Ear needs one): RNNoise reads a
+    // steady 440 Hz tone as speech. Made before the measurement.
+    const VOICE_FRAMES: usize = 60;
+    let voice: Vec<i16> = (0..VOICE_FRAMES * FL)
+        .map(|n| {
+            let t = n as f32 / SAMPLE_RATE as f32;
+            (3_000.0 * (2.0 * std::f32::consts::PI * 440.0 * t).sin()) as i16
+        })
+        .collect();
+    let silence = [0i16; FL];
     let positions: [&[(u8, i16)]; 4] = [
         &[
             (event_kind::PROXIMITY, 1),
@@ -276,7 +285,9 @@ fn no_allocation_with_automatic_profile_switches() {
                 codec: CODEC_PCM_I16LE,
                 samples: FL as u16,
             };
-            let n = encode_mic(&h, &[0i16; FL], &mut dg).expect("encode");
+            let k = seq as usize * FL;
+            let pcm = voice.get(k..k + FL).unwrap_or(&silence);
+            let n = encode_mic(&h, pcm, &mut dg).expect("encode");
             assert_eq!(p.net.on_quic_datagram(&dg[..n], t), NetEvent::Audio);
             p.voice.run_once(t + 300);
             p.audio.fill(&mut out, t, 20_000);

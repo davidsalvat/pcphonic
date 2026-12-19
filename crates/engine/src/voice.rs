@@ -44,8 +44,9 @@ pub(crate) const COMMAND_SLOTS: usize = 16;
 const FRAME_US: u64 = (FRAME as u64) * 1_000_000 / (RATE as u64);
 /// Frames in the speech-level window (1 s).
 const SPEECH_WINDOW: usize = 100;
-/// VAD at or above this marks a speech frame (the leveler's gate).
-const SPEECH_VAD: f32 = 0.6;
+/// VAD at or above this marks a speech frame (the leveler's gate; the automatic profile reads
+/// its close voice on the same frames).
+const SPEECH_VAD: f32 = pcphonic_dsp::voice::auto::SPEECH_VAD;
 /// Samples of the equal-power crossfade at each join of a concealment run (2.5 ms).
 const JOIN: usize = 120;
 /// Samples over which the join's continuation turns from a point into a mirror reflection
@@ -1968,6 +1969,18 @@ mod tests {
     /// Runs `n` silent frames from `first`, with `events` (frame, event) before their frame;
     /// returns the profile in effect after each frame.
     fn run_silent(r: &mut Rig, first: u32, n: u32, events: &[(u32, VoiceItem)]) -> Vec<ProfileId> {
+        run_voice(r, first, n, events, 0, &[])
+    }
+
+    /// [`run_silent`], but the frames from `voice_at` carry `voice` (whole frames).
+    fn run_voice(
+        r: &mut Rig,
+        first: u32,
+        n: u32,
+        events: &[(u32, VoiceItem)],
+        voice_at: u32,
+        voice: &[i16],
+    ) -> Vec<ProfileId> {
         let silence = [0i16; FL];
         (first..first + n)
             .map(|seq| {
@@ -1976,10 +1989,19 @@ mod tests {
                     .filter(|(at, _)| *at == seq)
                     .map(|(_, e)| *e)
                     .collect();
-                step(r, seq, &silence, &now);
+                let k = seq.wrapping_sub(voice_at) as usize * FL;
+                let pcm = voice.get(k..k + FL).unwrap_or(&silence);
+                step(r, seq, pcm, &now);
                 r.stage.profile()
             })
             .collect()
+    }
+
+    /// One second of the synthetic voice at its own level (about -20 dBFS RMS): a voice heard
+    /// close, at the ear (Task 14 device run, D1: Ear needs it).
+    fn close_voice() -> Vec<i16> {
+        let v = synth_voice(150, 7);
+        v[50 * FL..].to_vec()
     }
 
     fn at_frame(at: u32, events: &[VoiceItem]) -> Vec<(u32, VoiceItem)> {
@@ -2003,8 +2025,16 @@ mod tests {
             sensor(2, event_kind::PROXIMITY, 1),
             sensor(3, event_kind::POSTURE, i16::from(posture::HANDHELD)),
         ];
+        // Silent: near and held without a close voice may be a pocket (Task 14 device run,
+        // D1), so Hand, never Ear.
         let p = run_silent(&mut r, 300, 300, &at_frame(350, &to_ear));
-        assert_eq!(p.iter().position(|&x| x == ProfileId::Ear), Some(250));
+        assert_eq!(p.iter().position(|&x| x == ProfileId::Hand), Some(250));
+        assert!(!p.contains(&ProfileId::Ear));
+        // Talking at the ear: Ear, 2 s after the close voice is first heard, in a pause.
+        let p = run_voice(&mut r, 600, 400, &[], 600, &close_voice());
+        let at = p.iter().position(|&x| x == ProfileId::Ear).expect("Ear");
+        assert!((200..=300).contains(&at), "Ear at {at}");
+        assert!(p[at..].iter().all(|&x| x == ProfileId::Ear));
         assert_eq!(r.stage.chain.config().profile, ProfileId::Ear);
     }
 
@@ -2019,7 +2049,7 @@ mod tests {
             "set at start"
         );
         r.stage.set_auto(true);
-        // Face down on the table, then picked up to the ear.
+        // Face down on the table, then picked up to the ear, talking.
         let face_down = [
             sensor(0, event_kind::POSTURE, i16::from(posture::LYING_STILL)),
             sensor(1, event_kind::PROXIMITY, 1),
@@ -2027,12 +2057,15 @@ mod tests {
         let held = [sensor(2, event_kind::POSTURE, i16::from(posture::HANDHELD))];
         let mut events = at_frame(0, &face_down);
         events.extend(at_frame(300, &held));
-        let p = run_silent(&mut r, 0, 600, &events);
+        let p = run_voice(&mut r, 0, 600, &events, 300, &close_voice());
         assert_eq!(p[250], ProfileId::Table, "face down is a table");
         assert_eq!(r.stats.voice.profile(), Some(ProfileId::Ear));
+        let to_ear = p.iter().position(|&x| x == ProfileId::Ear).expect("Ear");
+        let to_ear = u32::try_from(to_ear).expect("small");
+        assert!((500..=600).contains(&to_ear), "Ear at {to_ear}");
         let (log, total) = r.stats.voice.auto_switch_log();
         assert_eq!(total, 2);
-        // `run_silent` runs frame `seq` at PC time arrival(seq) + 300 us.
+        // `run_voice` runs frame `seq` at PC time arrival(seq) + 300 us.
         let ms = |seq: u32| (arrival(seq) + 300) / 1_000;
         assert_eq!(
             log,
@@ -2044,7 +2077,7 @@ mod tests {
                     reason: AutoReason::FaceDown,
                 },
                 AutoSwitch {
-                    at_ms: ms(500),
+                    at_ms: ms(to_ear),
                     from: ProfileId::Table,
                     to: ProfileId::Ear,
                     reason: AutoReason::NearAndHeld,
@@ -2138,6 +2171,12 @@ mod tests {
     const SPEECH_PART: u32 = 1_200;
     const TONE_PART: u32 = 2_100;
 
+    /// Frames where [`auto_switch_is_click_free`]'s tone gives way to a short close voice (Ear
+    /// needs one, Task 14 device run D1).
+    const CLOSE_BURSTS: [u32; 1] = [SPEECH_PART + 600];
+    /// Length of each burst (the first half second of [`close_voice`]: a short phrase).
+    const BURST_FRAMES: u32 = 50;
+
     /// What one run of [`auto_switch_is_click_free`]'s signal gave: the output by seq, and the
     /// profile and leveler gain after each frame.
     struct AutoRun {
@@ -2161,6 +2200,7 @@ mod tests {
         let voice = synth_voice(SPEECH_PART as usize, 3);
         let quiet = db_to_lin(-35.0);
         let tone_amp = db_to_lin(-58.0) * std::f32::consts::SQRT_2 * 32_768.0;
+        let burst = close_voice();
         let mut r = rig_with(16, cfg);
         r.stage.set_auto(auto);
         let mut run = AutoRun {
@@ -2184,6 +2224,13 @@ mod tests {
                     (tone_amp * (2.0 * std::f32::consts::PI * TONE_HZ * t).sin()).round() as i16
                 };
             }
+            if let Some(&at) = CLOSE_BURSTS
+                .iter()
+                .find(|&&at| (at..at + BURST_FRAMES).contains(&seq))
+            {
+                let k = (seq - at) as usize * FL;
+                x.copy_from_slice(&burst[k..k + FL]);
+            }
             for &(_, c) in commands.iter().filter(|(at, _)| *at == seq) {
                 r.commands.push(c).expect("queue");
             }
@@ -2203,9 +2250,11 @@ mod tests {
     ///
     /// 12 s of quiet synthetic speech (-55 dBFS) with the phone lying still: Hand -> Table at
     /// 2 s, then Table -> Far after 5 s of quiet speech, both in pauses, while the leveler
-    /// climbs to Far's +36 dB maximum. Then a 2 kHz tone at -58 dBFS while the phone goes to
-    /// the ear (Far at its maximum -> Ear, whose maximum is 12 dB lower), back to the hand,
-    /// onto the table, picked up to the ear, and a handling span.
+    /// climbs to Far's +36 dB maximum. Then a 2 kHz tone at -58 dBFS while the phone is held
+    /// near without a close voice (a pocket: Far at its maximum -> Hand, whose maximum is 6 dB
+    /// lower), a half-second close voice at the ear (-> Ear: a close voice drives the gain far
+    /// below every maximum, so Ear is never entered at Far's), back to the hand, onto the
+    /// table, and a handling span.
     /// - On the tone, a switch's window (1.5 s, the leveler's whole ramp) is compared with the
     ///   tone's own step: the larger of the steady second before and the steady second after.
     /// - On speech, as in the concealment test, the window (50 ms: the 20 ms ramps and the
@@ -2226,18 +2275,13 @@ mod tests {
                 B + 100,
                 sensor(3, event_kind::POSTURE, i16::from(posture::HANDHELD)),
             ),
-            (B + 600, sensor(4, event_kind::PROXIMITY, 0)),
+            (B + 900, sensor(4, event_kind::PROXIMITY, 0)),
             (
-                B + 1_000,
+                B + 1_200,
                 sensor(5, event_kind::POSTURE, i16::from(posture::LYING_STILL)),
             ),
-            (B + 1_400, sensor(6, event_kind::PROXIMITY, 1)),
-            (
-                B + 1_400,
-                sensor(7, event_kind::POSTURE, i16::from(posture::HANDHELD)),
-            ),
-            (B + 1_800, sensor(8, event_kind::HANDLING, 1)),
-            (B + 1_830, sensor(9, event_kind::HANDLING, 0)),
+            (B + 1_800, sensor(6, event_kind::HANDLING, 1)),
+            (B + 1_830, sensor(7, event_kind::HANDLING, 0)),
         ]
         .into();
         let mut worst = 0.0f64;
@@ -2253,19 +2297,24 @@ mod tests {
                 [
                     ProfileId::Table,
                     ProfileId::Far,
+                    ProfileId::Hand,
                     ProfileId::Ear,
                     ProfileId::Hand,
-                    ProfileId::Table,
-                    ProfileId::Ear
+                    ProfileId::Table
                 ],
                 "{cfg:?}: {switches:?}"
             );
             assert!(switches[1].0 < B, "{cfg:?}: Far is reached in speech");
-            // The required case: a profile at its maximum gain (Far, +36 dB) to Ear (+24 dB).
-            let (to_ear, _) = switches[2];
-            assert_eq!(run.gains[to_ear as usize - 1], 36.0, "{cfg:?}");
-            assert!(run.gains[to_ear as usize + 100] > 24.0, "{cfg:?}: ramping");
-            assert_eq!(run.gains[(to_ear + WINDOW) as usize], 24.0, "{cfg:?}");
+            // The required case: a profile at its maximum gain (Far, +36 dB) to a lower maximum
+            // (Hand, +30 dB), ramped down.
+            let (to_hand, _) = switches[2];
+            assert_eq!(run.gains[to_hand as usize - 1], 36.0, "{cfg:?}");
+            assert!(run.gains[to_hand as usize + 30] > 30.0, "{cfg:?}: ramping");
+            assert_eq!(run.gains[(to_hand + WINDOW) as usize], 30.0, "{cfg:?}");
+            // Ear only after the close voice, which ends before the window of the switch.
+            let (to_ear, _) = switches[3];
+            let burst_end = CLOSE_BURSTS[0] + BURST_FRAMES;
+            assert!(to_ear > burst_end + 100, "{cfg:?}: {switches:?}");
 
             let frames =
                 |out: &[i16], a: u32, b: u32| max_step(&out[a as usize * FL..b as usize * FL]);
