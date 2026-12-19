@@ -9,8 +9,10 @@
 //! passed in by the caller, and every decision comes back as an output the caller acts on.
 
 pub mod flow;
+pub mod measure;
 
 pub use flow::{
     Device, DeviceKey, Flow, FlowId, FlowKind, FlowSpec, PairKey, PathKind, Role, RouteError,
     VIDEO_MIN_KBPS, path_allowed,
 };
+pub use measure::{BurstSample, PathMeter, PathStats, ProbeOutcome, ProbeSample};
