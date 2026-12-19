@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from "svelte";
   import { get } from "svelte/store";
   import { getBridge } from "./bridge";
   import Settings from "./settings/Settings.svelte";
@@ -11,16 +12,24 @@
   const bridge = withPrefs(raw, prefs);
 
   let settingsOpen = $state(false);
+  let under = $state<HTMLElement>();
+
+  /** Back to the window, the keyboard where it left it: on the settings button. */
+  async function closeSettings() {
+    settingsOpen = false;
+    await tick();
+    under?.querySelector<HTMLElement>("[data-open-settings]")?.focus();
+  }
 </script>
 
 <div class="app">
   <!-- The window stays mounted under the settings page (its drawing keeps its state); inert
        while covered, so the keyboard never reaches it. -->
-  <div class="under" inert={settingsOpen}>
+  <div class="under" inert={settingsOpen} bind:this={under}>
     <Window {bridge} showNumbers={$prefs.showNumbers} onOpenSettings={() => (settingsOpen = true)} />
   </div>
   {#if settingsOpen}
-    <Settings {bridge} {prefs} onBack={() => (settingsOpen = false)} />
+    <Settings {bridge} {prefs} onBack={closeSettings} />
   {/if}
 </div>
 

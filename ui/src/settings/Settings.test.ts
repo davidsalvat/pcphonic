@@ -40,6 +40,8 @@ const fire = (el: Element, type: string, init: Record<string, unknown> = {}) => 
   el.dispatchEvent(e);
   flushSync();
 };
+/** jsdom does not reflect `inert` as an attribute when Svelte sets the property. */
+const isInert = (el: Element | null) => !!el && (el.hasAttribute("inert") || (el as HTMLElement & { inert?: boolean }).inert === true);
 const compareCalls = (raw: FakeBridge) => raw.calls.filter((c) => c.name === "compare").map((c) => c.args[0]);
 
 async function holdButton(raw: FakeBridge) {
@@ -229,5 +231,105 @@ describe("Settings", () => {
     const btn = await holdButton(raw);
     fire(btn, "pointerdown", { button: 2 });
     expect(compareCalls(raw)).toEqual([]);
+  });
+
+  it("segmented_arrow_keys_move_the_choice", async () => {
+    const { raw } = setup([{ atMs: 0, snapshot: { connection: "connected", position: "table" } }]);
+    await settle();
+    const group = document.querySelector<HTMLElement>("[role=radiogroup][aria-labelledby=where]")!;
+    const radios = () => [...group.querySelectorAll<HTMLButtonElement>("[role=radio]")];
+    // One tab stop per group, on the checked option.
+    expect(radios().map((r) => r.tabIndex)).toEqual([0, -1]);
+    radios()[0].focus();
+    fire(radios()[0], "keydown", { key: "ArrowRight" });
+    await settle();
+    expect(raw.calls).toEqual([{ name: "setPosition", args: ["table"] }]);
+    expect(document.activeElement).toBe(radios()[1]);
+    expect(radios().map((r) => r.tabIndex)).toEqual([-1, 0]);
+
+    const five = document.querySelector<HTMLElement>(`[role=radiogroup][aria-label="${t("settings.whichPosition")}"]`)!;
+    expect(five.getAttribute("aria-labelledby")).toBeNull();
+    const fiveRadios = () => [...five.querySelectorAll<HTMLButtonElement>("[role=radio]")];
+    expect(fiveRadios().map((r) => r.tabIndex)).toEqual([-1, -1, 0, -1, -1]);
+    for (const key of ["End", "Home", "ArrowLeft", "ArrowUp", "ArrowDown"]) {
+      fire(document.activeElement === radios()[1] ? fiveRadios()[2] : document.activeElement!, "keydown", { key });
+      await settle();
+    }
+    expect(raw.calls.slice(1).map((c) => c.args[0])).toEqual(["far", "ear", "far", "pocket", "far"]);
+    expect(document.activeElement).toBe(fiveRadios()[4]);
+    fire(fiveRadios()[4], "keydown", { key: "a" });
+    expect(raw.calls).toHaveLength(6);
+
+    // Left from "Elegir yo" goes back to automatic.
+    fire(radios()[1], "keydown", { key: "ArrowLeft" });
+    await settle();
+    expect(raw.calls.at(-1)).toEqual({ name: "setPosition", args: ["auto"] });
+  });
+
+  it("opening_puts_the_keyboard_on_volver", () => {
+    setup();
+    expect(document.activeElement?.textContent?.trim()).toBe(t("settings.back"));
+  });
+
+  it("a_phone_paired_after_volver_still_shows_up", async () => {
+    let paired = false;
+    const raw = fakeBridge([
+      { atMs: 10, pairingUri: "https://pcphonic.app/p#x" },
+      { atMs: 30, pairingUri: null },
+    ]);
+    const bridge = {
+      ...raw,
+      phones: async () => (paired ? [{ key: "n", label: "Pixel 8" }] : []),
+    };
+    app = mount(Settings, { target: document.body, props: { bridge, prefs: writable<Prefs>({ ...DEFAULT_PREFS }) } });
+    flushSync();
+    byText(t("settings.connectAnother")).click();
+    await new Promise((r) => setTimeout(r, 15));
+    flushSync();
+    // The code covers the page: nothing under it takes the keyboard.
+    expect(isInert(document.querySelector(".scroll"))).toBe(true);
+    const backs = [...document.querySelectorAll<HTMLButtonElement>("button.back")];
+    expect(isInert(backs[0])).toBe(true);
+    backs[1].click(); // "Volver" on the code layer
+    flushSync();
+    expect(isInert(document.querySelector(".scroll"))).toBe(false);
+    paired = true;
+    await new Promise((r) => setTimeout(r, 25));
+    await settle();
+    expect(document.body.textContent).toContain("Pixel 8");
+  });
+
+  it("failures_keep_the_last_list_and_remove_rereads", async () => {
+    const raw = fakeBridge([]);
+    let reads = 0;
+    const bridge = {
+      ...raw,
+      phones: async () => {
+        reads++;
+        if (reads === 1) return [{ key: "a", label: "Xiaomi 14T Pro" }];
+        throw new Error("down");
+      },
+      forgetPhone: () => {
+        throw new Error("down");
+      },
+    };
+    app = mount(Settings, { target: document.body, props: { bridge, prefs: writable<Prefs>({ ...DEFAULT_PREFS }) } });
+    await settle();
+    document.querySelector<HTMLButtonElement>('[data-remove="a"]')!.click();
+    await settle();
+    byText(t("settings.yes")).click();
+    await settle();
+    expect(reads).toBe(2);
+    expect(document.body.textContent).toContain("Xiaomi 14T Pro");
+  });
+
+  it("experts_fold_points_at_its_region_only_when_open", () => {
+    setup();
+    const fold = byText(t("settings.experts"));
+    expect(fold.hasAttribute("aria-controls")).toBe(false);
+    fold.click();
+    flushSync();
+    expect(fold.getAttribute("aria-controls")).toBe("experts");
+    expect(document.getElementById("experts")).not.toBeNull();
   });
 });

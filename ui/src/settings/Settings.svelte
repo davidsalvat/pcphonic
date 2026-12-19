@@ -1,12 +1,13 @@
 <script lang="ts">
   /* Ajustes: a plain page over the window, rows on the background with hairline rules, every
      control right-aligned in one column. Only what the receiver backs today (spec §2, §3). */
-  import { onDestroy, tick, untrack } from "svelte";
+  import { onDestroy, onMount, tick, untrack } from "svelte";
   import type { Writable } from "svelte/store";
   import type { Bridge, PhoneEntry, Position } from "../bridge/types";
   import { language, t } from "../lib/i18n";
   import Pairing from "../window/Pairing.svelte";
   import { holdToCompare } from "./hold";
+  import Segmented from "./Segmented.svelte";
   import {
     HEIGHT_MAX_CM,
     HEIGHT_MIN_CM,
@@ -48,6 +49,16 @@
 
   const p = $derived($prefs);
   const fixed = $derived(p.position !== "auto");
+  const modes = $derived([
+    { value: "auto" as const, label: t("settings.auto") },
+    { value: "fixed" as const, label: t("settings.chooseYourself") },
+  ]);
+  const positions = $derived(POSITIONS.map((pos) => ({ value: pos, label: t(POSITION_KEY[pos]) })));
+  /** The pairing layer covers the page: nothing under it takes focus. */
+  const covered = $derived(pairingWanted && pairingUri !== null);
+
+  let backButton = $state<HTMLButtonElement>();
+  onMount(() => backButton?.focus());
 
   $effect(() => {
     const b = bridge;
@@ -59,12 +70,11 @@
     const stops = [
       b.onSnapshot((s) => (sensed = s.position)),
       b.onPairing((uri) => {
+        const closed = uri === null && pairingUri !== null;
         pairingUri = uri;
-        if (uri === null && pairingWanted) {
-          // Paired (or the code expired): back to the list, which may have a new phone.
-          pairingWanted = false;
-          void readPhones();
-        }
+        if (uri === null) pairingWanted = false;
+        // Paired (or the code expired), even after "Volver": the list may have a new phone.
+        if (closed) void readPhones();
       }),
     ];
     void b.pairingUri().then((uri) => {
@@ -77,17 +87,23 @@
     };
 
     async function readPhones() {
-      const list = await b.phones();
-      if (alive) phones = list;
+      const list = await safePhones(b);
+      if (alive && list) phones = list;
     }
   }
 
-  function chooseAuto() {
-    if (fixed) bridge.setPosition("auto");
+  /** The phone list, or null when the PC side could not say (the last list stays). */
+  async function safePhones(b: Bridge): Promise<PhoneEntry[] | null> {
+    try {
+      return await b.phones();
+    } catch {
+      return null;
+    }
   }
 
-  function chooseYourself() {
-    if (!fixed) bridge.setPosition(sensed ?? "hand");
+  function chooseMode(mode: "auto" | "fixed") {
+    if (mode === "auto" && fixed) bridge.setPosition("auto");
+    if (mode === "fixed" && !fixed) bridge.setPosition(sensed ?? "hand");
   }
 
   function setHeight(e: Event) {
@@ -109,8 +125,13 @@
 
   async function remove(key: string) {
     confirming = null;
-    bridge.forgetPhone(key);
-    phones = await bridge.phones();
+    try {
+      bridge.forgetPhone(key);
+    } catch {
+      // Re-read anyway: the list says whether it went.
+    }
+    const list = await safePhones(bridge);
+    if (list) phones = list;
   }
 
   function connectAnother() {
@@ -138,7 +159,7 @@
 </script>
 
 <section class="settings">
-  <button type="button" class="back" onclick={onBack}>
+  <button type="button" class="back" inert={covered} bind:this={backButton} onclick={onBack}>
     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
       stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
       <path d="M15 6l-6 6 6 6" />
@@ -146,36 +167,27 @@
     {t("settings.back")}
   </button>
 
-  <div class="scroll">
+  <div class="scroll" inert={covered}>
     <div class="col">
       <h2>{t("window.settings")}</h2>
 
       <div class="row">
         <span class="label" id="where">{t("settings.where")}</span>
-        <div class="seg" role="radiogroup" aria-labelledby="where">
-          <button type="button" role="radio" aria-checked={!fixed} class:on={!fixed} onclick={chooseAuto}>
-            {t("settings.auto")}
-          </button>
-          <button type="button" role="radio" aria-checked={fixed} class:on={fixed} onclick={chooseYourself}>
-            {t("settings.chooseYourself")}
-          </button>
-        </div>
+        <Segmented
+          options={modes}
+          value={fixed ? "fixed" : "auto"}
+          onSelect={chooseMode}
+          labelledby="where"
+        />
       </div>
       {#if fixed}
         <div class="row sub">
-          <div class="seg" role="radiogroup" aria-labelledby="where">
-            {#each POSITIONS as pos (pos)}
-              <button
-                type="button"
-                role="radio"
-                aria-checked={p.position === pos}
-                class:on={p.position === pos}
-                onclick={() => bridge.setPosition(pos)}
-              >
-                {t(POSITION_KEY[pos])}
-              </button>
-            {/each}
-          </div>
+          <Segmented
+            options={positions}
+            value={fixed ? (p.position as Position) : null}
+            onSelect={(pos) => bridge.setPosition(pos)}
+            label={t("settings.whichPosition")}
+          />
         </div>
       {/if}
 
@@ -253,7 +265,7 @@
         class="experts"
         class:open={expertsOpen}
         aria-expanded={expertsOpen}
-        aria-controls="experts"
+        aria-controls={expertsOpen ? "experts" : undefined}
         onclick={() => (expertsOpen = !expertsOpen)}
       >
         {t("settings.experts")}
@@ -363,7 +375,7 @@
 
   .back:hover {
     color: var(--text);
-    background: rgb(255 255 255 / 0.05);
+    background: var(--hover);
   }
 
   h2 {
@@ -429,40 +441,6 @@
     height: 36px;
   }
 
-  /* Segmented control: a sunken track, the current choice raised. */
-  .seg {
-    display: flex;
-    justify-self: end;
-    height: 36px;
-    padding: 3px;
-    border-radius: 9px;
-    background: var(--bg-sunken);
-    box-shadow: inset 0 0 0 1px var(--line);
-  }
-
-  .seg button {
-    height: 30px;
-    padding: 0 14px;
-    border: 0;
-    border-radius: 6px;
-    background: none;
-    color: var(--text-2);
-    font-size: 13.5px;
-    font-weight: 500;
-    white-space: nowrap;
-    cursor: pointer;
-  }
-
-  .seg button.on {
-    background: var(--bg-raised);
-    color: var(--text);
-    box-shadow: inset 0 -2px 0 var(--accent);
-  }
-
-  .seg button:not(.on):hover {
-    color: var(--text);
-  }
-
   .toggle {
     position: relative;
     flex: none;
@@ -516,9 +494,9 @@
 
   .text {
     justify-self: start;
-    /* Room for the focus ring without moving the text off the column edges. */
-    margin: -4px -6px;
-    padding: 4px 6px;
+    /* Room for the focus ring, drawn inside the button so it never leaves the column. */
+    margin: -4px 0;
+    padding: 4px;
     border: 0;
     border-radius: 6px;
     background: none;
@@ -532,12 +510,16 @@
     justify-self: end;
   }
 
+  .text:focus-visible {
+    outline-offset: -2px;
+  }
+
   .text:hover {
     text-decoration: underline;
   }
 
   .confirm {
-    gap: 18px;
+    gap: 14px;
   }
 
   .confirm .ask {

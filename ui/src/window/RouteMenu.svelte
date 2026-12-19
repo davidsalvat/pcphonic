@@ -102,7 +102,7 @@
   .ctl:hover:not(:disabled),
   .ctl[aria-expanded="true"] {
     color: var(--text);
-    background: rgb(255 255 255 / 0.05);
+    background: var(--hover);
   }
 
   .ctl:disabled {
@@ -137,7 +137,7 @@
     list-style: none;
     background: var(--bg-raised);
     border-top: 2px solid var(--accent);
-    box-shadow: 0 20px 40px -10px rgb(0 0 0 / 0.6);
+    box-shadow: var(--menu-shadow);
   }
 
   li {

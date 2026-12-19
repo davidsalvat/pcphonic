@@ -123,7 +123,13 @@
   <div class="top">
     <RouteMenu active={view.routeIcon} bars={view.bars} />
     <span class="sep" aria-hidden="true"></span>
-    <button type="button" class="ctl" aria-label={t("window.settings")} onclick={onOpenSettings}>
+    <button
+      type="button"
+      class="ctl"
+      data-open-settings
+      aria-label={t("window.settings")}
+      onclick={onOpenSettings}
+    >
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
         stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"
         focusable="false">
@@ -193,7 +199,7 @@
 
   .ctl:hover {
     color: var(--text);
-    background: rgb(255 255 255 / 0.05);
+    background: var(--hover);
   }
 
   .ctl svg {
