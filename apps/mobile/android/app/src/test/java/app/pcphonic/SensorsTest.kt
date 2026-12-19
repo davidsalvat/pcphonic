@@ -76,6 +76,108 @@ class SensorsTest {
         Triple(1.2 + 0.01 * rnd.nextGaussian(), 9.2 + 0.01 * rnd.nextGaussian(), 2.8 + 0.01 * rnd.nextGaussian())
     }
 
+    /** Flat on a table ([down]: face down), tilted [tiltDeg] off flat, only the sensor's own noise. */
+    private fun flatStill(rnd: Random, down: Boolean = false, tiltDeg: Double = 0.0) = { _: Double ->
+        val a = Math.toRadians(tiltDeg)
+        val z = if (down) -9.81 * Math.cos(a) else 9.81 * Math.cos(a)
+        Triple(9.81 * Math.sin(a) + 0.01 * rnd.nextGaussian(), 0.01 * rnd.nextGaussian(), z + 0.01 * rnd.nextGaussian())
+    }
+
+    /** Task 14 device run, D2: sliding the phone flat on the table (face up or down) keeps the table posture. */
+    @Test
+    fun sliding_flat_on_the_table_stays_lying_still() {
+        for (down in listOf(false, true)) {
+            val rnd = Random(10)
+            val r = PostureReducer()
+            val still = flatStill(rnd, down)
+            val laid = feed(r, 0, 3.0, still)
+            // Pushed around for 4 s: up to 1.5 m/s² along the table, a little rattle across it.
+            val slide = feed(r, 3 * second, 4.0) { t ->
+                val (x, y, z) = still(t)
+                Triple(x + 1.5 * Math.sin(2 * Math.PI * 2 * t), y + 1.0 * Math.sin(2 * Math.PI * 4 * t), z + 0.05 * rnd.nextGaussian())
+            }
+            val after = feed(r, 7 * second, 2.0, still)
+            assertEquals("down $down", listOf(PostureValue.LYING_STILL), postures(laid + slide + after))
+        }
+    }
+
+    /** Task 14 device run, D2: turning the phone on the table (a few degrees off flat) keeps the table posture. */
+    @Test
+    fun turning_flat_on_the_table_stays_lying_still() {
+        val rnd = Random(11)
+        val r = PostureReducer()
+        val laid = feed(r, 0, 3.0, flatStill(rnd, tiltDeg = 5.0))
+        // A half turn in 2 s, twice: the 5° slope of the table turns with it, plus the push.
+        val turn = feed(r, 3 * second, 4.0) { t ->
+            val w = Math.PI / 2 * t
+            val g = 9.81 * Math.sin(Math.toRadians(5.0))
+            Triple(
+                g * Math.cos(w) + 0.6 * Math.sin(2 * Math.PI * 2 * t) + 0.02 * rnd.nextGaussian(),
+                g * Math.sin(w) + 0.6 * Math.cos(2 * Math.PI * 2 * t) + 0.02 * rnd.nextGaussian(),
+                9.81 * Math.cos(Math.toRadians(5.0)) + 0.03 * rnd.nextGaussian(),
+            )
+        }
+        assertEquals(listOf(PostureValue.LYING_STILL), postures(laid + turn))
+    }
+
+    /** Task 14 device run, D2: tilted more than 25° off flat in the hand, or lifted, is no longer the table. */
+    @Test
+    fun tilting_or_lifting_off_the_table_is_handheld() {
+        val rnd = Random(12)
+        // Tilted 30° and held (a hand's tremor).
+        val r = PostureReducer()
+        val laid = feed(r, 0, 3.0, flatStill(rnd))
+        val tilted = feed(r, 3 * second, 3.0) { t ->
+            val (x, y, z) = flatStill(rnd, tiltDeg = 30.0)(t)
+            val tremor = 0.15 * Math.sin(2 * Math.PI * 9 * t)
+            Triple(x + tremor, y + tremor, z + tremor)
+        }
+        assertEquals(listOf(PostureValue.LYING_STILL, PostureValue.HANDHELD), postures(laid + tilted))
+        // Lifted and held flat: the hand moves it up and down.
+        val l = PostureReducer()
+        val laid2 = feed(l, 0, 3.0, flatStill(rnd))
+        val lifted = feed(l, 3 * second, 3.0) { t ->
+            val (x, y, z) = flatStill(rnd)(t)
+            Triple(x + 0.1 * rnd.nextGaussian(), y + 0.1 * rnd.nextGaussian(), z + 0.6 * Math.sin(2 * Math.PI * 2 * t))
+        }
+        val p = postures(laid2 + lifted)
+        assertEquals(PostureValue.LYING_STILL, p.first())
+        assertEquals(PostureValue.HANDHELD, p.last())
+    }
+
+    /** A spread of [spread] m/s² (summed over the three axes), tilted like a phone held reclined. */
+    private fun steadyTilted(rnd: Random, spread: Double) = { _: Double ->
+        val s = spread / Math.sqrt(3.0)
+        Triple(1.2 + s * rnd.nextGaussian(), 7.5 + s * rnd.nextGaussian(), 6.2 + s * rnd.nextGaussian())
+    }
+
+    /** Task 14 device run, D3: a very steady hand while reclined (0.02 m/s² for 5 s) stays handheld. */
+    @Test
+    fun a_very_steady_tilted_hand_stays_handheld() {
+        val rnd = Random(13)
+        val r = PostureReducer()
+        val held = feed(r, 0, 2.0, atEar(rnd, 0.15))
+        val steady = feed(r, 2 * second, 5.0, steadyTilted(rnd, 0.02))
+        val again = feed(r, 7 * second, 2.0, atEar(rnd, 0.15))
+        assertEquals(listOf(PostureValue.HANDHELD), postures(held + steady + again))
+        // Just short of the hold: still nothing.
+        val s = PostureReducer()
+        feed(s, 0, 2.0, atEar(rnd, 0.15))
+        val longer = feed(s, 2 * second, 7.5, steadyTilted(rnd, 0.02))
+        assertTrue(postures(longer).isEmpty())
+    }
+
+    /** Task 14 device run, D3: a tilted phone resting for 9 s (a stand, a bag) is lying still, after the 8 s hold. */
+    @Test
+    fun a_tilted_rest_of_9_s_is_lying_still() {
+        val rnd = Random(14)
+        val r = PostureReducer()
+        feed(r, 0, 2.0, atEar(rnd, 0.15))
+        val p = feed(r, 2 * second, 9.0, steadyTilted(rnd, 0.02)).filter { it.kind == SensorKind.POSTURE }
+        assertEquals(listOf(PostureValue.LYING_STILL), p.map { it.value })
+        assertTrue("held at least 8 s: ${p[0]}", p[0].tNs - 2 * second >= 8 * second)
+    }
+
     @Test
     fun still_and_tilted_is_lying_still_after_the_hold() {
         val rnd = Random(4)
@@ -83,7 +185,7 @@ class SensorsTest {
         val held = feed(r, 0, 2.0, atEar(rnd, 0.15))
         assertEquals(listOf(PostureValue.HANDHELD), postures(held))
         val restFrom = 2 * second
-        val rest = feed(r, restFrom, 4.0, restingUpright(rnd))
+        val rest = feed(r, restFrom, 9.0, restingUpright(rnd))
         val p = rest.filter { it.kind == SensorKind.POSTURE }
         // Never a different class on the way (no Hand blip before the hold ends).
         assertEquals(listOf(PostureValue.LYING_STILL), p.map { it.value })

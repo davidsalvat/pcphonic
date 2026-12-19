@@ -81,6 +81,9 @@ pub struct VoiceSnapshot {
     pub events: u64,
     /// Non-finite input samples replaced by 0 at the chain's entry.
     pub non_finite: u64,
+    /// RMS of the speech frames of the last second, dBFS (the close-voice and quiet-voice meter);
+    /// NaN without speech.
+    pub speech_rms_dbfs: f32,
 }
 
 pub const CSV_HEADER: &str = "elapsed_s,connected,\
@@ -95,10 +98,11 @@ target_frames,frames_skipped_quiet,quic_rtt_us,\
 voice_in_peak_dbfs,voice_in_rms_dbfs,voice_in_clips,voice_vad,voice_gain_db,voice_deess_gr_db,\
 voice_comp_gr_db,voice_lim_gr_db,voice_out_lufs_s,voice_proc_p99_us,voice_proc_max_us,\
 voice_wake_p99_us,voice_bypassed,voice_short,voice_late,voice_concealed,voice_gap_resets,\
-voice_restarts,voice_ring_full,voice_saturated,voice_delay_us,voice_profile,voice_events,voice_non_finite";
+voice_restarts,voice_ring_full,voice_saturated,voice_delay_us,voice_profile,voice_events,voice_non_finite,\
+voice_speech_rms_dbfs";
 
 /// The `voice_*` columns at the end of [`CSV_HEADER`] (empty without the voice stage).
-const VOICE_COLUMN_COUNT: usize = 24;
+const VOICE_COLUMN_COUNT: usize = 25;
 
 /// The `voice_*` cells of one row, in [`CSV_HEADER`] order. A non-finite level is empty.
 fn voice_cells(v: &VoiceSnapshot) -> [String; VOICE_COLUMN_COUNT] {
@@ -135,6 +139,7 @@ fn voice_cells(v: &VoiceSnapshot) -> [String; VOICE_COLUMN_COUNT] {
             .map_or_else(String::new, |p| profile_name(p).to_owned()),
         v.events.to_string(),
         v.non_finite.to_string(),
+        f(v.speech_rms_dbfs, 2),
     ]
 }
 
@@ -259,14 +264,19 @@ pub fn line(p: &Snapshot) -> String {
     let rtt = p
         .clock_rtt_us
         .map_or_else(|| "--".to_owned(), |r| format!("{:.1}", r as f64 / 1000.0));
-    // The voice stage adds its gain only; the rest of its figures are in the CSV.
+    // The voice stage adds its gain and the speech level; the rest of its figures are in the CSV.
     let voice = p.voice.map_or_else(String::new, |v| {
         let gain = if v.gain_db.is_finite() {
             format!("{:+.1}", v.gain_db)
         } else {
             "--".to_owned()
         };
-        format!(" | voice gain {gain} dB")
+        let speech = if v.speech_rms_dbfs.is_finite() {
+            format!("{:.1}", v.speech_rms_dbfs)
+        } else {
+            "--".to_owned()
+        };
+        format!(" | voice gain {gain} dB speech {speech} dBFS")
     });
     format!(
         "[{t:>6.0}s] total p50 {:.1} p95 {:.1} p99 {:.1} max {:.1} ms | p50 cap {:.1} net {:.1} \
@@ -740,7 +750,7 @@ mod tests {
 voice_gain_db,voice_deess_gr_db,voice_comp_gr_db,voice_lim_gr_db,voice_out_lufs_s,\
 voice_proc_p99_us,voice_proc_max_us,voice_wake_p99_us,voice_bypassed,voice_short,voice_late,\
 voice_concealed,voice_gap_resets,voice_restarts,voice_ring_full,voice_saturated,voice_delay_us,\
-voice_profile,voice_events,voice_non_finite";
+voice_profile,voice_events,voice_non_finite,voice_speech_rms_dbfs";
 
     fn voice_sample() -> VoiceSnapshot {
         VoiceSnapshot {
@@ -768,6 +778,7 @@ voice_profile,voice_events,voice_non_finite";
             profile: Some(ProfileId::Ear),
             events: 12,
             non_finite: 13,
+            speech_rms_dbfs: -27.25,
         }
     }
 
@@ -811,13 +822,14 @@ voice_profile,voice_events,voice_non_finite";
         s.voice = Some(voice_sample());
         let row = csv_row(&s);
         assert_eq!(row.split(',').count(), CSV_HEADER.split(',').count());
-        let tail: Vec<&str> = row.rsplit(',').take(24).collect::<Vec<_>>();
+        let tail: Vec<&str> = row.rsplit(',').take(25).collect::<Vec<_>>();
         let tail: Vec<&str> = tail.into_iter().rev().collect();
         assert_eq!(
             tail,
             [
                 "-6.50", "-38.25", "3", "0.875", "14.50", "1.25", "2.50", "0.50", "-18.50", "150",
-                "410", "300", "4", "5", "6", "7", "8", "9", "10", "0", "11000", "ear", "12", "13"
+                "410", "300", "4", "5", "6", "7", "8", "9", "10", "0", "11000", "ear", "12", "13",
+                "-27.25"
             ]
         );
         // A profile not published yet is an empty cell.
@@ -832,7 +844,7 @@ voice_profile,voice_events,voice_non_finite";
     fn voice_columns_empty_without_voice() {
         let row = csv_row(&sample());
         assert_eq!(row.split(',').count(), CSV_HEADER.split(',').count());
-        assert!(row.rsplit(',').take(24).all(str::is_empty), "{row}");
+        assert!(row.rsplit(',').take(25).all(str::is_empty), "{row}");
         assert_eq!(
             cell(&row, "quic_rtt_us"),
             "",
@@ -842,18 +854,26 @@ voice_profile,voice_events,voice_non_finite";
     }
 
     #[test]
-    fn line_adds_only_the_voice_gain() {
+    fn line_adds_the_voice_gain_and_speech_level() {
         let mut s = sample();
         s.voice = Some(voice_sample());
         let l = line(&s);
-        assert!(l.ends_with(" | voice gain +14.5 dB"), "{l}");
+        assert!(
+            l.ends_with(" | voice gain +14.5 dB speech -27.2 dBFS"),
+            "{l}"
+        );
         assert_eq!(l.matches("voice").count(), 1, "{l}");
-        // A non-finite gain never prints NaN.
+        // Non-finite figures (no speech in the last second) never print NaN.
         s.voice = Some(VoiceSnapshot {
             gain_db: f32::NAN,
+            speech_rms_dbfs: f32::NAN,
             ..voice_sample()
         });
-        assert!(line(&s).ends_with(" | voice gain -- dB"), "{}", line(&s));
+        assert!(
+            line(&s).ends_with(" | voice gain -- dB speech -- dBFS"),
+            "{}",
+            line(&s)
+        );
     }
 
     #[test]

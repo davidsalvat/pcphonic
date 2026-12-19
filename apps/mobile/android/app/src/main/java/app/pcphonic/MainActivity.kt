@@ -650,13 +650,12 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun MicSourceSelector(refresh: Boolean) {
         val context = LocalContext.current
-        val raw = remember {
-            rawSourceFor(
-                context.getSystemService(AudioManager::class.java)
-                    ?.getProperty(AudioManager.PROPERTY_SUPPORT_AUDIO_SOURCE_UNPROCESSED),
-            )
+        val unprocessed = remember {
+            context.getSystemService(AudioManager::class.java)
+                ?.getProperty(AudioManager.PROPERTY_SUPPORT_AUDIO_SOURCE_UNPROCESSED)
         }
-        var preset by remember(refresh) { mutableStateOf(Engine.inputPreset) }
+        val raw = rawSourceFor(unprocessed)
+        var preset by remember(refresh) { mutableStateOf(presetFor(Engine.inputPreset, unprocessed)) }
         Column(Modifier.fillMaxWidth()) {
             Text(stringResource(R.string.mic_source_testing), style = MaterialTheme.typography.labelLarge)
             RadioGroup(
@@ -680,7 +679,12 @@ class MainActivity : ComponentActivity() {
         onForget: (SavedComputer) -> Unit,
         onClose: () -> Unit,
     ) {
-        var preset by remember { mutableStateOf(Engine.inputPreset) }
+        val context = LocalContext.current
+        val unprocessed = remember {
+            context.getSystemService(AudioManager::class.java)
+                ?.getProperty(AudioManager.PROPERTY_SUPPORT_AUDIO_SOURCE_UNPROCESSED)
+        }
+        var preset by remember { mutableStateOf(presetFor(Engine.inputPreset, unprocessed)) }
         var transport by remember { mutableStateOf(Engine.devTransport) }
         var congestion by remember { mutableStateOf(Engine.devCongestion) }
         AlertDialog(

@@ -5,9 +5,10 @@
 //! 1. finite guard (NaN/inf → 0, counted; anything else clamped to [-1, 1]) and input meter;
 //! 2. 4th-order high-pass;
 //! 3. leveler gain ([`Leveler::apply`]) and its peak guard;
-//! 4. [`DenoiseMix`] (RNNoise always runs, for its VAD);
+//! 4. [`DenoiseMix`] (RNNoise always runs, for its VAD), with the speech level while the speaker
+//!    is heard (`SPEECH_ATTEN_DB`, plus the same extra attenuation as the floor);
 //! 5. leveler measurement on the post-denoiser signal with that VAD, passed only for frames
-//!    12 dB above the tracked noise floor (the fallback energy gate, see [`NoiseFloor`]);
+//!    12 dB above the tracked noise floor (the fallback energy gate, see `NoiseFloor`);
 //! 6. EQ: low shelf, mud cut, presence, air;
 //! 7. de-esser; 8. compressor;
 //! 9. compare crossfade between the chain and Original ([`DenoiseMix::dry`]: the delay-matched
@@ -27,7 +28,8 @@
 use super::biquad::{Biquad, Coeffs, Hpf4};
 use super::compressor::Compressor;
 use super::deesser::DeEsser;
-use super::denoise::{DenoiseMix, DenoiseMode, Denoiser, RnnDenoiser};
+use super::denoise::{DenoiseMix, DenoiseMode, Denoiser, RnnDenoiser, SPEECH_ATTEN_DB};
+use super::floor::NoiseFloor;
 use super::leveler::Leveler;
 use super::limiter::{LOOKAHEAD, Limiter};
 use super::meter::{InputLevel, KMeter, input_level};
@@ -40,71 +42,9 @@ const PROFILE_RAMP: u32 = 960;
 const XFADE: u32 = 480;
 /// Frames of low-level noise that [`VoiceChain::warm_up`] runs through every stage.
 const WARM_UP_FRAMES: u64 = 12;
-/// Frames per block of the noise-floor tracker (100 ms).
-const FLOOR_BLOCK: u32 = 10;
-/// Blocks the noise floor is the minimum of (2 s).
-const FLOOR_BLOCKS: usize = 20;
-/// A frame passes the energy gate when it is this far above the noise floor (12 dB, power).
+/// The leveler's energy gate: a frame counts when it is this far above the noise floor
+/// (12 dB, power).
 const FLOOR_MARGIN: f64 = 15.848_931_924_611_133;
-/// Frame energies below this (-100 dBFS, input-referred) are digital silence for the floor.
-const SILENT_MS: f64 = 1e-10;
-
-/// The fallback energy gate of §5 step 4: RNNoise's VAD fires on stationary noise (pink noise
-/// at -37 dBFS reads about 0.99 within a second), so a frame's VAD reaches the leveler only when
-/// the frame is at least 12 dB above the noise floor, the lowest 10 ms frame energy of the last
-/// 2 s. Energies are referred to the leveler's input, so its gain does not move the floor.
-/// Speech dips (stop closures, gaps between words) keep the floor low; stationary noise lifts
-/// it to its own level within 2 s and then stops counting. Nothing counts before there is a
-/// quieter frame to compare with.
-#[derive(Clone, Debug)]
-struct NoiseFloor {
-    /// Minimum frame energy of each completed block.
-    mins: [f64; FLOOR_BLOCKS],
-    head: usize,
-    filled: usize,
-    /// Minimum of the block in progress and its frame count.
-    current: f64,
-    frames: u32,
-}
-
-impl NoiseFloor {
-    fn new() -> Self {
-        Self {
-            mins: [0.0; FLOOR_BLOCKS],
-            head: 0,
-            filled: 0,
-            current: f64::INFINITY,
-            frames: 0,
-        }
-    }
-
-    /// Adds one frame's mean square `ms`; returns whether it is 12 dB above the floor.
-    fn push(&mut self, ms: f64) -> bool {
-        let ms = if ms.is_finite() { ms.max(0.0) } else { 0.0 };
-        // Digital silence (a muted phone, a pause between synthetic syllables) says nothing
-        // about the room: it neither sets the floor nor counts.
-        let silent = ms < SILENT_MS;
-        if !silent {
-            self.current = self.current.min(ms);
-        }
-        let floor = self.mins[..self.filled]
-            .iter()
-            .fold(self.current, |m, &v| m.min(v));
-        self.frames += 1;
-        if self.frames == FLOOR_BLOCK {
-            self.mins[self.head] = self.current;
-            self.head = (self.head + 1) % FLOOR_BLOCKS;
-            self.filled = (self.filled + 1).min(FLOOR_BLOCKS);
-            self.current = f64::INFINITY;
-            self.frames = 0;
-        }
-        !silent && ms >= floor * FLOOR_MARGIN
-    }
-
-    fn clear(&mut self) {
-        *self = Self::new();
-    }
-}
 
 /// How a chain starts. `less_delay` is fixed for the chain's life (it changes the delay).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -225,6 +165,8 @@ pub struct VoiceChain<D: Denoiser = RnnDenoiser> {
     /// The attenuation last given to the denoiser, dB (see [`VoiceChain::sync_atten`]).
     atten_db: f32,
     floor: NoiseFloor,
+    /// The extra attenuation last added to the denoiser's speech level, dB.
+    speech_extra_db: f32,
 }
 
 impl VoiceChain<RnnDenoiser> {
@@ -280,7 +222,8 @@ impl<D: Denoiser> VoiceChain<D> {
             pending_denoise: None,
             extra_atten_db: 0.0,
             atten_db: p.denoise_atten_db,
-            floor: NoiseFloor::new(),
+            floor: NoiseFloor::new(FLOOR_MARGIN),
+            speech_extra_db: 0.0,
         }
     }
 
@@ -381,10 +324,15 @@ impl<D: Denoiser> VoiceChain<D> {
     /// swelling with the new profile's smaller attenuation for the second the gain takes.
     fn sync_atten(&mut self) {
         let excess = (self.leveler.gain_db() - self.leveler.max_db()).max(0.0);
-        let db = self.values.denoise_atten_db + self.extra_atten_db + excess;
+        let extra = self.extra_atten_db + excess;
+        let db = self.values.denoise_atten_db + extra;
         if db != self.atten_db {
             self.atten_db = db;
             self.denoise.set_atten_db(db);
+        }
+        if extra != self.speech_extra_db {
+            self.speech_extra_db = extra;
+            self.denoise.set_speech_atten_db(SPEECH_ATTEN_DB + extra);
         }
     }
 
@@ -450,7 +398,7 @@ impl<D: Denoiser> VoiceChain<D> {
 
         // 4-5. Denoiser (VAD in every mode) and the leveler's measurement. The leveler gets
         // the VAD only for frames clearly above the noise floor (the fallback energy gate).
-        let vad = self.denoise.process(buf);
+        let vad = self.denoise.process_at_gain(buf, applied);
         let ms = buf
             .iter()
             .map(|&s| f64::from(s) * f64::from(s))
@@ -788,6 +736,23 @@ mod tests {
         fn reset(&mut self) {}
     }
 
+    /// [`Silent`] with a VAD the test sets while the chain runs (shared, as `f32` bits).
+    struct Probe(std::sync::Arc<std::sync::atomic::AtomicU32>);
+
+    impl Probe {
+        fn set(vad: &std::sync::atomic::AtomicU32, v: f32) {
+            vad.store(v.to_bits(), std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    impl Denoiser for Probe {
+        fn process(&mut self, out: &mut [f32; FRAME], _input: &[f32; FRAME]) -> f32 {
+            *out = [0.0; FRAME];
+            f32::from_bits(self.0.load(std::sync::atomic::Ordering::Relaxed))
+        }
+        fn reset(&mut self) {}
+    }
+
     /// Far at its +36 dB maximum -> Ear (+24 dB maximum, 10 dB less denoiser attenuation): the
     /// gain comes down at -10 dB/s, and the denoiser's floor (the dry path) must not swell
     /// while it does. Without the compensation the floor rises 10 dB in 20 ms and then sinks
@@ -852,13 +817,15 @@ mod tests {
         let mut worst = 0.0f32;
         for from in all {
             for to in all.into_iter().filter(|&t| t != from) {
+                let vad = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+                Probe::set(&vad, 1.0);
                 let mut c = VoiceChain::with_denoiser(
                     VoiceConfig {
                         profile: from,
                         less_delay: false,
                         denoise: true,
                     },
-                    Silent,
+                    Probe(vad.clone()),
                 );
                 c.warm_up();
                 let mut report = ChainReport::default();
@@ -869,6 +836,13 @@ mod tests {
                     c.process(&mut f, &mut report);
                 }
                 assert_eq!(report.gain_db, profile(from).leveler_max_db, "{from:?}");
+                // The tone probes the denoiser's floor across the switch, so RNNoise must not
+                // call it speech: with VAD 1 it would count as speech for its first 2 s (the
+                // floor still remembers the quiet frames between the bursts), sit at the speech
+                // level instead of the floor, and the leveler's climb to a higher maximum would
+                // show as a larger step that is no click. A switch with the speech level open
+                // has its own test below.
+                Probe::set(&vad, 0.0);
                 let mut out = Vec::new();
                 for k in 0..400usize {
                     if k == 100 {
@@ -898,6 +872,88 @@ mod tests {
             }
         }
         println!("worst pair step: {worst:.3}x the tone's own");
+    }
+
+    /// A profile switch while the denoiser's speech level is open (§5 step 4, device run 2):
+    /// the same switches on a 2 kHz tone that RNNoise calls speech, while it is still loud
+    /// against the floor. The leveler may move the level across the switch, so each frame's
+    /// largest sample step is taken relative to the frame's peak: no frame of the switch's
+    /// window may have a relative step more than 5 % above the tone's own frames before it.
+    /// Measured worst 1.011x (Ear -> Table, the 20 ms filter ramps bend the phase); switching
+    /// the EQ without its ramp gives 1.064x.
+    #[test]
+    fn switch_with_the_speech_level_open_is_click_free() {
+        use super::super::denoise::SPEECH_ATTEN_DB;
+        use super::super::profiles::profile;
+        let all = [
+            ProfileId::Ear,
+            ProfileId::Hand,
+            ProfileId::Table,
+            ProfileId::Far,
+        ];
+        let mut worst = 0.0f32;
+        for from in all {
+            for to in all.into_iter().filter(|&t| t != from) {
+                let mut c = VoiceChain::with_denoiser(
+                    VoiceConfig {
+                        profile: from,
+                        less_delay: false,
+                        denoise: true,
+                    },
+                    Silent,
+                );
+                c.warm_up();
+                let mut report = ChainReport::default();
+                let mut seed = 5u64;
+                for k in 0..1_500 {
+                    let rms = db_to_lin(if k % 40 < 30 { -45.0 } else { -90.0 });
+                    let mut f = noise(&mut seed, rms);
+                    c.process(&mut f, &mut report);
+                }
+                let mut out = Vec::new();
+                for k in 0..170usize {
+                    if k == 100 {
+                        c.command(VoiceCommand::SetProfile(to));
+                    }
+                    let mut f = [0.0f32; FRAME];
+                    for (i, s) in f.iter_mut().enumerate() {
+                        let t = (k * FRAME + i) as f32 / 48_000.0;
+                        *s = 0.002 * (2.0 * std::f32::consts::PI * 2_000.0 * t).sin();
+                    }
+                    c.process(&mut f, &mut report);
+                    out.extend_from_slice(&f);
+                }
+                let frame = |k: usize| &out[k * FRAME..(k + 1) * FRAME];
+                let peak = |k: usize| frame(k).iter().fold(0.0f32, |m, s| m.max(s.abs()));
+                let rel = |k: usize| {
+                    frame(k)
+                        .windows(2)
+                        .fold(0.0f32, |m, w| m.max((w[1] - w[0]).abs()))
+                        / peak(k)
+                };
+                // The speech level is open over the whole window: the tone sits 12 dB down
+                // (times the gain), far above the profile's floor.
+                let floor_db = profile(from)
+                    .denoise_atten_db
+                    .min(profile(to).denoise_atten_db);
+                let open = db_to_lin(report.gain_db) * 0.002 * db_to_lin(-SPEECH_ATTEN_DB);
+                let closed = db_to_lin(report.gain_db) * 0.002 * db_to_lin(-floor_db);
+                assert!(
+                    peak(169) > 0.5 * (open + closed),
+                    "{from:?}->{to:?}: open {} vs {open}",
+                    peak(169)
+                );
+                let own = (50..99).map(rel).fold(0.0f32, f32::max);
+                let window = (99..170).map(rel).fold(0.0f32, f32::max);
+                assert!(
+                    window <= own * 1.05,
+                    "{from:?}->{to:?}: {window} > {own} ({:.3}x)",
+                    window / own
+                );
+                worst = worst.max(window / own);
+            }
+        }
+        println!("worst pair relative step: {worst:.3}x the tone's own");
     }
 
     /// `SetAuto` belongs to the voice stage (the automatic profile): the chain ignores it.
