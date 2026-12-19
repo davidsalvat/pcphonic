@@ -4,18 +4,11 @@
   import { onDestroy, onMount, tick, untrack } from "svelte";
   import type { Writable } from "svelte/store";
   import type { Bridge, PhoneEntry, Position } from "../bridge/types";
-  import { language, t } from "../lib/i18n";
+  import { t } from "../lib/i18n";
   import Pairing from "../window/Pairing.svelte";
   import { holdToCompare } from "./hold";
   import Segmented from "./Segmented.svelte";
-  import {
-    HEIGHT_MAX_CM,
-    HEIGHT_MIN_CM,
-    clampHeight,
-    formatHeight,
-    prefs as appPrefs,
-    type Prefs,
-  } from "./prefs";
+  import { prefs as appPrefs, type Prefs } from "./prefs";
 
   let {
     bridge,
@@ -39,7 +32,7 @@
   let phones = $state<PhoneEntry[]>([]);
   /** The phone whose "Quitar" waits for Sí / No. */
   let confirming = $state<string | null>(null);
-  let expertsOpen = $state(false);
+  let advancedOpen = $state(false);
   /** The user asked for a code: the pairing view shows while one is open. */
   let pairingWanted = $state(false);
   let pairingUri = $state<string | null>(null);
@@ -103,11 +96,6 @@
   function chooseMode(mode: "auto" | "fixed") {
     if (mode === "auto" && fixed) bridge.setPosition("auto");
     if (mode === "fixed" && !fixed) bridge.setPosition(sensed ?? "hand");
-  }
-
-  function setHeight(e: Event) {
-    const heightCm = clampHeight(Number((e.currentTarget as HTMLInputElement).value));
-    prefs.update((x) => ({ ...x, heightCm }));
   }
 
   async function askRemove(key: string) {
@@ -202,29 +190,6 @@
         ></button>
       </div>
 
-      <div class="row">
-        <div class="label">
-          <span id="height">{t("settings.height")}</span>
-          <small>{t("settings.heightNote")}</small>
-        </div>
-        <div class="ctl">
-          <output class="value" for="height-input">
-            {t("settings.heightValue", { value: formatHeight(p.heightCm, language) })}
-          </output>
-          <input
-            id="height-input"
-            type="range"
-            min={HEIGHT_MIN_CM}
-            max={HEIGHT_MAX_CM}
-            step="1"
-            value={p.heightCm}
-            aria-labelledby="height"
-            aria-valuetext={t("settings.heightValue", { value: formatHeight(p.heightCm, language) })}
-            oninput={setHeight}
-          />
-        </div>
-      </div>
-
       <h3>{t("settings.phones")}</h3>
       {#each phones as phone (phone.key)}
         <div class="row">
@@ -261,20 +226,20 @@
 
       <button
         type="button"
-        class="experts"
-        class:open={expertsOpen}
-        aria-expanded={expertsOpen}
-        aria-controls={expertsOpen ? "experts" : undefined}
-        onclick={() => (expertsOpen = !expertsOpen)}
+        class="advanced"
+        class:open={advancedOpen}
+        aria-expanded={advancedOpen}
+        aria-controls={advancedOpen ? "advanced" : undefined}
+        onclick={() => (advancedOpen = !advancedOpen)}
       >
-        {t("settings.experts")}
+        {t("settings.advanced")}
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
           stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
           <path d="M6 9l6 6 6-6" />
         </svg>
       </button>
-      {#if expertsOpen}
-        <div id="experts">
+      {#if advancedOpen}
+        <div id="advanced">
           <div class="row">
             <span class="label" id="numbers">{t("settings.showNumbers")}</span>
             <button
@@ -385,9 +350,9 @@
     letter-spacing: -0.02em;
   }
 
-  /* Section labels: "Tus móviles" and the experts fold. */
+  /* Section labels: "Tus móviles" and the advanced fold. */
   h3,
-  .experts {
+  .advanced {
     margin: 34px 0 2px;
     color: var(--text-2);
     font-size: 12px;
@@ -477,20 +442,6 @@
     background: var(--text);
   }
 
-  .value {
-    min-width: 52px;
-    color: var(--text);
-    font-size: 14px;
-    text-align: right;
-    font-variant-numeric: tabular-nums;
-  }
-
-  input[type="range"] {
-    width: 200px;
-    margin: 0;
-    accent-color: var(--accent);
-  }
-
   .text {
     justify-self: start;
     /* Room for the focus ring, drawn inside the button so it never leaves the column. */
@@ -526,7 +477,7 @@
     font-size: 14px;
   }
 
-  .experts {
+  .advanced {
     display: flex;
     align-items: center;
     gap: 6px;
@@ -536,15 +487,15 @@
     cursor: pointer;
   }
 
-  .experts:hover {
+  .advanced:hover {
     color: var(--text);
   }
 
-  .experts svg {
+  .advanced svg {
     transition: transform 0.2s;
   }
 
-  .experts.open svg {
+  .advanced.open svg {
     transform: rotate(180deg);
   }
 
@@ -579,7 +530,7 @@
   @media (prefers-reduced-motion: reduce) {
     .toggle,
     .toggle::after,
-    .experts svg {
+    .advanced svg {
       transition: none;
     }
   }

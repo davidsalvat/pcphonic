@@ -3,8 +3,8 @@ import { flushSync, mount, unmount } from "svelte";
 import { get, writable } from "svelte/store";
 import { afterEach, describe, expect, it } from "vitest";
 import { fakeBridge, type FakeBridge, type FakeOptions, type Step } from "../bridge/fake";
-import { language, t } from "../lib/i18n";
-import { DEFAULT_PREFS, formatHeight, withPrefs, type Prefs } from "./prefs";
+import { t } from "../lib/i18n";
+import { DEFAULT_PREFS, withPrefs, type Prefs } from "./prefs";
 import Settings from "./Settings.svelte";
 
 const settle = async () => {
@@ -45,7 +45,7 @@ const isInert = (el: Element | null) => !!el && (el.hasAttribute("inert") || (el
 const compareCalls = (raw: FakeBridge) => raw.calls.filter((c) => c.name === "compare").map((c) => c.args[0]);
 
 async function holdButton(raw: FakeBridge) {
-  byText(t("settings.experts")).click();
+  byText(t("settings.advanced")).click();
   flushSync();
   return byText(t("settings.compareHold"));
 }
@@ -83,17 +83,10 @@ describe("Settings", () => {
     expect(get(prefs).denoise).toBe(false);
   });
 
-  // jsdom speaks en-US: the Spanish "1,72" is pinned in prefs.test.ts.
-  const metres = (cm: number) => t("settings.heightValue", { value: formatHeight(cm, language) });
-
-  it("height_slider_shows_metres_and_saves", () => {
-    const { prefs } = setup();
-    expect(document.querySelector("output")?.textContent?.trim()).toBe(metres(172));
-    const range = document.querySelector<HTMLInputElement>("input[type=range]")!;
-    range.value = "185";
-    fire(range, "input");
-    expect(get(prefs).heightCm).toBe(185);
-    expect(document.querySelector("output")?.textContent?.trim()).toBe(metres(185));
+  it("no_height_setting", () => {
+    setup();
+    // It only drew the person.
+    expect(document.querySelector("input[type=range]")).toBeNull();
   });
 
   it("remove_asks_inline_then_forgets_and_rereads", async () => {
@@ -158,10 +151,10 @@ describe("Settings", () => {
     expect(document.querySelector("svg[role=img]")).toBeNull();
   });
 
-  it("experts_are_folded_and_show_numbers_is_a_pref", () => {
+  it("advanced_options_are_folded_and_show_numbers_is_a_pref", () => {
     const { prefs } = setup();
     expect(document.body.textContent).not.toContain(t("settings.showNumbers"));
-    const fold = byText(t("settings.experts"));
+    const fold = byText(t("settings.advanced"));
     expect(fold.getAttribute("aria-expanded")).toBe("false");
     fold.click();
     flushSync();
@@ -323,13 +316,13 @@ describe("Settings", () => {
     expect(document.body.textContent).toContain("Xiaomi 14T Pro");
   });
 
-  it("experts_fold_points_at_its_region_only_when_open", () => {
+  it("advanced_fold_points_at_its_region_only_when_open", () => {
     setup();
-    const fold = byText(t("settings.experts"));
+    const fold = byText(t("settings.advanced"));
     expect(fold.hasAttribute("aria-controls")).toBe(false);
     fold.click();
     flushSync();
-    expect(fold.getAttribute("aria-controls")).toBe("experts");
-    expect(document.getElementById("experts")).not.toBeNull();
+    expect(fold.getAttribute("aria-controls")).toBe("advanced");
+    expect(document.getElementById("advanced")).not.toBeNull();
   });
 });

@@ -2,7 +2,7 @@
   "app": { "name": "PCphonic" },
   "tray": { "open": "Abrir", "quit": "Salir" },
   "startError": {
-    "cableMissing": "Falta una pieza para que Discord te oiga. Vuelve a instalar PCphonic.",
+    "cableMissing": "Falta una pieza para que el ordenador te oiga. Vuelve a instalar PCphonic.",
     "alreadyOpen": "PCphonic ya está abierto en otra ventana. Ciérrala y vuelve a intentarlo.",
     "other": "PCphonic no ha podido arrancar. Cierra la app y vuelve a abrirla."
   },
@@ -70,7 +70,7 @@
   },
   "window": {
     "searching": "Buscando tu móvil…",
-    "outputStopped": "Discord ha dejado de oírte. Sal de PCphonic y vuelve a abrirlo.",
+    "outputStopped": "El ordenador ha dejado de oírte. Sal de PCphonic y vuelve a abrirlo.",
     "voiceMayCut": "Tu voz puede cortarse. Acerca el móvil al router.",
     "voiceMayCutCable": "Tu voz puede cortarse. Revisa que el cable esté bien conectado.",
     "mute": "Silenciar",
@@ -90,9 +90,6 @@
     "chooseYourself": "Elegir yo",
     "whichPosition": "Elige dónde está",
     "denoise": "Quitar ruidos de fondo",
-    "height": "Tu altura",
-    "heightNote": "Solo se guarda en este ordenador",
-    "heightValue": "{value} m",
     "phones": "Tus móviles",
     "remove": "Quitar",
     "removeNamed": "Quitar {name}",
@@ -100,10 +97,10 @@
     "yes": "Sí",
     "no": "No",
     "connectAnother": "Conectar otro móvil",
-    "experts": "Opciones para expertos",
+    "advanced": "Opciones avanzadas",
     "showNumbers": "Mostrar números",
     "compare": "Comparar",
-    "compareNote": "Mantén pulsado «Original» y Discord oirá tu voz sin limpiar",
+    "compareNote": "Mantén pulsado «Original» y se oirá tu voz sin limpiar",
     "compareHold": "Original"
   },
   "advanced": {

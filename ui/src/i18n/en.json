@@ -2,7 +2,7 @@
   "app": { "name": "PCphonic" },
   "tray": { "open": "Open", "quit": "Quit" },
   "startError": {
-    "cableMissing": "Something Discord needs to hear you is missing. Reinstall PCphonic.",
+    "cableMissing": "Something your computer needs to hear you is missing. Reinstall PCphonic.",
     "alreadyOpen": "PCphonic is already open in another window. Close it and try again.",
     "other": "PCphonic could not start. Close the app and open it again."
   },
@@ -70,7 +70,7 @@
   },
   "window": {
     "searching": "Looking for your phone…",
-    "outputStopped": "Discord stopped hearing you. Quit PCphonic and open it again.",
+    "outputStopped": "Your computer stopped hearing you. Quit PCphonic and open it again.",
     "voiceMayCut": "Your voice may cut out. Move your phone closer to the router.",
     "voiceMayCutCable": "Your voice may cut out. Check that the cable is plugged in properly.",
     "mute": "Mute",
@@ -90,9 +90,6 @@
     "chooseYourself": "Let me choose",
     "whichPosition": "Choose where it is",
     "denoise": "Remove background noise",
-    "height": "Your height",
-    "heightNote": "Kept on this computer only",
-    "heightValue": "{value} m",
     "phones": "Your phones",
     "remove": "Remove",
     "removeNamed": "Remove {name}",
@@ -100,10 +97,10 @@
     "yes": "Yes",
     "no": "No",
     "connectAnother": "Connect another phone",
-    "experts": "Expert options",
+    "advanced": "Advanced options",
     "showNumbers": "Show numbers",
     "compare": "Compare",
-    "compareNote": "Hold “Original” and Discord will hear your voice without cleaning",
+    "compareNote": "Hold “Original” and your voice is heard without cleaning",
     "compareHold": "Original"
   },
   "advanced": {

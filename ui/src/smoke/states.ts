@@ -80,8 +80,8 @@ function settingsStates(): SmokeState[] {
   const one = [{ key: "a", label: "Xiaomi 14T Pro" }];
   const two = [...one, { key: "b", label: "Pixel 8" }];
   const click = (page: HTMLElement, selector: string) => page.querySelector<HTMLElement>(selector)?.click();
-  const experts = (page: HTMLElement) => {
-    click(page, ".experts");
+  const advanced = (page: HTMLElement) => {
+    click(page, ".advanced");
     // Bring the fold into view (the page scrolls at the window size).
     setTimeout(() => page.querySelector(".scroll")?.scrollTo(0, 9999), 0);
   };
@@ -99,8 +99,8 @@ function settingsStates(): SmokeState[] {
       make: () => fakeBridge(at0(connected), { phones: two }),
     },
     {
-      id: "settings-experts",
-      settings: { prefs: { showNumbers: true, heightCm: 185 }, act: experts },
+      id: "settings-advanced",
+      settings: { prefs: { showNumbers: true }, act: advanced },
       make: () => fakeBridge(at0(connected), { phones: one }),
     },
     {

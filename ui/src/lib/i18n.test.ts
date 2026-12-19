@@ -52,6 +52,27 @@ describe("i18n", () => {
     expect(flatten(en as Tree).sort()).toEqual(flatten(es as Tree).sort());
   });
 
+  it("no_string_names_discord", () => {
+    // PCphonic is a microphone for all of Windows, not for one app.
+    for (const [lang, tree] of [["es", es], ["en", en]] as const) {
+      for (const key of flatten(tree as Tree)) {
+        const text = key.split(".").reduce<unknown>((o, k) => (o as Tree)[k], tree) as string;
+        expect(text, `${lang}: ${key}`).not.toMatch(/discord/i);
+      }
+    }
+  });
+
+  it("settings_copy_after_the_device_run", async () => {
+    const { t } = await import("./i18n");
+    expect(t("settings.advanced")).toBe("Opciones avanzadas");
+    expect((en as Tree).settings).toMatchObject({ advanced: "Advanced options" });
+    // The height only drew the person, and "experts" became "advanced".
+    const keys = flatten(es as Tree);
+    for (const gone of ["settings.experts", "settings.height", "settings.heightNote", "settings.heightValue"]) {
+      expect(keys, gone).not.toContain(gone);
+    }
+  });
+
   it("the_required_strings_exist", async () => {
     const { t } = await import("./i18n");
     expect(t("app.name")).toBe("PCphonic");
