@@ -28,12 +28,11 @@
     onBack?: () => void;
   } = $props();
 
-  const POSITIONS: Position[] = ["ear", "hand", "table", "pocket", "far"];
+  const POSITIONS: Position[] = ["ear", "hand", "table", "far"];
   const POSITION_KEY: Record<Position, string> = {
     ear: "position.ear",
     hand: "position.hand",
     table: "position.table",
-    pocket: "position.pocket",
     far: "position.far",
   };
 
@@ -408,7 +407,7 @@
     border-bottom: 1px solid var(--line);
   }
 
-  /* The five positions: a second row under "Elegir yo", control in the same column. */
+  /* The four positions: a second row under "Elegir yo", control in the same column. */
   .row.sub {
     grid-template-columns: 1fr;
     justify-items: end;
@@ -463,7 +462,7 @@
     width: 16px;
     height: 16px;
     border-radius: 50%;
-    background: var(--figure);
+    background: var(--text-2);
     transition:
       left 0.15s,
       background 0.15s;

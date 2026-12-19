@@ -2,8 +2,6 @@ import {
   emptySnapshot,
   type Bridge,
   type PhoneEntry,
-  type PhoneShapeInfo,
-  type PoseReading,
   type StartError,
   type HintKey,
   type UiSnapshot,
@@ -13,7 +11,6 @@ import {
 export interface Step {
   atMs: number;
   snapshot?: Partial<UiSnapshot>;
-  pose?: PoseReading;
   /** Opens (a uri) or closes (null) the pairing code. */
   pairingUri?: string | null;
   /** A new hint, or null to take the last one back. */
@@ -27,7 +24,6 @@ export interface Call {
 
 export interface FakeOptions {
   phones?: PhoneEntry[];
-  shape?: PhoneShapeInfo | null;
   pairingUri?: string | null;
   startError?: StartError | null;
   hint?: HintKey | null;
@@ -43,7 +39,6 @@ export interface FakeBridge extends Bridge {
 /** A bridge that replays `script` with timers, for tests and the smoke page. */
 export function fakeBridge(script: Step[], options: FakeOptions = {}): FakeBridge {
   const snapshotListeners = new Set<(s: UiSnapshot) => void>();
-  const poseListeners = new Set<(p: PoseReading) => void>();
   const pairingListeners = new Set<(uri: string | null) => void>();
   const hintListeners = new Set<(h: HintKey | null) => void>();
   const calls: Call[] = [];
@@ -56,10 +51,6 @@ export function fakeBridge(script: Step[], options: FakeOptions = {}): FakeBridg
       if (step.snapshot) {
         snapshot = { ...snapshot, ...step.snapshot };
         snapshotListeners.forEach((cb) => cb(snapshot));
-      }
-      if (step.pose) {
-        const pose = step.pose;
-        poseListeners.forEach((cb) => cb(pose));
       }
       if (step.pairingUri !== undefined) {
         const uri = step.pairingUri;
@@ -88,10 +79,6 @@ export function fakeBridge(script: Step[], options: FakeOptions = {}): FakeBridg
       cb(snapshot);
       return () => snapshotListeners.delete(cb);
     },
-    onPose(cb) {
-      poseListeners.add(cb);
-      return () => poseListeners.delete(cb);
-    },
     setMute: record("setMute"),
     setPosition: record("setPosition"),
     setDenoise: record("setDenoise"),
@@ -99,7 +86,6 @@ export function fakeBridge(script: Step[], options: FakeOptions = {}): FakeBridg
     openPairing: record("openPairing"),
     forgetPhone: record("forgetPhone"),
     phones: async () => options.phones ?? [],
-    phoneShape: async () => options.shape ?? null,
     pairingUri: async () => pairingUri,
     startError: async () => options.startError ?? null,
     hint: async () => hint,

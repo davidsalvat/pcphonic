@@ -44,10 +44,9 @@ export const STATES: SmokeState[] = [
     id: "pairing-hint",
     make: () => fakeBridge([], { pairingUri: DEMO_URI, hint: { key: "hint.noPhoneYet" } }),
   },
-  ...(["ear", "hand", "table", "pocket", "far"] as const).map((position) => ({
-    id: position,
-    make: () => fakeBridge(talking({ ...connected, position })),
-  })),
+  { id: "live", make: () => fakeBridge(talking(connected)) },
+  { id: "live-low", make: () => fakeBridge(at0({ ...connected, voiceLevel: 0.2 })) },
+  { id: "live-high", make: () => fakeBridge(at0({ ...connected, voiceLevel: 0.85 })) },
   { id: "cable", make: () => fakeBridge(talking({ ...connected, route: "cable" })) },
   { id: "silent", make: () => fakeBridge(at0({ ...connected, speaking: false, voiceLevel: 0 })) },
   { id: "unstable", make: () => fakeBridge(talking({ ...connected, connection: "unstable", bars: 1 })) },
@@ -62,10 +61,6 @@ export const STATES: SmokeState[] = [
   {
     id: "start-error",
     make: () => fakeBridge([], { startError: { key: "startError.cableMissing" } }),
-  },
-  {
-    id: "chosen",
-    make: () => fakeBridge(talking({ ...connected, position: "table", chosenByUser: true })),
   },
   {
     id: "numbers",

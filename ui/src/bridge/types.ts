@@ -1,8 +1,8 @@
-// Mirrors the Rust types in apps/desktop/src/receiver.rs and pose.rs (serde camelCase, enums
+// Mirrors the Rust types in apps/desktop/src/receiver.rs (serde camelCase, enums
 // lowercase). The Rust code is the truth: change both together.
 
 export type Connection = "searching" | "connected" | "unstable" | "problem";
-export type Position = "ear" | "hand" | "table" | "pocket" | "far";
+export type Position = "ear" | "hand" | "table" | "far";
 export type Route = "wifi" | "cable";
 /** `auto`: from the phone's sensors; otherwise the position the user fixed. */
 export type PositionChoice = "auto" | Position;
@@ -30,24 +30,6 @@ export interface UiSnapshot {
   numbers: Numbers;
 }
 
-export interface PoseReading {
-  seq: number;
-  /** Unit quaternion [w, x, y, z]. */
-  quat: [number, number, number, number];
-  /** 0 (still) .. 1 */
-  motion: number;
-  near: boolean;
-  noYaw: boolean;
-  ageUs: number;
-}
-
-export interface PhoneShapeInfo {
-  label: string;
-  widthMm: number;
-  heightMm: number;
-  depthMm: number;
-}
-
 export interface PhoneEntry {
   /** Opaque key to forget the phone. */
   key: string;
@@ -66,7 +48,6 @@ export interface StartError {
 
 export interface Bridge {
   onSnapshot(cb: (s: UiSnapshot) => void): Unsubscribe;
-  onPose(cb: (p: PoseReading) => void): Unsubscribe;
   setMute(on: boolean): void;
   setPosition(choice: PositionChoice): void;
   setDenoise(on: boolean): void;
@@ -74,7 +55,6 @@ export interface Bridge {
   openPairing(): void;
   forgetPhone(key: string): void;
   phones(): Promise<PhoneEntry[]>;
-  phoneShape(): Promise<PhoneShapeInfo | null>;
   /** The pairing code to draw as a QR, or null while none is open. */
   pairingUri(): Promise<string | null>;
   /** Why the PC side could not start (an i18n key under `startError.`), or null. */

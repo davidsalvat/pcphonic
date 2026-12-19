@@ -51,7 +51,7 @@ async function holdButton(raw: FakeBridge) {
 }
 
 describe("Settings", () => {
-  it("choose_yourself_reveals_the_five_positions_and_fixes_the_sensed_one", async () => {
+  it("choose_yourself_reveals_the_four_positions_and_fixes_the_sensed_one", async () => {
     const { raw, prefs } = setup([{ atMs: 0, snapshot: { connection: "connected", position: "table" } }]);
     await settle();
     expect(document.body.textContent).not.toContain(t("position.ear"));
@@ -59,7 +59,7 @@ describe("Settings", () => {
     flushSync();
     expect(raw.calls).toEqual([{ name: "setPosition", args: ["table"] }]);
     expect(get(prefs).position).toBe("table");
-    for (const k of ["ear", "hand", "table", "pocket", "far"]) {
+    for (const k of ["ear", "hand", "table", "far"]) {
       expect(byText(t(`position.${k}`))).toBeTruthy();
     }
     byText(t("position.ear")).click();
@@ -247,17 +247,17 @@ describe("Settings", () => {
     expect(document.activeElement).toBe(radios()[1]);
     expect(radios().map((r) => r.tabIndex)).toEqual([-1, 0]);
 
-    const five = document.querySelector<HTMLElement>(`[role=radiogroup][aria-label="${t("settings.whichPosition")}"]`)!;
-    expect(five.getAttribute("aria-labelledby")).toBeNull();
-    const fiveRadios = () => [...five.querySelectorAll<HTMLButtonElement>("[role=radio]")];
-    expect(fiveRadios().map((r) => r.tabIndex)).toEqual([-1, -1, 0, -1, -1]);
+    const four = document.querySelector<HTMLElement>(`[role=radiogroup][aria-label="${t("settings.whichPosition")}"]`)!;
+    expect(four.getAttribute("aria-labelledby")).toBeNull();
+    const fourRadios = () => [...four.querySelectorAll<HTMLButtonElement>("[role=radio]")];
+    expect(fourRadios().map((r) => r.tabIndex)).toEqual([-1, -1, 0, -1]);
     for (const key of ["End", "Home", "ArrowLeft", "ArrowUp", "ArrowDown"]) {
-      fire(document.activeElement === radios()[1] ? fiveRadios()[2] : document.activeElement!, "keydown", { key });
+      fire(document.activeElement === radios()[1] ? fourRadios()[2] : document.activeElement!, "keydown", { key });
       await settle();
     }
-    expect(raw.calls.slice(1).map((c) => c.args[0])).toEqual(["far", "ear", "far", "pocket", "far"]);
-    expect(document.activeElement).toBe(fiveRadios()[4]);
-    fire(fiveRadios()[4], "keydown", { key: "a" });
+    expect(raw.calls.slice(1).map((c) => c.args[0])).toEqual(["far", "ear", "far", "table", "far"]);
+    expect(document.activeElement).toBe(fourRadios()[3]);
+    fire(fourRadios()[3], "keydown", { key: "a" });
     expect(raw.calls).toHaveLength(6);
 
     // Left from "Elegir yo" goes back to automatic.

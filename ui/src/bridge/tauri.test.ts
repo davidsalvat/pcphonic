@@ -32,7 +32,7 @@ describe("tauriBridge", () => {
     const bridge = tauriBridge();
     bridge.setMute(true);
     bridge.setPosition("auto");
-    bridge.setPosition("pocket");
+    bridge.setPosition("far");
     bridge.setDenoise(false);
     bridge.compare(true);
     bridge.openPairing();
@@ -41,7 +41,7 @@ describe("tauriBridge", () => {
     expect(seen.map((s) => [s.cmd, s.args])).toEqual([
       ["set_mute", { on: true }],
       ["set_position", { choice: "auto" }],
-      ["set_position", { choice: "pocket" }],
+      ["set_position", { choice: "far" }],
       ["set_denoise", { on: false }],
       ["compare", { down: true }],
       ["open_pairing", {}],
@@ -57,7 +57,6 @@ describe("tauriBridge", () => {
     const bridge = tauriBridge();
     await expect(bridge.phones()).resolves.toEqual([{ key: "ab12", label: "Mi móvil" }]);
     await expect(bridge.pairingUri()).resolves.toBe("https://pcphonic.app/p#x");
-    await expect(bridge.phoneShape()).resolves.toBeNull();
   });
 
   it("snapshot_events_reach_listeners_until_unsubscribed", async () => {
@@ -71,17 +70,6 @@ describe("tauriBridge", () => {
     stop();
     await emit("snapshot", emptySnapshot);
     expect(got).toHaveLength(1);
-  });
-
-  it("pose_subscribes_once_with_a_channel", async () => {
-    const seen = recordIPC();
-    const bridge = tauriBridge();
-    bridge.onPose(() => {});
-    bridge.onPose(() => {});
-    await tick();
-    const subs = seen.filter((s) => s.cmd === "subscribe_pose");
-    expect(subs).toHaveLength(1);
-    expect((subs[0].args as { channel: unknown }).channel).toBeDefined();
   });
 });
 

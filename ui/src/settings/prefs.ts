@@ -23,7 +23,7 @@ export const DEFAULT_PREFS: Readonly<Prefs> = Object.freeze({
   position: "auto",
 });
 
-const POSITIONS: readonly Position[] = ["ear", "hand", "table", "pocket", "far"];
+const POSITIONS: readonly Position[] = ["ear", "hand", "table", "far"];
 
 /** The subset of `Storage` the prefs use (tests pass a map). */
 export interface KeyValue {

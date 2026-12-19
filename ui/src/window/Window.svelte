@@ -1,8 +1,8 @@
 <script lang="ts">
-  /* The main window: the drawing fills it (Task 12 mounts the figure in the slot below), the
-     words sit over it bottom left, one row of controls top right, the mic button bottom right.
-     Everything it shows comes from `viewOf` (view.ts). */
-  import { untrack, type Snippet } from "svelte";
+  /* The main window, minimal: the mic button bottom right (the voice fills it), the route bars
+     and the settings button top right, one line bottom left only when something needs the user.
+     With no phone, the pairing code. Everything it shows comes from `viewOf` (view.ts). */
+  import { untrack } from "svelte";
   import { emptySnapshot, type Bridge, type UiSnapshot } from "../bridge/types";
   import { t } from "../lib/i18n";
   import { SETTINGS_ICON } from "./icons";
@@ -10,21 +10,18 @@
   import Numbers from "./Numbers.svelte";
   import Pairing from "./Pairing.svelte";
   import RouteMenu from "./RouteMenu.svelte";
-  import Title from "./Title.svelte";
+  import Line from "./Line.svelte";
   import { optimisticMute } from "./mute";
-  import { viewOf, type WindowView } from "./view";
+  import { viewOf } from "./view";
 
   let {
     bridge,
     showNumbers = false,
     onOpenSettings = () => {},
-    figure,
   }: {
     bridge: Bridge;
     showNumbers?: boolean;
     onOpenSettings?: () => void;
-    /** The drawing of the scene (Task 12); nothing but the background until then. */
-    figure?: Snippet<[WindowView["scene"]]>;
   } = $props();
 
   let snapshot = $state<UiSnapshot>(emptySnapshot);
@@ -95,17 +92,7 @@
 </script>
 
 <div class="window">
-  <div
-    class="figure"
-    class:lost={view.scene === "searching"}
-    class:muted={view.mic === "muted"}
-  >
-    {#if view.scene !== "pairing"}
-      {@render figure?.(view.scene)}
-    {/if}
-  </div>
-
-  {#if view.scene === "pairing" && pairingUri}
+  {#if view.pairing && pairingUri}
     <Pairing uri={pairingUri} />
   {/if}
 
@@ -113,12 +100,7 @@
     <Numbers numbers={view.numbers} />
   {/if}
 
-  <Title
-    titleKey={view.titleKey}
-    lineKey={view.lineKey}
-    backToAuto={view.backToAuto}
-    onBackToAuto={() => bridge.setPosition("auto")}
-  />
+  <Line lineKey={view.lineKey} />
 
   <div class="top">
     <RouteMenu active={view.routeIcon} bars={view.bars} />
@@ -147,23 +129,6 @@
     height: 100%;
     overflow: hidden;
     background: var(--bg);
-  }
-
-  .figure {
-    position: absolute;
-    inset: 0;
-    transition:
-      opacity 0.3s,
-      filter 0.3s;
-  }
-
-  /* No phone: the drawing steps back. Not while the pairing code is the scene. */
-  .figure.lost {
-    opacity: 0.18;
-  }
-
-  .figure.muted {
-    filter: saturate(0.35) brightness(0.85);
   }
 
   /* Top right: every control 36 px high on one centre line. */

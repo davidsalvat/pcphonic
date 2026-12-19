@@ -73,14 +73,6 @@ describe("Window", () => {
     expect(document.querySelectorAll("li")).toHaveLength(0);
   });
 
-  it("back_to_auto_asks_for_auto", async () => {
-    const bridge = fakeBridge([{ atMs: 0, snapshot: { connection: "connected", position: "table", chosenByUser: true, route: "wifi", bars: 4 } }]);
-    open(bridge);
-    await new Promise((r) => setTimeout(r, 5));
-    flushSync();
-    document.querySelector<HTMLButtonElement>("button.auto")!.click();
-    expect(bridge.calls).toEqual([{ name: "setPosition", args: ["auto"] }]);
-  });
 });
 
 describe("Window hints", () => {

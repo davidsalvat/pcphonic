@@ -55,7 +55,7 @@ describe("i18n", () => {
   it("the_required_strings_exist", async () => {
     const { t } = await import("./i18n");
     expect(t("app.name")).toBe("PCphonic");
-    expect(t("position.pocket")).toBe("En el bolsillo");
+    expect(t("position.ear")).toBe("En la oreja");
   });
 
   it("placeholders_are_replaced_and_unknown_keys_show_the_key", async () => {

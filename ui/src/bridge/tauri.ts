@@ -1,10 +1,8 @@
-import { Channel, invoke } from "@tauri-apps/api/core";
+import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   Bridge,
   PhoneEntry,
-  PhoneShapeInfo,
-  PoseReading,
   PositionChoice,
   StartError,
   HintKey,
@@ -31,22 +29,11 @@ function send(cmd: string, args?: Record<string, unknown>): void {
   invoke(cmd, args).catch((e: unknown) => console.warn(`${cmd} failed`, e));
 }
 
-/** The bridge over the PCphonic app (apps/pc/src/main.rs): commands, the `snapshot` event at
-    10 Hz, and the pose through one Channel at up to 30 Hz. */
+/** The bridge over the PCphonic app (apps/pc/src/main.rs): commands and the `snapshot` event at
+    10 Hz. */
 export function tauriBridge(): Bridge {
-  const poseListeners = new Set<(p: PoseReading) => void>();
-  let poseChannel: Channel<PoseReading> | null = null;
-
   return {
     onSnapshot: (cb: (s: UiSnapshot) => void) => subscribe<UiSnapshot>("snapshot", cb),
-    onPose(cb: (p: PoseReading) => void): Unsubscribe {
-      poseListeners.add(cb);
-      if (!poseChannel) {
-        poseChannel = new Channel<PoseReading>((p) => poseListeners.forEach((l) => l(p)));
-        send("subscribe_pose", { channel: poseChannel });
-      }
-      return () => poseListeners.delete(cb);
-    },
     setMute: (on: boolean) => send("set_mute", { on }),
     setPosition: (choice: PositionChoice) => send("set_position", { choice }),
     setDenoise: (on: boolean) => send("set_denoise", { on }),
@@ -54,7 +41,6 @@ export function tauriBridge(): Bridge {
     openPairing: () => send("open_pairing"),
     forgetPhone: (key: string) => send("forget_phone", { key }),
     phones: () => invoke<PhoneEntry[]>("phones"),
-    phoneShape: () => invoke<PhoneShapeInfo | null>("phone_shape"),
     pairingUri: () => invoke<string | null>("pairing_uri"),
     startError: () => invoke<StartError | null>("start_error"),
     hint: () => invoke<HintKey | null>("hint"),

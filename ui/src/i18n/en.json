@@ -15,7 +15,6 @@
     "ear": "At your ear",
     "hand": "In your hand",
     "table": "On the table",
-    "pocket": "In your pocket",
     "far": "Away from you"
   },
   "diagnostics": {
@@ -74,7 +73,6 @@
     "outputStopped": "Discord stopped hearing you. Quit PCphonic and open it again.",
     "voiceMayCut": "Your voice may cut out. Move your phone closer to the router.",
     "voiceMayCutCable": "Your voice may cut out. Check that the cable is plugged in properly.",
-    "backToAuto": "Back to automatic",
     "mute": "Mute",
     "unmute": "Unmute",
     "route": "How your phone is connected",
