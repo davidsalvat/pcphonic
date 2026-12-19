@@ -9,12 +9,12 @@ The app (`PCphonic.exe`, crate `pcphonic-pc`) runs the same receiver as `pcphoni
 in-process, with a window (`ui/`, Svelte) and a tray icon (green connected, amber searching or
 unstable, red problem).
 
-1. Prerequisites: VB-CABLE (step 1 below), `npm install` once in `ui/`, and the Tauri CLI
+1. Prerequisites: VB-CABLE (step 1 below), `bun install` once in `ui/` (Bun: `winget install Oven-sh.Bun`), and the Tauri CLI
    (`cargo install tauri-cli --version 2.13.1 --locked`; `/setup-env`).
 2. Start it from `apps/pc` with a scratch data folder, never the real `%APPDATA%\PCphonic`, unless
    the user asks:
    `cargo tauri dev -- -- --data-dir ../../target/scratch-app`
-   This starts the `ui` dev server (`npm run dev`, port 5173) and the app, with hot reload of the
+   This starts the `ui` dev server (`bun run dev`, port 5173) and the app, with hot reload of the
    frontend. The receiver starts before the window; with no paired phone the window shows the
    pairing QR. The audio goes to "CABLE Input" only, never to the speakers. `--null-output` (hidden)
    opens no audio device at all (no VB-CABLE needed).

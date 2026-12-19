@@ -3,7 +3,7 @@
 // with flat fills, no textures). No dependencies: a GLB is a JSON chunk and one binary chunk,
 // so this rewrites both, keeping only the accessors and buffer views still referenced.
 //
-//   node scripts/strip-glb.mjs <in.glb> <out.glb>
+//   bun scripts/strip-glb.mjs <in.glb> <out.glb>
 //
 // Fails if a kept clip is missing or the output is 3 MB or more.
 

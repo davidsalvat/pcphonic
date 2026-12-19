@@ -55,3 +55,20 @@ jobs:
           tool: cargo-fuzz
       # cargo-fuzz from install-action is a musl build and would default to the musl target.
       - run: cargo fuzz run --target x86_64-unknown-linux-gnu ${{ matrix.target }} -- -max_total_time=60
+
+  # The desktop frontend (ui/): Bun installs and type-checks, Vitest tests, Vite builds.
+  ui:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ui
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.5.0
+      # Vite and Vitest run on Node (their default); the runner image ships it.
+      - run: bun install --frozen-lockfile
+      - run: bun run check
+      - run: bun run test
+      - run: bun run build

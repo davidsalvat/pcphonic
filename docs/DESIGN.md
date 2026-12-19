@@ -307,7 +307,7 @@ User-facing Android strings live in `app/src/main/res/values-es/strings.xml` (Sp
 
 ## 10. Development, debugging and tests
 
-**Tools:** stable Rust (rustup), MSVC Build Tools, Node LTS, Android Studio (SDK + NDK), `cargo-tauri`, `cargo-ndk`, `cargo-nextest`, `cargo-deny`.
+**Tools:** stable Rust (rustup), MSVC Build Tools, Bun, Node LTS (Vite and Vitest run on it), Android Studio (SDK + NDK), `cargo-tauri`, `cargo-ndk`, `cargo-nextest`, `cargo-deny`.
 
 **Tests:**
 | Type | What it covers | Tool |
