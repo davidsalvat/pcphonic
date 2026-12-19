@@ -7,6 +7,7 @@
 pub mod biquad;
 pub mod compressor;
 pub mod deesser;
+pub mod denoise;
 pub mod leveler;
 pub mod limiter;
 pub mod meter;
@@ -14,6 +15,7 @@ pub mod meter;
 pub use biquad::{Biquad, Coeffs, Hpf4, k_weighting};
 pub use compressor::Compressor;
 pub use deesser::DeEsser;
+pub use denoise::{DENOISE_DELAY, DelayLine, DenoiseMix, DenoiseMode, Denoiser, RnnDenoiser};
 pub use leveler::Leveler;
 pub use limiter::Limiter;
 pub use meter::{InputLevel, KMeter, input_level};
