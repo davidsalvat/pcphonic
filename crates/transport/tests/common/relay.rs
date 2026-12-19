@@ -40,6 +40,18 @@ pub struct Script {
     pub blackholes: Vec<(Duration, Duration)>,
     /// From this time on, forward to the server from a fresh socket (a new source port).
     pub rebind_source_at: Option<Duration>,
+    /// A deterministic loss pattern on top of `loss`: drops these phone → server packets.
+    pub drop_sized: Option<DropSized>,
+}
+
+/// Drops the phone → server packets whose length is within `len` (inclusive) and whose index
+/// among such packets (0-based) is in `indices`. With `len` set to the size of one Mic frame
+/// datagram, index `n` is frame `n` on loopback (no reordering, one frame per packet), so the
+/// same frames are lost in every run whatever else is on the wire.
+#[derive(Clone, Debug, Default)]
+pub struct DropSized {
+    pub len: (usize, usize),
+    pub indices: std::collections::BTreeSet<u64>,
 }
 
 /// Per-direction counters.
@@ -111,6 +123,7 @@ impl Relay {
             phone: None,
             queue: BinaryHeap::new(),
             seq: 0,
+            sized_seen: 0,
             to_server: Arc::clone(&to_server),
             to_phone: Arc::clone(&to_phone),
             rebinds: Arc::clone(&rebinds),
@@ -181,6 +194,8 @@ struct Core {
     /// `(release, seq, direction, bytes, arrival)`, earliest first.
     queue: BinaryHeap<Reverse<Queued>>,
     seq: u64,
+    /// Phone → server packets seen within `drop_sized.len`.
+    sized_seen: u64,
     to_server: Arc<Counters>,
     to_phone: Arc<Counters>,
     rebinds: Arc<AtomicU64>,
@@ -242,7 +257,8 @@ impl Core {
         // Always draw, so the loss pattern depends only on the seed and the packet count.
         let lost = self.uniform() < self.script.loss;
         let jitter_draw = self.uniform();
-        if blackholed || lost {
+        let scheduled = dir == Dir::ToServer && self.drop_scheduled(bytes.len());
+        if blackholed || lost || scheduled {
             if dir == Dir::ToServer {
                 self.log.lock().unwrap().push(Logged {
                     len: bytes.len(),
@@ -268,6 +284,19 @@ impl Core {
         self.seq += 1;
         self.queue
             .push(Reverse((release, self.seq, dir, bytes.to_vec(), now)));
+    }
+
+    /// Whether this phone → server packet of `len` bytes is one `drop_sized` drops.
+    fn drop_scheduled(&mut self, len: usize) -> bool {
+        let Some(d) = &self.script.drop_sized else {
+            return false;
+        };
+        if len < d.len.0 || len > d.len.1 {
+            return false;
+        }
+        let n = self.sized_seen;
+        self.sized_seen += 1;
+        d.indices.contains(&n)
     }
 
     /// Sends every packet whose time has come.

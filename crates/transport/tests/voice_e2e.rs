@@ -9,20 +9,38 @@
 //! chain on, a voice thread runs `VoiceStage::run_once` exactly as the desktop does (register
 //! the waker, warm up, `run_once` -> `park_timeout(5 ms)`). "Chain off" is `voice: None`.
 //!
+//! Two run pairs (chain off, then chain on): "clean", a direct loopback, and "loss", through
+//! the netsim-lite [`common::relay::Relay`] dropping the same frames in both runs (about 1 %:
+//! isolated frames plus a few 2- and 3-frame bursts, every gap within the stage's concealment
+//! range of 1-5 frames, none near a chirp), so the stage's concealment meets the playout's loss
+//! accounting end to end.
+//!
 //! Timing (as in `compare.rs`): one clock for the whole harness (phone and PC), and every
-//! frame stamped with its *actual* send time, so the sender's timer error is not counted. There
-//! is no relay here (a direct loopback), so there is no relay lateness to subtract. The ticker
-//! runs on a grid locked half a frame after the sender's grid, so a frame always reaches the
-//! playout midway between two device callbacks: the playout phase is the same in both runs and
-//! the chain-on minus chain-off difference is the chain's own.
+//! frame stamped with its *actual* send time, so the sender's timer error is not counted.
+//! Method A's `total` is set by where the playout puts a frame on the device grid, not by its
+//! arrival time, so the relay's own lateness (its timer error, logged per packet) can enter it
+//! only by pushing a frame past a device callback: that lateness is measured as `compare.rs`
+//! does, reported, and required to stay below the half-frame margin of the grid.
 //!
-//! Checks: method A `total` p50 (on - off) <= 12 ms and p99 (on - off) <= 14 ms (spec §6);
-//! `lost`, `silence_frames` and `frames_shed` per minute equal within +-1 (concealed frames
-//! count as lost); the chirps found with `chirp::detect` at the playout output move by
-//! `voice.delay_us` +- 1 ms; `voice.wake` p99 <= 1 ms; `voice.process` p99 <= 1 ms and
-//! max <= 3 ms (release build).
+//! **Phase-locked device grid.** The ticker runs half a frame after the sender's grid, so every
+//! frame reaches the playout midway between two device callbacks and the jitter buffer anchors
+//! the same way in both runs: the on - off difference is the chain's own. A real device's phase
+//! is random. There, the voice stage's extra hop (ring A, wake-up, compute: ~0.1-0.3 ms here)
+//! lands a frame one callback later with a probability of about hop / 10 ms. That session then
+//! plays one frame (10 ms) later, on top of the chain's fixed delay. This test does not see that
+//! effect. It is bounded by the `voice.wake` and `voice.process` assertions below, and the
+//! device measurements of 3b see it.
 //!
-//! Ignored in normal runs (~2.5 min of real time, run it in release):
+//! Checks, per pair: method A `total` p50 (on - off) <= 12 ms and p99 (on - off) <= 14 ms
+//! (spec §6); `lost`, `frames_shed` and `late` per minute equal within +-1 (concealed frames
+//! count as lost); `silence_frames` with the chain on = chain off - `voice.concealed`, +-1 per
+//! minute (a concealed frame plays, so it is not silence: spec §2.b, controller ruling on §7);
+//! the loss pair conceals (`voice.concealed` > 0); the chirps found with `chirp::detect` at the
+//! playout output move by `voice.delay_us` +- 0.25 ms (tighter than the spec's 1 ms, so a
+//! missing 48-sample limiter lookahead is caught), with a correlation of at least 0.6 with the
+//! chain off; `voice.wake` p99 <= 1 ms; `voice.process` p99 <= 1 ms and max <= 3 ms (release).
+//!
+//! Ignored in normal runs (~4.5 min of real time, four 60 s runs; run it in release):
 //! `cargo nextest run -p pcphonic-transport --release --test voice_e2e --run-ignored only --no-capture`.
 //! Writes `target/measurements/phase3-e2e.json`. No sound: the frames never leave the process.
 
@@ -30,6 +48,7 @@
 
 mod common;
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -38,11 +57,12 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
+use common::relay::{DropSized, Fate, Relay, Script};
 use common::*;
 use pcphonic_dsp::voice::{Biquad, Coeffs, ProfileId, VoiceConfig};
 use pcphonic_engine::chirp::{chirp, detect};
 use pcphonic_engine::{
-    AudioSide, NetSide, Percentiles, ReceiverConfig, VoiceStage, VoiceWaker, receiver,
+    AudioSide, NetSide, Percentiles, ReceiverConfig, Stats, VoiceStage, VoiceWaker, receiver,
     receiver_with_voice,
 };
 use pcphonic_proto::datagram::encode_mic;
@@ -353,6 +373,8 @@ struct Played {
     samples: Vec<i16>,
     /// Ticker lateness vs its grid, p99 (µs): harness health.
     late_p99_us: i64,
+    /// Highest adaptive jitter-buffer target seen after a callback (frames).
+    target_max: u64,
 }
 
 /// The audio device: `FRAMES` callbacks of 480 samples on the grid `first + k * 10 ms`, each
@@ -361,10 +383,12 @@ fn spawn_ticker(
     epoch: Instant,
     first: Instant,
     mut audio: AudioSide,
+    stats: Arc<Stats>,
 ) -> thread::JoinHandle<Played> {
     thread::spawn(move || {
         let mut samples = Vec::with_capacity(FRAMES as usize * SAMPLES);
         let mut late = Vec::with_capacity(FRAMES as usize);
+        let mut target_max = 0;
         let mut buf = [0i16; SAMPLES];
         for k in 0..FRAMES {
             let deadline = first + FRAME * k;
@@ -372,12 +396,14 @@ fn spawn_ticker(
             let grid_us = us_since(epoch, deadline);
             late.push(us_since(epoch, Instant::now()) as i64 - grid_us as i64);
             audio.fill(&mut buf, grid_us, 0);
+            target_max = target_max.max(stats.target_frames.load(Ordering::Relaxed));
             samples.extend_from_slice(&buf);
         }
         Played {
             first_us: us_since(epoch, first),
             samples,
             late_p99_us: pct(&sorted(late), 99.0),
+            target_max,
         }
     })
 }
@@ -448,7 +474,24 @@ struct Run {
     chirp_ncc_min: f64,
     send_late_p99_us: i64,
     tick_late_p99_us: i64,
+    /// Playout target: highest seen and at the end (frames).
+    target_max: u64,
+    target_end: u64,
+    /// Drift corrections and drains of the playout (samples).
+    samples_dropped: u64,
+    samples_duplicated: u64,
     refused: u32,
+    /// The loss pair's relay, when there is one.
+    relay: Option<RelayRun>,
+}
+
+/// What the relay did to the frames of one run.
+struct RelayRun {
+    /// Frame-sized packets the script dropped.
+    dropped: u64,
+    /// The relay's own lateness releasing delivered frames (its timer error), µs.
+    late_p99_us: i64,
+    late_max_us: i64,
 }
 
 fn pct(sorted: &[i64], p: f64) -> i64 {
@@ -509,10 +552,87 @@ fn find_chirps(
     (latencies, ncc_min)
 }
 
-/// One 60 s run: `voice` = `None` is "chain off".
+/// QUIC overhead above a Mic datagram (as in `compare.rs`): handshake packets (padded to 1200
+/// bytes) and MTU probes stay above the window.
+const QUIC_OVERHEAD_MAX: usize = 150;
+/// Loss pair: no frame is dropped before this one (clock sync and anchoring settle first)...
+const LOSS_FIRST_FRAME: u64 = 300;
+/// ...or after this one.
+const LOSS_LAST_FRAME: u64 = FRAMES as u64 - 100;
+/// Frames kept between two loss events.
+const LOSS_SPACING: u64 = 10;
+/// Frames kept clear of loss on each side of a chirp.
+const LOSS_CHIRP_GUARD: u64 = 3;
+/// Loss events: (frames in a row, how many such events). 50 + 2*4 + 3*3 = 67 frames (1.1 %).
+const LOSS_EVENTS: [(u64, usize); 3] = [(1, 50), (2, 4), (3, 3)];
+/// The relay's lateness must stay below the grid's margin (frame arrival to next callback).
+const RELAY_LATE_MAX: Duration = Duration::from_millis(4);
+
+/// Length of one Mic frame datagram (before QUIC).
+fn mic_len() -> usize {
+    let h = MicHeader {
+        seq: 0,
+        capture_time_us: 0,
+        send_time_us: 0,
+        codec: CODEC_PCM_I16LE,
+        samples: SAMPLES as u16,
+    };
+    encode_mic(&h, &[0i16; SAMPLES], &mut [0u8; 1_200]).unwrap()
+}
+
+/// The frames the loss pair drops: seeded, so the same in both runs and on every run.
+fn loss_pattern(starts: &[usize]) -> BTreeSet<u64> {
+    let near_chirp = |f: u64| {
+        starts.iter().any(|&s| {
+            let first = (s / SAMPLES) as u64;
+            let last = ((s + secs(f64::from(CHIRP_MS) / 1_000.0)) / SAMPLES) as u64;
+            f + LOSS_CHIRP_GUARD >= first && f <= last + LOSS_CHIRP_GUARD
+        })
+    };
+    let mut rng = Rng::new(0x1055);
+    let mut dropped = BTreeSet::new();
+    for (len, count) in LOSS_EVENTS {
+        let mut placed = 0;
+        for _ in 0..100_000 {
+            if placed == count {
+                break;
+            }
+            let first = rng.range(LOSS_FIRST_FRAME as f64, (LOSS_LAST_FRAME - len) as f64) as u64;
+            let frames = first..first + len;
+            let clear = frames.clone().all(|f| {
+                !near_chirp(f)
+                    && dropped
+                        .range(f.saturating_sub(LOSS_SPACING)..=f + LOSS_SPACING)
+                        .next()
+                        .is_none()
+            });
+            if clear {
+                dropped.extend(frames);
+                placed += 1;
+            }
+        }
+        assert_eq!(placed, count, "could not place every {len}-frame loss");
+    }
+    dropped
+}
+
+/// The relay of the loss pair: drops exactly `dropped` (frame indices).
+fn loss_script(dropped: &BTreeSet<u64>) -> Script {
+    let len = mic_len();
+    Script {
+        drop_sized: Some(DropSized {
+            len: (len, len + QUIC_OVERHEAD_MAX),
+            indices: dropped.clone(),
+        }),
+        ..Script::default()
+    }
+}
+
+/// One 60 s run: `voice` = `None` is "chain off"; `script` = `None` is a direct loopback.
 async fn run(
     name: &'static str,
     voice: Option<VoiceConfig>,
+    script: Option<Script>,
     pcm: Arc<Vec<i16>>,
     reference: &[f32],
     starts: &[usize],
@@ -545,6 +665,7 @@ async fn run(
         accepted: Arc::clone(&accepted),
     };
     let (server, _events) = Server::start(opts, Box::new(sink)).unwrap();
+    let relay = script.map(|s| Relay::start(addr(server.local_port()), s, 1));
     let mut copts = client_options(&phone);
     copts.clock = Arc::clone(&clock);
     let ep = PhoneEndpoint::bind(copts).unwrap();
@@ -553,7 +674,10 @@ async fn run(
         majors: None,
     };
     let mut candidates = CandidateSet::new();
-    candidates.add(addr(server.local_port()), Source::LastKnown);
+    let to = relay
+        .as_ref()
+        .map_or(addr(server.local_port()), Relay::addr);
+    candidates.add(to, Source::LastKnown);
     let mut session = ep.connect(&target, &candidates).await.unwrap();
     open_mic(&mut session).await;
     assert!(
@@ -563,7 +687,7 @@ async fn run(
     let conn = session.connection();
 
     let start = Instant::now() + LEAD;
-    let ticker = spawn_ticker(epoch, start + TICK_PHASE, audio);
+    let ticker = spawn_ticker(epoch, start + TICK_PHASE, audio, Arc::clone(&stats));
     let sender = spawn_sender(start, Arc::clone(&clock), pcm, conn.clone());
     let (sent, refused) = join(sender).await;
     let played = join(ticker).await;
@@ -601,7 +725,12 @@ async fn run(
             99.0,
         ),
         tick_late_p99_us: played.late_p99_us,
+        target_max: played.target_max,
+        target_end: load(&stats.target_frames),
+        samples_dropped: load(&stats.samples_dropped),
+        samples_duplicated: load(&stats.samples_duplicated),
         refused,
+        relay: None,
     };
 
     stop.store(true, Ordering::Relaxed);
@@ -611,6 +740,28 @@ async fn run(
     drop(session);
     server.shutdown().await;
     drop(stats);
+
+    if let Some(relay) = relay {
+        let len = mic_len();
+        let log = relay.log.lock().unwrap().clone();
+        let frames = log
+            .iter()
+            .filter(|l| l.len >= len && l.len <= len + QUIC_OVERHEAD_MAX);
+        let mut dropped = 0;
+        let mut late = Vec::new();
+        for l in frames {
+            match l.fate {
+                Fate::Dropped => dropped += 1,
+                Fate::Delivered { late: d, .. } => late.push(d.as_micros() as i64),
+            }
+        }
+        let late = sorted(late);
+        r.relay = Some(RelayRun {
+            dropped,
+            late_p99_us: pct(&late, 99.0),
+            late_max_us: *late.last().unwrap(),
+        });
+    }
 
     let (lat, ncc_min) = find_chirps(reference, starts, &sent, &played);
     r.chirp_latency_us = lat;
@@ -652,153 +803,325 @@ fn to_json(r: &Run) -> Value {
         "chirp_ncc_min": r.chirp_ncc_min,
         "send_late_p99_us": r.send_late_p99_us,
         "tick_late_p99_us": r.tick_late_p99_us,
+        "target_max_frames": r.target_max,
+        "target_end_frames": r.target_end,
+        "samples_dropped": r.samples_dropped,
+        "samples_duplicated": r.samples_duplicated,
         "refused": r.refused,
+        "relay": r.relay.as_ref().map(|x| json!({
+            "frames_dropped": x.dropped,
+            "late_p99_us": x.late_p99_us,
+            "late_max_us": x.late_max_us,
+        })),
     })
 }
 
+fn print_run(r: &Run) {
+    let relay = r.relay.as_ref().map_or("-".to_string(), |x| {
+        format!(
+            "dropped {} late p99 {} max {} us",
+            x.dropped, x.late_p99_us, x.late_max_us
+        )
+    });
+    println!(
+        "{:<15} total p50 {:>6} p99 {:>6} us (n {}) | received {} lost {} silence {} shed {} \
+         late {} ring_full {}/{} | concealed {} voice_late {} gap_resets {} restarts {} | wake \
+         p99 {} us | process p99 {} max {} us | chirps {}/{} mean {:.0} us ncc_min {:.3} | \
+         target max {} end {} | samples dropped {} dup {} | send99 {} tick99 {} us | relay {relay}",
+        r.name,
+        r.total.p50_us,
+        r.total.p99_us,
+        r.total.count,
+        r.received,
+        r.lost,
+        r.silence_frames,
+        r.frames_shed,
+        r.late,
+        r.ring_full,
+        r.voice_ring_full,
+        r.voice_concealed,
+        r.voice_late,
+        r.voice_gap_resets,
+        r.voice_restarts,
+        r.wake.p99_us,
+        r.process.p99_us,
+        r.process.max_us,
+        r.chirp_latency_us.len(),
+        r.chirps_expected,
+        mean(&r.chirp_latency_us),
+        r.chirp_ncc_min,
+        r.target_max,
+        r.target_end,
+        r.samples_dropped,
+        r.samples_duplicated,
+        r.send_late_p99_us,
+        r.tick_late_p99_us,
+    );
+}
+
+/// A pair's on - off figures.
+struct Diff {
+    total_p50_us: i64,
+    total_p99_us: i64,
+    chirp_mean_us: f64,
+    lost_per_min: f64,
+    silence_per_min: f64,
+    shed_per_min: f64,
+    late_per_min: f64,
+    /// `silence_on - (silence_off - concealed_on)`, per minute (expected 0).
+    silence_minus_concealment_per_min: f64,
+}
+
+fn diff(off: &Run, on: &Run) -> Diff {
+    let d = |a: u64, b: u64| per_minute(b) - per_minute(a);
+    Diff {
+        total_p50_us: on.total.p50_us as i64 - off.total.p50_us as i64,
+        total_p99_us: on.total.p99_us as i64 - off.total.p99_us as i64,
+        chirp_mean_us: mean(&on.chirp_latency_us) - mean(&off.chirp_latency_us),
+        lost_per_min: d(off.lost, on.lost),
+        silence_per_min: d(off.silence_frames, on.silence_frames),
+        shed_per_min: d(off.frames_shed, on.frames_shed),
+        late_per_min: d(off.late, on.late),
+        silence_minus_concealment_per_min: per_minute(on.silence_frames)
+            - (per_minute(off.silence_frames) - per_minute(on.voice_concealed)),
+    }
+}
+
+/// Every criterion of one pair; returns the failures. `drops` = frames the relay must drop.
+fn judge(pair: &str, off: &Run, on: &Run, drops: u64, d: &Diff) -> Vec<String> {
+    let mut fail = Vec::new();
+    let mut check = |ok: bool, what: String| {
+        if !ok {
+            fail.push(format!("{pair}: {what}"));
+        }
+    };
+    // No vacuous pass: every frame went out, the scripted ones were lost, the rest arrived;
+    // both runs measured; every chirp found.
+    for r in [off, on] {
+        check(
+            r.refused == 0,
+            format!("{}: {} frames refused", r.name, r.refused),
+        );
+        check(
+            r.received == u64::from(FRAMES) - drops,
+            format!(
+                "{}: received {} of {}",
+                r.name,
+                r.received,
+                u64::from(FRAMES) - drops
+            ),
+        );
+        let relay_dropped = r.relay.as_ref().map_or(0, |x| x.dropped);
+        check(
+            relay_dropped == drops,
+            format!(
+                "{}: the relay dropped {relay_dropped} frames, not {drops}",
+                r.name
+            ),
+        );
+        check(
+            per_minute(r.lost.abs_diff(drops)) <= 1.0,
+            format!("{}: lost {} for {drops} frames dropped", r.name, r.lost),
+        );
+        check(
+            r.total.count >= u64::from(FRAMES) * 9 / 10,
+            format!(
+                "{}: only {} frames measured by method A",
+                r.name, r.total.count
+            ),
+        );
+        check(
+            r.chirp_latency_us.len() == r.chirps_expected,
+            format!(
+                "{}: {} of {} chirps found",
+                r.name,
+                r.chirp_latency_us.len(),
+                r.chirps_expected
+            ),
+        );
+        if let Some(x) = &r.relay {
+            check(
+                x.late_max_us < RELAY_LATE_MAX.as_micros() as i64,
+                format!("{}: harness: relay late max {} us", r.name, x.late_max_us),
+            );
+        }
+    }
+    check(off.voice_delay_us == 0, "chain off reports a delay".into());
+    check(on.voice_delay_us > 0, "chain on reports no delay".into());
+    check(
+        on.process.count >= u64::from(FRAMES) - drops,
+        format!("the chain processed {} frames", on.process.count),
+    );
+    check(
+        on.wake.count >= u64::from(FRAMES) - drops,
+        format!("wake-ups measured: {}", on.wake.count),
+    );
+    if drops > 0 {
+        check(on.voice_concealed > 0, "the stage concealed nothing".into());
+    }
+
+    // Spec §6: chain on - chain off.
+    check(
+        d.total_p50_us <= 12_000,
+        format!("total p50 on - off {} us > 12 ms", d.total_p50_us),
+    );
+    check(
+        d.total_p99_us <= 14_000,
+        format!("total p99 on - off {} us > 14 ms", d.total_p99_us),
+    );
+    // Spec §7: loss, shed and late unchanged (concealed frames are in `lost`).
+    for (what, v) in [
+        ("lost", d.lost_per_min),
+        ("frames_shed", d.shed_per_min),
+        ("late", d.late_per_min),
+    ] {
+        check(v.abs() <= 1.0, format!("{what} per minute moved {v:+.1}"));
+    }
+    // Controller ruling (§2.b): a concealed frame plays, so it is not silence.
+    check(
+        d.silence_minus_concealment_per_min.abs() <= 1.0,
+        format!(
+            "silence on {} != off {} - concealed {} (+-1/min)",
+            on.silence_frames, off.silence_frames, on.voice_concealed
+        ),
+    );
+    // Spec §7 / §12 ruling 8, tightened: the content moved by the chain's published delay.
+    let delay = on.voice_delay_us as f64;
+    check(
+        (d.chirp_mean_us - delay).abs() <= CHIRP_TOLERANCE_US,
+        format!(
+            "chirp moved {:.0} us, the chain reports {delay:.0} us",
+            d.chirp_mean_us
+        ),
+    );
+    check(
+        off.chirp_ncc_min >= NCC_FLOOR_OFF,
+        format!(
+            "chain off: chirp correlation {:.3} < {NCC_FLOOR_OFF}",
+            off.chirp_ncc_min
+        ),
+    );
+    // Spec §6 / §2.b: the voice thread wakes in time.
+    check(
+        on.wake.p99_us <= 1_000,
+        format!("voice wake-up p99 {} us > 1 ms", on.wake.p99_us),
+    );
+    // Spec §6: chain compute, release build on the dev PC.
+    if !cfg!(debug_assertions) {
+        check(
+            on.process.p99_us <= 1_000 && on.process.max_us <= 3_000,
+            format!(
+                "voice process p99 {} us, max {} us (bounds 1 ms / 3 ms)",
+                on.process.p99_us, on.process.max_us
+            ),
+        );
+    }
+    fail
+}
+
+/// Chirp shift vs `voice.delay_us`: tighter than the spec's 1 ms, so a missing 48-sample
+/// (1 ms) limiter lookahead fails. The measurement is sample-exact.
+const CHIRP_TOLERANCE_US: f64 = 250.0;
+/// Lowest chirp correlation accepted with the chain off (the chirp over the voice).
+const NCC_FLOOR_OFF: f64 = 0.6;
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "phase-3 task 8: ~2.5 min of real time; run in release with --run-ignored only"]
+#[ignore = "phase-3 task 8: ~4.5 min of real time; run in release with --run-ignored only"]
 async fn voice_chain_on_vs_off() {
     let (pcm, reference, starts) = input_signal();
     assert_eq!(starts.len(), 30, "the input carries 30 chirps");
     let pcm = Arc::new(pcm);
+    let dropped = loss_pattern(&starts);
+    let drops = dropped.len() as u64;
+    assert_eq!(drops, 67, "the loss pattern");
 
-    let off = run("chain_off", None, Arc::clone(&pcm), &reference, &starts).await;
-    let on = run("chain_on", Some(HAND_CLEAN), pcm, &reference, &starts).await;
-
-    let d50 = on.total.p50_us as i64 - off.total.p50_us as i64;
-    let d99 = on.total.p99_us as i64 - off.total.p99_us as i64;
-    let chirp_diff = mean(&on.chirp_latency_us) - mean(&off.chirp_latency_us);
-    let delay = on.voice_delay_us as f64;
-    let counters = |r: &Run| {
-        (
-            per_minute(r.lost),
-            per_minute(r.silence_frames),
-            per_minute(r.frames_shed),
+    let mut doc = serde_json::Map::new();
+    let mut failures = Vec::new();
+    for (pair, script, drops) in [
+        ("clean", None, 0),
+        ("loss", Some(loss_script(&dropped)), drops),
+    ] {
+        let off = run(
+            if pair == "clean" {
+                "clean/chain_off"
+            } else {
+                "loss/chain_off"
+            },
+            None,
+            script.clone(),
+            Arc::clone(&pcm),
+            &reference,
+            &starts,
         )
-    };
-    let (c_off, c_on) = (counters(&off), counters(&on));
-
-    for r in [&off, &on] {
+        .await;
+        let on = run(
+            if pair == "clean" {
+                "clean/chain_on"
+            } else {
+                "loss/chain_on"
+            },
+            Some(HAND_CLEAN),
+            script,
+            Arc::clone(&pcm),
+            &reference,
+            &starts,
+        )
+        .await;
+        print_run(&off);
+        print_run(&on);
+        let d = diff(&off, &on);
         println!(
-            "{:<9} total p50 {:>6} p99 {:>6} us (n {}) | lost {} silence {} shed {} late {} \
-             ring_full {}/{} | concealed {} voice_late {} gap_resets {} restarts {} | wake p99 \
-             {} us | process p99 {} max {} us | chirps {}/{} mean {:.0} us ncc_min {:.3} | \
-             send99 {} tick99 {} us",
-            r.name,
-            r.total.p50_us,
-            r.total.p99_us,
-            r.total.count,
-            r.lost,
-            r.silence_frames,
-            r.frames_shed,
-            r.late,
-            r.ring_full,
-            r.voice_ring_full,
-            r.voice_concealed,
-            r.voice_late,
-            r.voice_gap_resets,
-            r.voice_restarts,
-            r.wake.p99_us,
-            r.process.p99_us,
-            r.process.max_us,
-            r.chirp_latency_us.len(),
-            r.chirps_expected,
-            mean(&r.chirp_latency_us),
-            r.chirp_ncc_min,
-            r.send_late_p99_us,
-            r.tick_late_p99_us,
+            "{pair} on - off: total p50 {:+} us, p99 {:+} us; chirp {:+.0} us vs voice delay {} \
+             us; per minute lost {:+.1} silence {:+.1} (minus concealment {:+.1}) shed {:+.1} \
+             late {:+.1}",
+            d.total_p50_us,
+            d.total_p99_us,
+            d.chirp_mean_us,
+            on.voice_delay_us,
+            d.lost_per_min,
+            d.silence_per_min,
+            d.silence_minus_concealment_per_min,
+            d.shed_per_min,
+            d.late_per_min,
+        );
+        failures.extend(judge(pair, &off, &on, drops, &d));
+        doc.insert(
+            pair.into(),
+            json!({
+                "frames_dropped_by_script": drops,
+                "chain_off": to_json(&off),
+                "chain_on": to_json(&on),
+                "on_minus_off": {
+                    "total_p50_us": d.total_p50_us,
+                    "total_p99_us": d.total_p99_us,
+                    "chirp_mean_us": d.chirp_mean_us,
+                    "voice_delay_us": on.voice_delay_us,
+                    "lost_per_min": d.lost_per_min,
+                    "silence_frames_per_min": d.silence_per_min,
+                    "silence_minus_concealment_per_min": d.silence_minus_concealment_per_min,
+                    "frames_shed_per_min": d.shed_per_min,
+                    "late_per_min": d.late_per_min,
+                },
+            }),
         );
     }
-    println!(
-        "on - off: total p50 {d50:+} us, p99 {d99:+} us; chirp {chirp_diff:+.0} us vs voice \
-         delay {delay:.0} us; per minute lost {:+.1} silence {:+.1} shed {:+.1}",
-        c_on.0 - c_off.0,
-        c_on.1 - c_off.1,
-        c_on.2 - c_off.2
-    );
+    doc.insert("release".into(), json!(!cfg!(debug_assertions)));
 
-    let doc = json!({
-        "chain_off": to_json(&off),
-        "chain_on": to_json(&on),
-        "on_minus_off": {
-            "total_p50_us": d50,
-            "total_p99_us": d99,
-            "chirp_mean_us": chirp_diff,
-            "voice_delay_us": on.voice_delay_us,
-            "lost_per_min": c_on.0 - c_off.0,
-            "silence_frames_per_min": c_on.1 - c_off.1,
-            "frames_shed_per_min": c_on.2 - c_off.2,
-        },
-        "release": !cfg!(debug_assertions),
-    });
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/measurements");
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("phase3-e2e.json");
     std::fs::write(&path, serde_json::to_string_pretty(&doc).unwrap()).unwrap();
     println!("wrote {}", path.display());
-
-    // No vacuous pass: every frame went out and arrived, both runs measured, chirps found.
-    for r in [&off, &on] {
-        assert_eq!(r.refused, 0, "{}: the transport refused frames", r.name);
-        assert_eq!(r.received, u64::from(FRAMES), "{}: frames received", r.name);
-        assert!(
-            r.total.count >= u64::from(FRAMES) * 9 / 10,
-            "{}: only {} frames measured by method A",
-            r.name,
-            r.total.count
-        );
-        assert_eq!(
-            r.chirp_latency_us.len(),
-            r.chirps_expected,
-            "{}: chirps found at the playout output",
-            r.name
-        );
-    }
-    assert_eq!(off.voice_delay_us, 0);
-    assert!(on.voice_delay_us > 0, "chain on publishes its delay");
-    assert!(
-        on.process.count >= u64::from(FRAMES),
-        "the chain processed {} frames",
-        on.process.count
-    );
-    assert!(
-        on.wake.count >= u64::from(FRAMES),
-        "wake-ups measured: {}",
-        on.wake.count
-    );
-
-    // Spec §6: chain on - chain off.
-    assert!(d50 <= 12_000, "total p50 on - off {d50} us > 12 ms");
-    assert!(d99 <= 14_000, "total p99 on - off {d99} us > 14 ms");
-    // Spec §7: the counters do not move (±1 per minute; concealed frames are in `lost`).
-    for (what, a, b) in [
-        ("lost", c_off.0, c_on.0),
-        ("silence_frames", c_off.1, c_on.1),
-        ("frames_shed", c_off.2, c_on.2),
-    ] {
-        assert!((b - a).abs() <= 1.0, "{what} per minute: off {a}, on {b}");
-    }
-    // Spec §7 / §12 ruling 8: the content moved by the chain's published delay.
-    assert!(
-        (chirp_diff - delay).abs() <= 1_000.0,
-        "chirp moved {chirp_diff:.0} us, the chain reports {delay:.0} us"
-    );
-    // Spec §6 / §2.b: the voice thread wakes in time.
-    assert!(
-        on.wake.p99_us <= 1_000,
-        "voice wake-up p99 {} us > 1 ms",
-        on.wake.p99_us
-    );
-    // Spec §6: chain compute, release build on the dev PC.
     if cfg!(debug_assertions) {
         println!("debug build: the chain-compute bounds apply to release builds only");
-    } else {
-        assert!(
-            on.process.p99_us <= 1_000 && on.process.max_us <= 3_000,
-            "voice process p99 {} us, max {} us (bounds 1 ms / 3 ms)",
-            on.process.p99_us,
-            on.process.max_us
-        );
     }
+
+    for f in &failures {
+        println!("FAIL {f}");
+    }
+    assert!(
+        failures.is_empty(),
+        "{} criteria failed (see above)",
+        failures.len()
+    );
 }
