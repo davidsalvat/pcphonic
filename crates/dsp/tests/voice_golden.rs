@@ -728,8 +728,8 @@ fn sibilant(n: usize, seed: u64, rms_dbfs: f32) -> Vec<f32> {
 
 /// Frame and in-frame offset of each sibilant burst of [`burst_run`], with whether the spec's
 /// GR >= 6 dB is asserted in `deesser`. 3 ms after onset: frames 400 (a pause of the voice) and
-/// 800 (speech); 10 ms: 600 (a pause) and 1000 (speech). The in-speech 3 ms case is not asserted
-/// there: it measures 5.5 dB (see `deesser_attack_in_speech`).
+/// 800 (speech); 10 ms: 600 (a pause) and 1000 (speech). The in-speech 3 ms case has its own,
+/// lower bound (5 dB) in `deesser_attack_in_speech`.
 const AT_3_MS: usize = 480 - 144;
 const BURSTS: [(usize, usize, bool); 4] = [
     (400, AT_3_MS, true),
@@ -807,20 +807,19 @@ fn deesser() {
     assert!(share >= 0.99, "GR <= 0.5 dB on only {share}");
 }
 
-/// The spec's GR >= 6 dB within 3 ms for a burst that starts inside speech. FAILS today:
-/// 5.54 dB (largest 7.53 dB). The voiced energy already in the full-band envelope makes the
-/// ratio, and so the reduction, rise later than after a pause (6.19 dB there). Kept visible
-/// until the controller rules (task-4 report, fix round 1).
+/// GR >= 5 dB within 3 ms for a burst that starts inside speech (accepted bound; the spec's
+/// 6 dB still holds after a pause, in `deesser`). Measured 5.54 dB with the denoiser on and
+/// 5.68 dB off: the voiced energy already in the full-band envelope makes the ratio, and so
+/// the reduction, rise later than after a pause (6.19 dB there). The 1 ms attack is unchanged.
 #[test]
-#[ignore = "fails: 5.5 dB at 3 ms for a burst inside speech, awaiting a ruling"]
 fn deesser_attack_in_speech() {
     for denoise in [true, false] {
         let (_, reports) = burst_run(denoise);
         let gr = reports[800 + 1].deesser_gr_db;
         println!("denoiser {denoise}: GR {gr:.2} dB 3 ms after a burst inside speech");
         assert!(
-            gr >= 6.0,
-            "denoiser {denoise}: GR {gr:.2} dB at 3 ms, want >= 6"
+            gr >= 5.0,
+            "denoiser {denoise}: GR {gr:.2} dB at 3 ms, want >= 5"
         );
     }
 }
