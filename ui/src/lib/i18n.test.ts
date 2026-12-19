@@ -21,11 +21,17 @@ function sourceFiles(dir: string): string[] {
   });
 }
 
+/** Keys passed to `t("…")`, plus every quoted dotted literal such as `"position.ear"` (keys kept
+    in maps, such as `POSITION_KEY`, and passed to `t` later). Source code has no other quoted
+    dotted words; if one ever appears, exclude it here. */
 function usedKeys(): Map<string, string> {
   const used = new Map<string, string>();
   const call = /\bt\(\s*["']([^"']+)["']/g;
+  const literal = /["']([a-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)+)["']/g;
   for (const file of sourceFiles(join(__dirname, ".."))) {
-    for (const m of readFileSync(file, "utf8").matchAll(call)) used.set(m[1], file);
+    const text = readFileSync(file, "utf8");
+    for (const m of text.matchAll(call)) used.set(m[1], file);
+    for (const m of text.matchAll(literal)) used.set(m[1], file);
   }
   return used;
 }

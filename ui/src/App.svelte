@@ -1,19 +1,8 @@
 <script lang="ts">
-  import Logo from "./lib/Logo.svelte";
-  import { t } from "./lib/i18n";
+  import { getBridge } from "./bridge";
+  import Window from "./window/Window.svelte";
+
+  const bridge = getBridge();
 </script>
 
-<main>
-  <Logo size={96} />
-  <h1>{t("app.name")}</h1>
-</main>
-
-<style>
-  main {
-    height: 100%;
-    display: grid;
-    place-content: center;
-    justify-items: center;
-    gap: 16px;
-  }
-</style>
+<Window {bridge} />

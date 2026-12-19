@@ -1,0 +1,76 @@
+// @vitest-environment jsdom
+import { flushSync, mount, unmount } from "svelte";
+import { afterEach, describe, expect, it } from "vitest";
+import { fakeBridge } from "../bridge/fake";
+import { t } from "../lib/i18n";
+import Window from "./Window.svelte";
+
+const tick = () => new Promise((r) => setTimeout(r, 0));
+let app: ReturnType<typeof mount> | null = null;
+
+afterEach(() => {
+  if (app) unmount(app);
+  app = null;
+  document.body.innerHTML = "";
+});
+
+function open(bridge: ReturnType<typeof fakeBridge>, showNumbers = false) {
+  app = mount(Window, { target: document.body, props: { bridge, showNumbers } });
+  flushSync();
+}
+
+describe("Window", () => {
+  it("mute_toggles_at_once_and_tells_the_pc", async () => {
+    const bridge = fakeBridge([{ atMs: 0, snapshot: { connection: "connected", position: "ear", route: "wifi", bars: 4 } }]);
+    open(bridge);
+    await new Promise((r) => setTimeout(r, 5));
+    flushSync();
+    const mic = document.querySelector<HTMLButtonElement>("button.mic")!;
+    expect(mic.classList.contains("live")).toBe(true);
+    mic.click();
+    flushSync();
+    expect(mic.classList.contains("muted")).toBe(true);
+    expect(mic.getAttribute("aria-pressed")).toBe("true");
+    expect(bridge.calls).toEqual([{ name: "setMute", args: [true] }]);
+  });
+
+  it("start_error_is_queried_on_mount_and_shown", async () => {
+    open(fakeBridge([], { startError: { key: "startError.alreadyOpen" } }));
+    await tick();
+    flushSync();
+    expect(document.body.textContent).toContain(t("startError.alreadyOpen"));
+  });
+
+  it("pairing_code_is_drawn_when_one_is_open", async () => {
+    open(fakeBridge([], { pairingUri: "https://pcphonic.app/p#x" }));
+    await tick();
+    flushSync();
+    expect(document.querySelector("svg[role=img] path")?.getAttribute("d")).toMatch(/^M\d/);
+    expect(document.body.textContent).toContain(t("pairing.scan"));
+  });
+
+  it("route_menu_lists_the_active_route_and_closes_on_escape", async () => {
+    const bridge = fakeBridge([{ atMs: 0, snapshot: { connection: "connected", position: "hand", route: "cable", bars: 4 } }]);
+    open(bridge);
+    await new Promise((r) => setTimeout(r, 5));
+    flushSync();
+    const route = document.querySelector<HTMLButtonElement>("button[aria-haspopup]")!;
+    route.click();
+    flushSync();
+    const items = [...document.querySelectorAll("li")];
+    expect(items.map((li) => li.textContent?.trim())).toEqual([t("route.cable")]);
+    expect(items[0].classList.contains("on")).toBe(true);
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    flushSync();
+    expect(document.querySelectorAll("li")).toHaveLength(0);
+  });
+
+  it("back_to_auto_asks_for_auto", async () => {
+    const bridge = fakeBridge([{ atMs: 0, snapshot: { connection: "connected", position: "table", chosenByUser: true, route: "wifi", bars: 4 } }]);
+    open(bridge);
+    await new Promise((r) => setTimeout(r, 5));
+    flushSync();
+    document.querySelector<HTMLButtonElement>("button.auto")!.click();
+    expect(bridge.calls).toEqual([{ name: "setPosition", args: ["auto"] }]);
+  });
+});

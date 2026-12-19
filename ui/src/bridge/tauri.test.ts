@@ -108,3 +108,22 @@ describe("tauriBridge hint", () => {
     await expect(tauriBridge().hint()).resolves.toEqual({ key: "hint.noPhoneYet" });
   });
 });
+
+describe("tauriBridge pairing and hint events", () => {
+  afterEach(() => clearMocks());
+
+  it("pairing_and_hint_events_reach_listeners", async () => {
+    recordIPC();
+    const bridge = tauriBridge();
+    const uris: (string | null)[] = [];
+    const hints: string[] = [];
+    bridge.onPairing((uri) => uris.push(uri));
+    bridge.onHint((h) => hints.push(h.key));
+    await tick();
+    await emit("pairing", { uri: "https://pcphonic.app/p#x" });
+    await emit("pairing", { uri: null });
+    await emit("hint", "hint.firewallMaybe");
+    expect(uris).toEqual(["https://pcphonic.app/p#x", null]);
+    expect(hints).toEqual(["hint.firewallMaybe"]);
+  });
+});

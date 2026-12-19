@@ -68,5 +68,32 @@
     "battery": { "reason": "So it does not cut out when you turn the screen off." },
     "local_network": { "reason": "To find your computer on your wifi." },
     "bluetooth": { "reason": "To know whether you have headphones connected." }
+  },
+  "window": {
+    "searching": "Looking for your phone…",
+    "outputStopped": "Discord stopped hearing you. Quit PCphonic and open it again.",
+    "voiceMayCut": "Your voice may cut out. Move your phone closer to the router.",
+    "backToAuto": "Back to automatic",
+    "mute": "Mute",
+    "unmute": "Unmute",
+    "route": "How your phone is connected",
+    "settings": "Settings"
+  },
+  "route": { "wifi": "Wifi", "cable": "Cable" },
+  "pairing": {
+    "scan": "Scan this code with your phone",
+    "code": "Code to connect your phone"
+  },
+  "advanced": {
+    "numbers": {
+      "delay": "Delay",
+      "loss": "Loss",
+      "jitter": "Jitter",
+      "drift": "Clock drift",
+      "ms": "{value} ms",
+      "pct": "{value} %",
+      "ppm": "{value} ppm",
+      "unknown": "—"
+    }
   }
 }

@@ -68,5 +68,32 @@
     "battery": { "reason": "Para que no se corte cuando apagues la pantalla." },
     "local_network": { "reason": "Para encontrar tu ordenador en tu wifi." },
     "bluetooth": { "reason": "Para saber si tienes auriculares conectados." }
+  },
+  "window": {
+    "searching": "Buscando tu móvil…",
+    "outputStopped": "Discord ha dejado de oírte. Sal de PCphonic y vuelve a abrirlo.",
+    "voiceMayCut": "Tu voz puede cortarse. Acerca el móvil al router.",
+    "backToAuto": "Volver a automático",
+    "mute": "Silenciar",
+    "unmute": "Volver a hablar",
+    "route": "Cómo está conectado tu móvil",
+    "settings": "Ajustes"
+  },
+  "route": { "wifi": "Wifi", "cable": "Cable" },
+  "pairing": {
+    "scan": "Escanea este código con tu móvil",
+    "code": "Código para conectar tu móvil"
+  },
+  "advanced": {
+    "numbers": {
+      "delay": "Retraso",
+      "loss": "Pérdidas",
+      "jitter": "Variación",
+      "drift": "Desfase del reloj",
+      "ms": "{value} ms",
+      "pct": "{value} %",
+      "ppm": "{value} ppm",
+      "unknown": "—"
+    }
   }
 }
