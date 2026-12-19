@@ -170,6 +170,11 @@ impl StreamHealth {
         }
     }
 
+    /// Output callbacks so far.
+    pub fn callbacks(&self) -> u64 {
+        self.callbacks.load(Ordering::Relaxed)
+    }
+
     pub fn errors(&self) -> u64 {
         self.errors.load(Ordering::Relaxed)
     }

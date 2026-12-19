@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use pcphonic_desktop::{
     ALREADY_RUNNING, Connection, DataDir, Hint, OutputChoice, PairingView, Position,
-    ReceiverConfig, RunArgs, position_of, start,
+    ReceiverConfig, ReceiverHandle, RunArgs, position_of, start,
 };
 use pcphonic_dsp::voice::ProfileId;
 use pcphonic_proto::PAIRING_BASE;
@@ -59,10 +59,25 @@ fn config(dir: &tempfile::TempDir) -> ReceiverConfig {
     }
 }
 
+/// Waits (at most 2 s) until the stats thread has written the snapshot a few times and the null
+/// output has pulled audio a few times: both threads really run.
+fn wait_running(handle: &ReceiverHandle) {
+    let t0 = Instant::now();
+    loop {
+        let l = handle.liveness();
+        if l.snapshot_updates >= 3 && l.output_callbacks >= 3 {
+            return;
+        }
+        assert!(t0.elapsed() < Duration::from_secs(2), "not running: {l:?}");
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
 #[test]
 fn start_and_shutdown_with_null_output() {
     let dir = tempfile::tempdir().unwrap();
     let handle = start(config(&dir), Arc::new(RecordingView::default())).unwrap();
+    wait_running(&handle);
     let snap = handle.snapshot();
     assert_eq!(snap.connection, Connection::Searching);
     assert!(!snap.muted);
@@ -138,6 +153,7 @@ fn snapshot_maps_profile_to_position() {
 fn snapshot_serializes_in_camel_case_with_lowercase_states() {
     let dir = tempfile::tempdir().unwrap();
     let handle = start(config(&dir), Arc::new(RecordingView::default())).unwrap();
+    wait_running(&handle);
     let json = serde_json::to_value(handle.snapshot()).unwrap();
     assert_eq!(json["connection"], "searching");
     assert!(json.get("chosenByUser").is_some(), "{json}");

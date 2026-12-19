@@ -11,7 +11,7 @@
 //! no audio or voice thread ever touches it.
 
 use std::io::IsTerminal as _;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -300,6 +300,8 @@ struct UiState {
     snap: Mutex<UiSnapshot>,
     muted: AtomicBool,
     chosen_by_user: AtomicBool,
+    /// Times the stats thread wrote `snap`.
+    snapshot_updates: AtomicU64,
 }
 
 /// Turns the stats loop's ticks and rows into the [`UiSnapshot`].
@@ -379,6 +381,7 @@ impl StatsObserver for UiObserver {
             Ok(mut s) => *s = next,
             Err(poisoned) => *poisoned.into_inner() = next,
         }
+        self.ui.snapshot_updates.fetch_add(1, Ordering::Relaxed);
     }
 
     fn second(&mut self, row: &Snapshot) {
@@ -396,6 +399,15 @@ impl StatsObserver for UiObserver {
             drift_ppm: row.drift_audio_ppm.map(|v| v as f32),
         };
     }
+}
+
+/// Counters that only move while the receiver's threads run ([`ReceiverHandle::liveness`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Liveness {
+    /// Times the stats thread wrote the window's snapshot (about 50 a second).
+    pub snapshot_updates: u64,
+    /// Output callbacks so far (VB-CABLE or the null output, 100 a second with `Null`).
+    pub output_callbacks: u64,
 }
 
 /// How the stats thread ended.
@@ -587,6 +599,7 @@ pub fn start(cfg: ReceiverConfig, view: Arc<dyn PairingView>) -> anyhow::Result<
         snap: Mutex::new(UiSnapshot::default()),
         muted: AtomicBool::new(false),
         chosen_by_user: AtomicBool::new(commands.is_some() && !args.voice.is_auto()),
+        snapshot_updates: AtomicU64::new(0),
     });
     let health = Arc::clone(&output.health);
     let clock = output.clock;
@@ -778,6 +791,18 @@ impl ReceiverHandle {
                 warn!("{e:#}");
                 Vec::new()
             }
+        }
+    }
+
+    /// Whether the background threads run: how often the stats thread wrote the snapshot and
+    /// how many output callbacks played (tests, diagnostics; no personal data).
+    pub fn liveness(&self) -> Liveness {
+        Liveness {
+            snapshot_updates: self.ui.snapshot_updates.load(Ordering::Relaxed),
+            output_callbacks: self
+                .running
+                .as_ref()
+                .map_or(0, |r| r.output.health.callbacks()),
         }
     }
 

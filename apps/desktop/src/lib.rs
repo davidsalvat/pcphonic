@@ -36,7 +36,7 @@ pub use cli::RunArgs;
 pub use instance::ALREADY_RUNNING;
 pub use paths::DataDir;
 pub use receiver::{
-    Connection, Numbers, OutputChoice, PhoneEntry, PhoneKey, Position, PositionChoice,
+    Connection, Liveness, Numbers, OutputChoice, PhoneEntry, PhoneKey, Position, PositionChoice,
     ReceiverConfig, ReceiverHandle, Route, UiSnapshot, position_of, start,
 };
 pub use view::{ConsoleView, Hint, PairingView};
