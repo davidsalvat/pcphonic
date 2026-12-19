@@ -72,10 +72,19 @@ until task 8b removes them.
      `<UTC timestamp>-soak.json` with `output_frames`, `ring_frames`, `output_latency_p50_us`/`p99_us`,
      `health_errors`, `silence_frames` and `discontinuities` (a step > 1.5× the tone's largest step, or 0.5 ms of
      silence, merged within 10 ms), plus the playout's drift corrections and the fake phone's punctuality.
+     Also written: each break's offset and kind (`gap`, `step`, `level_jump`), level shifts without a break (fades,
+     as communications ducking does), the output-callback intervals (`output_callbacks`: p50/p99/max and the count
+     over 1.5× the period), the time from the latest long output callback to each break, and jumps in the capture
+     timestamps. It plays a steady tone into "CABLE Input": leave any voice call that uses "CABLE Output" first, and
+     it refuses to start next to `run`/`pair` on the same data folder.
      Run it in the background with a time cap. A single-sample drift correction on the tone can itself count as a
      discontinuity, so read `discontinuities` next to `samples_dropped`. Breaks with every playout counter and
-     `health_errors` at 0 come from downstream (VB-CABLE or the Windows audio engine): the 2026-12-19 soaks saw 7–21
-     per 30 min that way, varying with time, so compare runs back to back and more than once.
+     `health_errors` at 0 are not explained by any counter we have: read their kind and the callback intervals.
+     A `gap` right after a long output callback points at our render side; a `level_jump` or a level shift with
+     callbacks on time points at a change in the mix (another client, ducking). The 2026-12-19 soaks saw 7–21 breaks
+     per 30 min of undetermined cause, with Discord and a second CABLE Input client present; one instrumented 12-min
+     run saw 1 `level_jump` with every callback on time. Close other clients of VB-CABLE when you can, and compare
+     runs back to back and more than once.
    Adopt a smaller request only if it saves ≥ 5 ms (cable test, several sessions) with zero extra discontinuities,
    health errors and silence frames in the soak. Results and the decision: `docs/measurements/2026-12-phase3.md`.
    With cpal 0.18 on WASAPI shared mode the request only sets the ring duration (the callback stays the device

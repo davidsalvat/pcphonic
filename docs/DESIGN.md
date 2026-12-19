@@ -277,7 +277,7 @@ They launch **on their own** when something fails (and also from "Something not 
 │  ├─ proto/        messages, modules, QR format, phase-1 wire format (no I/O)
 │  ├─ sync/         shared state, hybrid logical clock, clock synchronization, drift estimation
 │  ├─ transport/    phase 1: UDP link + LAN discovery; phase 2: QUIC (quinn + rustls), pairing, mDNS
-│  ├─ dsp/          fixed-capacity jitter buffer; later resampling, EQ/compressor, DeepFilterNet and AEC bridges
+│  ├─ dsp/          fixed-capacity jitter buffer and the voice chain (RNNoise; DF3 later candidate); later resampling and AEC bridges
 │  ├─ engine/       platform-independent sender/receiver pipelines (lock-free SPSC ring), stats,
 │  │                acoustic test signal; shared by both apps
 │  └─ diagnostics/  assistant checks (platform-independent)
