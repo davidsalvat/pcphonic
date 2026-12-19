@@ -34,8 +34,11 @@ pub const SERVER_NAME: &str = "pcphonic";
 pub const KEEP_ALIVE: Duration = Duration::from_secs(1);
 /// Idle timeout: a peer silent this long is gone.
 pub const IDLE_TIMEOUT_MS: u32 = 5_000;
-/// Received datagrams buffered before quinn drops the oldest.
-pub const DATAGRAM_RECEIVE_BUFFER: usize = 64 * 1024;
+/// Received datagrams buffered before quinn drops the oldest: one 150 ms wifi clump of video at
+/// the highest pace (~1.4 MB) lands at once, and the Speaker or Mic frames inside it must survive
+/// until the reader catches up. It only fills while a reader lags, so it adds no delay. The
+/// `max_datagram_frame_size` quinn advertises is capped at 65 535 either way: no protocol change.
+pub const DATAGRAM_RECEIVE_BUFFER: usize = 2 * 1024 * 1024;
 /// Datagrams queued for sending: ~4 Mic frames. When full quinn drops the *oldest*, so a stall
 /// costs old audio, never added delay (spec §2.a, mitigation 2).
 pub const DATAGRAM_SEND_BUFFER: usize = 4_400;
@@ -183,7 +186,7 @@ mod tests {
             let dbg = format!("{t:?}");
             assert!(dbg.contains("datagram_send_buffer_size: 4400"), "{dbg}");
             assert!(
-                dbg.contains("datagram_receive_buffer_size: Some(65536)"),
+                dbg.contains("datagram_receive_buffer_size: Some(2097152)"),
                 "{dbg}"
             );
             assert!(dbg.contains("keep_alive_interval: Some(1s)"), "{dbg}");

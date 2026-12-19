@@ -89,12 +89,34 @@ controller (fed by `VideoReport` from the paired phone, clamped to 3–25 Mbit/s
 the scheduler) is the congestion response, as in other real-time video stacks. A peer cannot raise the floor beyond
 what the PC itself decides to send; the floor is never above ~1.47 MB.
 
-**Measurement.** A loopback test runs the Mic paired against a Mic-plus-video connection at 10 Mbit/s through a
-clumping relay (100 ms holds), once with the base floor and once with the video floor, and reports Mic p50/p99
-added by video. Acceptance: with the video floor, video at 10 Mbit/s keeps the window from limiting (smallest
-headroom ≥ one datagram) and Mic p50 added ≤ 1 ms; the base floor is reported for comparison. The existing
-`mic_waits_behind_at_most_one_video_datagram` and `mic_path_unchanged_without_video` must still pass, and the
-no-video Mic path is byte-for-byte unchanged (no floor change without video).
+**Measurement.** `tests/video_floor.rs` runs the Mic alone, beside video at 10 Mbit/s with the video floor, and
+beside video with the floor forced back to 64 KiB (transport before this change), all at the same instants, through
+two relay scripts: D7 clumps (everything held 100 ms once a second) and D7's slow state (50 ms each way). Acceptance:
+with the video floor the window never limits a send (smallest headroom ≥ one datagram), the sender drops nothing,
+the receive buffer drops nothing, and video adds ≤ 1 ms to the Mic at p50 (per-tick difference against the Mic
+alone). The forced 64 KiB run must show the window limiting (the mutation check). The existing
+`mic_waits_behind_at_most_one_video_datagram` and `mic_path_unchanged_without_video` must still pass, and without
+video nothing changes on the send side (no floor change).
+
+## 2.1 Receiving side: a clump lands at once (found by the measurement)
+
+The first run of that test lost 9–13 Mic frames *at the receiver* with the video floor on: when a clump released
+~100 ms of video at once, quinn's 64 KiB datagram receive buffer (~40 ms of 12.5 Mbit/s) dropped its oldest
+datagrams, and the loopback UDP socket overflowed too. On the phone the same burst would cost Speaker frames, which
+share that buffer with video. **Ruling:** `DATAGRAM_RECEIVE_BUFFER` becomes 2 MiB and `bind_udp` asks for a
+2 MiB socket receive buffer (best effort: Linux and Android cap it at `rmem_max`), both sized to hold one 150 ms
+clump at the highest pace (~1.4 MB). The buffer only fills while a reader lags, so it adds no delay; the
+`max_datagram_frame_size` quinn advertises is capped at 65 535 either way, so nothing changes on the wire. With
+them, the same run loses nothing.
+
+## 2.2 What else the measurement showed (not changed here)
+
+- **Windows timer.** In the slow state video reached only ~7–8 Mbit/s with either floor; with the pacer's 1 ms
+  drain back-off replaced by yields it reached 12.7 Mbit/s. The limit is the 15.6 ms default Windows timer, the WS5
+  follow-up already filed: the desktop app requests 1 ms timer resolution while streaming (G2).
+- **Mic with the 64 KiB floor.** On loopback the window filled (headroom 0) but Mic p50/p99 barely moved: Cubic
+  grows above the floor when no loss follows, and ACKs keep arriving while the link is busy. The floor matters after
+  clump-induced spurious losses collapse Cubic, and for quinn's pacer at a high RTT; G2 measures it on real wifi.
 
 ## 3. Flaky timing tests
 
@@ -116,11 +138,15 @@ the congestion window, which is what the floor guarantees. Two more weak points:
 guarantees, from the published diagnostics: the window never limited a send (smallest headroom ≥ one datagram).
 With the window never limiting, a queue drop can only come from a stalled driver: it is reported, not failed. Wait
 for the sink with a condition instead of a fixed sleep;
-account `received + relay_dropped + queue_drops ≥ sent`. Mutation: a floor of 0 (plain Cubic) must fail the window
-assertion under the same clumps and loss.
+account `received + relay_dropped + queue_drops ≥ sent`. Mutation: a 2 400-byte floor (Cubic's minimum) fails the
+window assertion under the same clumps and loss (headroom 0). Under the one-core stress, 5 of 8 copies now pass
+(queue drops reported); the other 3 had the PC send no ACK for over 600 ms, so 64 KiB of Mic filled the window: a
+real window limit that no floor prevents, under a load (eight 30 s runs sharing one core) beyond any CI runner. Two
+cores never failed, before or after.
 
 ## 4. Ruling
 
 Approved (2026-12-19) under the user's standing rule to approve designs and iterate: shrink the fragment payload to
 1 140; raise the floor to `video_floor(rate)` only while video is open, through a per-connection handle that also
-publishes bytes in flight; fix both tests by attributing losses to their real cause, without widening any bound.
+publishes bytes in flight; size the receive buffers for one clump of video (§2.1); fix both tests by attributing
+losses to their real cause, without widening any bound.

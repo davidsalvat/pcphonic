@@ -5,7 +5,8 @@
 //! - [`window`]: the pairing window and its single-use, rotating token.
 //! - [`trust`]: the PC's list of trusted phones and the shared state the verifier reads.
 //! - [`config`]: QUIC/TLS settings for both roles (TLS 1.3 only, no 0-RTT, no resumption).
-//! - [`congestion`]: Cubic with a 64 KiB window floor, so voice is never throttled.
+//! - [`congestion`]: Cubic with a 64 KiB window floor, so voice is never throttled, raised while
+//!   video is open so video neither fills it nor is throttled below its pace.
 //! - [`socket`]: the dual-stack UDP socket and the quinn endpoint on it.
 //! - [`addr`]: which source addresses may connect (private, link-local, loopback).
 //! - [`framing`]: the control stream's length-prefixed frames.
@@ -59,13 +60,16 @@ pub use config::{
     BASE_MAX_DATAGRAM, Congestion, SERVER_NAME, client_config, client_config_for, server_config,
     server_config_for, session_transport_config, transport_config,
 };
-pub use congestion::{FLOOR_WINDOW, FloorFactory};
+pub use congestion::{FLOOR_WINDOW, FloorFactory, FloorHandle, floor_handle};
 pub use framing::ControlStream;
 pub use identity::{Identity, fingerprint};
 pub use probe::{Prober, directed_broadcast, probe_interval, run_responder};
 pub use race::STAGGER;
 pub use reconnect::{Backoff, GIVE_UP_AFTER, Next};
-pub use scheduler::{ScheduleError, Scheduler, SchedulerStats, Tier, VIDEO_ALLOWANCE, tier};
+pub use scheduler::{
+    ScheduleError, Scheduler, SchedulerStats, Tier, VIDEO_ALLOWANCE, VIDEO_FLOOR_RTT, tier,
+    video_floor,
+};
 pub use server::{MIC_RESERVE_TIMEOUT, MicSink, Server, ServerEvent, ServerOptions};
 pub use socket::{bind_udp, make_endpoint};
 pub use trust::{MAX_PHONES, TrustError, TrustList, TrustState, TrustedPhone};

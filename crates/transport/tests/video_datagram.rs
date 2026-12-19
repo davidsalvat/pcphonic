@@ -65,7 +65,7 @@ async fn base_max_datagram_is_quinns_limit_at_the_initial_mtu() {
 
 #[tokio::test]
 async fn a_full_video_fragment_fits_and_travels_at_the_initial_mtu() {
-    assert!(VIDEO_FRAGMENT_HEADER_LEN + MAX_FRAGMENT_PAYLOAD <= BASE_MAX_DATAGRAM);
+    const { assert!(VIDEO_FRAGMENT_HEADER_LEN + MAX_FRAGMENT_PAYLOAD <= BASE_MAX_DATAGRAM) };
     let (tx, rx, _s, _c) = connected_at_initial_mtu().await;
     let h = VideoFragmentHeader {
         stream_id: 1,

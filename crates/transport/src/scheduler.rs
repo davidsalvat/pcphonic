@@ -26,6 +26,7 @@ use tokio::task::JoinHandle;
 
 use crate::clock::Clock;
 use crate::config::DATAGRAM_SEND_BUFFER;
+use crate::congestion::{FLOOR_WINDOW, floor_handle};
 
 /// Most video payload bytes allowed in quinn's datagram queue at once (one fragment).
 pub const VIDEO_ALLOWANCE: usize = 1_200;
@@ -55,6 +56,9 @@ pub const DEPTH_MAX_US: u64 = 16_000;
 pub const DRAIN_SPINS: u32 = 4;
 /// The pacer's sleep once quinn's queue has not drained after [`DRAIN_SPINS`] yields.
 pub const DRAIN_BACKOFF: Duration = Duration::from_millis(1);
+/// The round trip the video floor covers (transport video readiness design §2): above the 105–130 ms
+/// maximum of the D7 wifi clumps.
+pub const VIDEO_FLOOR_RTT: Duration = Duration::from_millis(150);
 
 /// How a module's datagrams are sent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -165,6 +169,22 @@ impl VideoQueue {
     pub(crate) fn len(&self) -> usize {
         self.q.len()
     }
+
+    /// Drops every queued fragment (the capacity is kept). Fragments of frames older than the
+    /// newest seen stay late.
+    pub(crate) fn clear(&mut self) {
+        self.q.clear();
+    }
+}
+
+/// The congestion window floor while video is open at `rate_bps` (clamped): the voice floor
+/// ([`FLOOR_WINDOW`]) plus what video puts in flight at its pace over [`VIDEO_FLOOR_RTT`]. While
+/// the RTT stays under that, video never fills the voice floor, and quinn's pacer
+/// (`1.25 × window / srtt`) never runs below video's pace.
+pub fn video_floor(rate_bps: u64) -> u64 {
+    let pace = u128::from(clamp_rate(rate_bps)) * u128::from(PACE_PERCENT) / 100 / 8;
+    let in_flight = pace * VIDEO_FLOOR_RTT.as_micros() / 1_000_000;
+    FLOOR_WINDOW + u64::try_from(in_flight).unwrap_or(u64::MAX)
 }
 
 /// `bits_per_second` clamped to [`MIN_VIDEO_RATE_BPS`]`..=`[`MAX_VIDEO_RATE_BPS`].
@@ -362,6 +382,8 @@ struct Shared {
     notify: Notify,
     rate: AtomicU64,
     closed: AtomicBool,
+    /// Video is open: the congestion floor is raised to [`video_floor`].
+    video_open: AtomicBool,
     video_sent: AtomicU64,
     video_frames_dropped: AtomicU64,
     video_fragments_dropped: AtomicU64,
@@ -395,6 +417,7 @@ impl Scheduler {
             notify: Notify::new(),
             rate: AtomicU64::new(DEFAULT_VIDEO_RATE_BPS),
             closed: AtomicBool::new(false),
+            video_open: AtomicBool::new(false),
             video_sent: AtomicU64::new(0),
             video_frames_dropped: AtomicU64::new(0),
             video_fragments_dropped: AtomicU64::new(0),
@@ -424,12 +447,17 @@ impl Scheduler {
     /// Frame ids must keep increasing (wrapping) for the life of this `Scheduler`: fragments of a
     /// frame older than the newest one seen are discarded, so an encoder that restarts its ids
     /// needs a new `Scheduler`.
+    /// The first call (and the first after [`Self::close_video`]) opens video: it raises the
+    /// connection's congestion floor to [`video_floor`] of the current rate.
     pub fn send_video(&self, frame_id: u32, dg: Bytes) -> Result<bool, ScheduleError> {
         if dg.first() != Some(&(ModuleId::Video as u8)) {
             return Err(ScheduleError::ModuleMismatch);
         }
         if dg.len() > VIDEO_ALLOWANCE {
             return Err(ScheduleError::TooLarge);
+        }
+        if !self.shared.video_open.swap(true, Ordering::AcqRel) {
+            self.sync_floor();
         }
         let pushed = {
             let mut q = self.shared.queue();
@@ -453,11 +481,46 @@ impl Scheduler {
 
     /// Sets the video target bitrate (clamped to [`MIN_VIDEO_RATE_BPS`]..=
     /// [`MAX_VIDEO_RATE_BPS`]); video leaves at [`PACE_PERCENT`] of it. Read by the pacer on its
-    /// next step.
+    /// next step. While video is open it also sets the congestion floor to [`video_floor`] of the
+    /// new rate, re-attaching to the connection's controller (a migration to another address
+    /// builds a new one). Allocates once (quinn clones its controller): never call it from an
+    /// audio callback.
     pub fn set_video_rate(&self, bits_per_second: u64) {
         self.shared
             .rate
             .store(clamp_rate(bits_per_second), Ordering::Relaxed);
+        if self.shared.video_open.load(Ordering::Acquire) {
+            self.sync_floor();
+        }
+    }
+
+    /// Closes video: drops the queued fragments and restores the voice-only congestion floor.
+    /// The next [`Self::send_video`] opens it again.
+    pub fn close_video(&self) {
+        self.shared.video_open.store(false, Ordering::Release);
+        let dropped = {
+            let mut q = self.shared.queue();
+            let n = q.len();
+            q.clear();
+            n
+        };
+        self.shared
+            .video_fragments_dropped
+            .fetch_add(dropped as u64, Ordering::Relaxed);
+        self.sync_floor();
+    }
+
+    /// Sets the connection's video floor from the open state and the rate in force (none with
+    /// [`crate::Congestion::Default`]). Called without the queue lock.
+    fn sync_floor(&self) {
+        let floor = if self.shared.video_open.load(Ordering::Acquire) {
+            video_floor(self.shared.rate.load(Ordering::Relaxed))
+        } else {
+            0
+        };
+        if let Some(h) = floor_handle(&self.conn) {
+            h.set_video_floor(floor);
+        }
     }
 
     /// The video target bitrate in force.
@@ -479,8 +542,11 @@ impl Scheduler {
 }
 
 impl Drop for Scheduler {
+    /// Stops the pacer and restores the voice-only congestion floor.
     fn drop(&mut self) {
         self.task.abort();
+        self.shared.video_open.store(false, Ordering::Release);
+        self.sync_floor();
     }
 }
 
@@ -754,6 +820,26 @@ mod tests {
     }
 
     #[test]
+    fn video_floor_covers_the_pace_at_a_clumped_rtt_plus_the_voice_floor() {
+        // 10 Mbit/s → 12.5 Mbit/s pace = 1 562 500 B/s; × 150 ms = 234 375 B.
+        assert_eq!(video_floor(10_000_000), 65_536 + 234_375);
+        assert_eq!(video_floor(25_000_000), 65_536 + 585_937);
+        // Clamped like the rate itself.
+        assert_eq!(video_floor(u64::MAX), video_floor(MAX_VIDEO_RATE_BPS));
+        assert_eq!(video_floor(0), video_floor(MIN_VIDEO_RATE_BPS));
+        assert!(video_floor(MAX_VIDEO_RATE_BPS) < 1_500_000);
+    }
+
+    #[test]
+    fn receive_buffer_holds_a_clump_of_video_at_the_highest_pace() {
+        // A clump releases what was in flight at once: the receiver must hold it while its reader
+        // catches up, or quinn drops the oldest datagrams, Speaker or Mic frames among them.
+        let clump = video_floor(MAX_VIDEO_RATE_BPS) - FLOOR_WINDOW;
+        assert!(crate::config::DATAGRAM_RECEIVE_BUFFER as u64 >= clump);
+        assert!(crate::socket::UDP_RECV_BUFFER as u64 >= clump);
+    }
+
+    #[test]
     fn rate_is_clamped() {
         assert_eq!(clamp_rate(0), MIN_VIDEO_RATE_BPS);
         assert_eq!(clamp_rate(u64::MAX), MAX_VIDEO_RATE_BPS);
@@ -855,6 +941,7 @@ mod tests {
 
     use crate::clock::monotonic_clock;
     use crate::config::{Congestion, SERVER_NAME, client_config, server_config};
+    use crate::congestion::floor_handle;
     use crate::identity::Identity;
     use crate::socket::{bind_udp, make_endpoint};
     use crate::trust::{TrustList, TrustState, TrustedPhone};
@@ -1133,6 +1220,32 @@ mod tests {
         assert!(p.tx.close_reason().is_none());
     }
 
+    #[tokio::test]
+    async fn video_floor_rises_only_while_video_is_open() {
+        let p = loopback().await;
+        let len = frag_len(&p.tx);
+        let h = floor_handle(&p.tx).unwrap();
+        let s = Scheduler::start(p.tx.clone(), monotonic_clock());
+        s.set_video_rate(25_000_000);
+        assert_eq!(h.video_floor(), 0, "no video yet");
+        s.send_video(1, frag(1, 0, len)).unwrap();
+        assert_eq!(h.video_floor(), video_floor(25_000_000));
+        s.set_video_rate(10_000_000);
+        assert_eq!(h.video_floor(), video_floor(10_000_000));
+        assert!(p.tx.congestion_state().window() >= video_floor(10_000_000));
+
+        s.close_video();
+        assert_eq!(h.video_floor(), 0);
+        assert_eq!(s.stats().video_queued, 0);
+        s.set_video_rate(20_000_000);
+        assert_eq!(h.video_floor(), 0, "closed: a rate change does not reopen");
+
+        s.send_video(2, frag(2, 0, len)).unwrap();
+        assert_eq!(h.video_floor(), video_floor(20_000_000));
+        drop(s);
+        assert_eq!(h.video_floor(), 0);
+    }
+
     // ---- Acceptance: the Mic guarantee (spec §8) ----
 
     fn mic_fields(dg: &[u8]) -> (u32, u64) {
@@ -1352,5 +1465,6 @@ mod tests {
         let st = s.stats();
         assert_eq!(st.pacer_wakes, 0);
         assert_eq!(st.video_sent, 0);
+        assert_eq!(floor_handle(&p.tx).unwrap().video_floor(), 0);
     }
 }

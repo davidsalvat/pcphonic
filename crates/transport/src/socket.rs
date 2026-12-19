@@ -12,10 +12,15 @@ use socket2::{Domain, Protocol, SockAddr, Socket, Type};
 /// DSCP 46 (EF) in the upper six bits of the IPv4 TOS / IPv6 traffic class byte.
 const DSCP_EF: u32 = 46 << 2;
 
+/// The receive buffer each socket asks for: one 150 ms wifi clump of video at the highest pace
+/// (`scheduler::video_floor` of the 60 Mbit/s clamp, ~1.4 MB) arrives at once, and must not overflow
+/// the kernel's queue before quinn reads it. Best effort: Linux and Android cap it at `rmem_max`.
+pub const UDP_RECV_BUFFER: usize = 2 * 1024 * 1024;
+
 /// Binds a UDP socket on `port` (0 = any free port) on every local address: dual-stack `[::]`
 /// when the system allows it, else `0.0.0.0`. DSCP 46 is requested best-effort; failures are
 /// ignored (Windows applies it only under a QoS policy; quinn may also rewrite the byte when
-/// it sets ECN per packet).
+/// it sets ECN per packet). A receive buffer of [`UDP_RECV_BUFFER`] is requested the same way.
 pub fn bind_udp(port: u16) -> io::Result<UdpSocket> {
     let socket = match bind_v6_dual(port) {
         Ok(s) => s,
@@ -24,6 +29,7 @@ pub fn bind_udp(port: u16) -> io::Result<UdpSocket> {
         Err(e) if e.kind() == io::ErrorKind::AddrInUse => return Err(e),
         Err(_) => bind_v4(port)?,
     };
+    let _ = socket.set_recv_buffer_size(UDP_RECV_BUFFER);
     socket.set_nonblocking(true)?;
     Ok(socket.into())
 }
@@ -94,6 +100,21 @@ mod tests {
         let mut buf = [0u8; 8];
         let (n, _) = s.recv_from(&mut buf).unwrap();
         assert_eq!(&buf[..n], b"ping");
+    }
+
+    #[test]
+    fn asks_for_a_receive_buffer_that_holds_a_video_clump() {
+        let s = bind_udp(0).unwrap();
+        let got = socket2::SockRef::from(&s).recv_buffer_size().unwrap();
+        // Windows grants what is asked; Linux and Android cap it at `rmem_max` (and double it),
+        // so there it must at least not be below a default socket's.
+        if cfg!(windows) {
+            assert!(got >= UDP_RECV_BUFFER, "{got}");
+        } else {
+            let plain = UdpSocket::bind("127.0.0.1:0").unwrap();
+            let default = socket2::SockRef::from(&plain).recv_buffer_size().unwrap();
+            assert!(got >= default, "{got} < {default}");
+        }
     }
 
     #[test]

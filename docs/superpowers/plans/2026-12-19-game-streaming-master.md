@@ -72,7 +72,9 @@ These names are fixed here so the later glue is mechanical:
   `/review-protocol` must check that layout. FEC crate: `reed-solomon-simd` (MIT AND BSD-3-Clause).
 - **WS5 → transport owner (follow-up, not in any WS):** the voice-tuned 64 KiB congestion floor allows only ~5 Mbit/s
   at the ~100 ms clumped RTT, below video's 10 Mbit/s start, and quinn 0.11 does not expose bytes in flight to the
-  scheduler. Needs its own small design before G2. Also: the desktop app must request 1 ms timer resolution while
+  scheduler. Needs its own small design before G2. **Done** in
+  `docs/superpowers/specs/2026-12-19-transport-video-readiness-design.md`: 1 140-byte fragments that fit every path,
+  a congestion floor that rises while video is open, and 2 MiB receive buffers for a clump of video. Also: the desktop app must request 1 ms timer resolution while
   streaming (Windows sleeps default to 15.6 ms), and send-call CPU cost at 25 Mbit/s is measured in G2.
 
 ## Global Constraints (every workstream)
