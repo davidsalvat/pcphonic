@@ -53,6 +53,14 @@ fun diagnosticRes(d: Diagnostic): Int = when (d) {
     Diagnostic.CHARGE_ONLY_CABLE -> R.string.cable_charge_only
 }
 
+/**
+ * The engine's diagnostic [d], if the screen shows it in [state]: only while searching for a
+ * computer not yet reached. A computer that was connected and went quiet is most likely just off or
+ * asleep, so neither the wifi nor the cable is the answer then.
+ */
+fun shownDiagnostic(state: EngineState, d: Diagnostic?): Diagnostic? =
+    if (state == EngineState.SEARCHING) d else null
+
 /** Whether the cable is the way out of [d] (the wifi cannot carry the voice). */
 fun suggestsCable(d: Diagnostic): Boolean = when (d) {
     Diagnostic.PHONE_NOT_ON_WIFI, Diagnostic.DIFFERENT_NETWORKS, Diagnostic.ROUTER_ISOLATION -> true

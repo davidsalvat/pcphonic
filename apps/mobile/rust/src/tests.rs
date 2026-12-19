@@ -19,10 +19,10 @@ use pcphonic_transport::{
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc::UnboundedReceiver;
 
-use crate::api::{EngineError, EngineState, PairResult};
+use crate::api::{Diagnostic, EngineError, EngineState, InterfaceKind, PairResult};
 use crate::clock;
 use crate::mic::{MicControl, MicWiring};
-use crate::net::{Cmd, MIC_OPEN, PcInfo, QuicEngine, QuicParams, Timing};
+use crate::net::{Cmd, Iface, MIC_OPEN, PcInfo, QuicEngine, QuicParams, Timing};
 use crate::pairing;
 
 const LAN: [u8; 4] = [192, 168, 1, 20];
@@ -262,6 +262,16 @@ impl Drop for FakeMic {
 // ---------- helpers ----------
 
 fn start_engine(phone: &Identity, pc: PcInfo, timing: Timing) -> (QuicEngine, MicProbe) {
+    start_engine_on(phone, pc, timing, vec![])
+}
+
+/// [`start_engine`] with the phone's network interfaces.
+fn start_engine_on(
+    phone: &Identity,
+    pc: PcInfo,
+    timing: Timing,
+    interfaces: Vec<Iface>,
+) -> (QuicEngine, MicProbe) {
     let probe = MicProbe::default();
     let p = probe.clone();
     let engine = QuicEngine::start(
@@ -269,7 +279,7 @@ fn start_engine(phone: &Identity, pc: PcInfo, timing: Timing) -> (QuicEngine, Mi
             identity: phone.clone(),
             device_name: "Pixel Test".into(),
             pc,
-            interfaces: vec![],
+            interfaces,
             congestion: Congestion::Floor,
             timing,
             frame_len: 480,
@@ -360,6 +370,40 @@ fn pc_stop_goes_pc_away_and_closes_capture_after_5s() {
         "{closed_after:?}"
     );
     assert_eq!(engine.state(), EngineState::PcAway);
+    engine.shutdown();
+}
+
+/// A PC that was connected and then stopped is simply away: the phone never blames the router
+/// for its silence, even though the PC's last addresses are in the phone's wifi subnet.
+#[test]
+fn pc_away_never_reports_router_isolation() {
+    let phone = Identity::generate().unwrap();
+    let mut pc = Pc::start(trusted(&[&phone]));
+    let timing = Timing {
+        diagnose_after: Duration::from_millis(200),
+        ..Timing::PRODUCTION
+    };
+    // The PC advertises 192.168.1.20 (`Addresses`); the phone's wifi is 192.168.1.30/24.
+    let wifi = Iface {
+        ip: IpAddr::from([192, 168, 1, 30]),
+        prefix_len: 24,
+        kind: InterfaceKind::Wifi,
+    };
+    let (engine, _mic) = start_engine_on(&phone, pc.info(), timing, vec![wifi]);
+    wait_state(&engine, EngineState::Streaming, Duration::from_secs(5));
+    assert!(eventually(Duration::from_secs(3), || {
+        engine.stats().pc_addresses == vec!["192.168.1.20".to_owned()]
+    }));
+    pc.stop();
+    wait_state(&engine, EngineState::PcAway, Duration::from_secs(1));
+    // Well past `diagnose_after`, watched on every tick.
+    let end = Instant::now() + Duration::from_millis(1_500);
+    while Instant::now() < end {
+        let st = engine.stats();
+        assert_eq!(st.state, EngineState::PcAway);
+        assert_ne!(st.diagnostic, Some(Diagnostic::RouterIsolation));
+        thread::sleep(Duration::from_millis(20));
+    }
     engine.shutdown();
 }
 

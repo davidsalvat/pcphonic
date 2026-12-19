@@ -198,6 +198,21 @@ pub fn diagnose(
     })
 }
 
+/// Takes the PC's `Addresses` message into `c`: they replace the last-known candidates (those
+/// on the tethering link become cable ones). `false`, and nothing changes, for port 0: such a
+/// message cannot be connected to (Task 1's rule for receivers).
+fn apply_addresses(c: &mut CandidateSet, ifaces: &[Iface], port: u16, addrs: &[IpAddr]) -> bool {
+    if port == 0 {
+        return false;
+    }
+    let new: Vec<SocketAddr> = addrs.iter().map(|ip| SocketAddr::new(*ip, port)).collect();
+    c.set_last_known(&new);
+    for a in new {
+        c.add(a, source_for(ifaces, a.ip(), Source::LastKnown));
+    }
+    true
+}
+
 /// A random 64-bit value (probe nonces, backoff seed). `RandomState` keys come from the OS
 /// random source; nonces only stop a host that cannot see the probe from forging a reply.
 pub fn random_u64() -> u64 {
@@ -351,8 +366,12 @@ struct ForgottenStreak {
 }
 
 impl ForgottenStreak {
-    /// Records one failed attempt; `true` once `limit` refusals came in a row.
+    /// Records one failed attempt; `true` once `limit` refusals came in a row, or at once when
+    /// the PC said `Bye{Forgotten}` (spec §3.5).
     fn record(&mut self, e: ConnectError) -> bool {
+        if e == ConnectError::SaidForgotten {
+            return true;
+        }
         if e == ConnectError::Forgotten {
             self.n += 1;
         } else {
@@ -597,7 +616,9 @@ impl Supervisor {
                                 ConnectError::UpdateNeeded => {
                                     return SearchEnd::Terminal(EngineState::UpdateNeeded);
                                 }
-                                ConnectError::Forgotten | ConnectError::Unreachable => {}
+                                ConnectError::Forgotten
+                                | ConnectError::SaidForgotten
+                                | ConnectError::Unreachable => {}
                             }
                             match self.schedule() {
                                 Some(t) => next_at = t,
@@ -645,8 +666,11 @@ impl Supervisor {
                     let silent = self.tether_silent_secs();
                     let show = started.elapsed() >= self.timing.diagnose_after
                         || silent.is_some_and(|s| s >= pcphonic_diagnostics::checks::CHARGE_ONLY_SILENT_SECS);
+                    // A PC that was connected and went quiet is most likely just off: silence
+                    // says nothing about the router then, so router isolation is not judged.
+                    let answered = (!self.ever_connected).then_some(self.pc_answered);
                     let diagnostic = if show {
-                        diagnose(&self.ifaces, &self.pc.addrs, Some(self.pc_answered), silent)
+                        diagnose(&self.ifaces, &self.pc.addrs, answered, silent)
                     } else {
                         None
                     };
@@ -757,15 +781,16 @@ impl Supervisor {
                         return SessionEnd::Terminal(EngineState::UpdateNeeded);
                     }
                     PhoneEvent::Addresses { port, addrs } => {
-                        self.pc.port = port;
-                        for ip in &addrs {
-                            self.add_candidate(SocketAddr::new(*ip, port), Source::LastKnown);
+                        if apply_addresses(&mut self.candidates, &self.ifaces, port, &addrs) {
+                            self.pc.port = port;
+                            let mut st = self.status.lock();
+                            st.pc_port = port;
+                            st.pc_addresses = addrs.iter().map(IpAddr::to_string).collect();
+                            drop(st);
+                            self.pc.addrs = addrs;
+                        } else {
+                            debug!("addresses without a port ignored");
                         }
-                        let mut st = self.status.lock();
-                        st.pc_port = port;
-                        st.pc_addresses = addrs.iter().map(IpAddr::to_string).collect();
-                        drop(st);
-                        self.pc.addrs = addrs;
                     }
                     PhoneEvent::Bye(ByeReason::Forgotten) => {
                         return SessionEnd::Terminal(EngineState::Forgotten);
@@ -1122,6 +1147,15 @@ mod tests {
     }
 
     #[test]
+    fn the_pc_saying_forgotten_is_final_at_once() {
+        let mut s = ForgottenStreak { n: 0, limit: 3 };
+        assert!(s.record(ConnectError::SaidForgotten));
+        let mut s = ForgottenStreak { n: 0, limit: 3 };
+        assert!(!s.record(ConnectError::Forgotten));
+        assert!(s.record(ConnectError::SaidForgotten));
+    }
+
+    #[test]
     fn subnets_masks_and_tether_classification() {
         assert_eq!(mask(0), 0);
         assert_eq!(mask(24), 0xFFFF_FF00);
@@ -1152,6 +1186,42 @@ mod tests {
             probe_targets(&ifs, true),
             vec![SocketAddr::from(([192, 168, 42, 255], DISCOVERY_PORT))]
         );
+    }
+
+    #[test]
+    fn addresses_replace_the_last_known_ones() {
+        let ifs = [
+            iface([192, 168, 1, 30], 24, InterfaceKind::Wifi),
+            iface([192, 168, 42, 129], 24, InterfaceKind::Tether),
+        ];
+        let at = |s: &str, port| SocketAddr::new(ip(s), port);
+        let mut c = CandidateSet::new();
+        c.add(at("192.168.1.20", 5000), Source::LastKnown);
+        c.add(at("192.168.1.77", 5000), Source::Mdns);
+        assert!(apply_addresses(
+            &mut c,
+            &ifs,
+            6000,
+            &[ip("192.168.1.21"), ip("192.168.42.50")]
+        ));
+        // The old last-known address is gone; the one on the tethering link is a cable one.
+        assert_eq!(
+            c.ordered(),
+            vec![
+                at("192.168.42.50", 6000),
+                at("192.168.1.21", 6000),
+                at("192.168.1.77", 5000),
+            ]
+        );
+    }
+
+    #[test]
+    fn addresses_with_port_zero_are_ignored() {
+        let mut c = CandidateSet::new();
+        c.add(SocketAddr::new(ip("192.168.1.20"), 5000), Source::LastKnown);
+        let before = c.clone();
+        assert!(!apply_addresses(&mut c, &[], 0, &[ip("192.168.1.21")]));
+        assert_eq!(c, before);
     }
 
     #[test]

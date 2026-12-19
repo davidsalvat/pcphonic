@@ -290,9 +290,13 @@ pub enum EngineError {
     #[error("the engine is already running")]
     AlreadyRunning,
     /// `frame_ms` is not 10 (20 ms frames are deferred to phase 3, with Opus), no PC with
-    /// `Quic`, or a damaged identity or PC record.
+    /// `Quic`, or a damaged PC record.
     #[error("invalid configuration")]
     InvalidConfig,
+    /// This phone's identity (key or certificate) cannot be read: the PC still trusts the phone,
+    /// but a new identity, and so a new scan, is needed.
+    #[error("the phone's identity is damaged")]
+    IdentityDamaged,
     #[error("microphone error: {0}")]
     Audio(String),
     #[error("network error: {0}")]
@@ -424,7 +428,8 @@ fn pc_info(pc: &TrustedPc) -> Result<PcInfo, EngineError> {
 
 fn identity(id: Identity) -> Result<TransportIdentity, EngineError> {
     // `from_parts` moves the key into a zeroize-on-drop buffer at once.
-    TransportIdentity::from_parts(id.key_pkcs8, id.cert_der).map_err(|_| EngineError::InvalidConfig)
+    TransportIdentity::from_parts(id.key_pkcs8, id.cert_der)
+        .map_err(|_| EngineError::IdentityDamaged)
 }
 
 #[cfg(target_os = "android")]
@@ -665,9 +670,19 @@ mod tests {
             addrs: vec![],
             majors: vec![],
         });
-        // Empty identity bytes: damaged.
+        // Empty identity bytes: this phone's identity is damaged, not the PC record.
         assert!(matches!(
-            start_with(with_pc, nowhere(), Timing::PRODUCTION),
+            start_with(with_pc.clone(), nowhere(), Timing::PRODUCTION),
+            Err(EngineError::IdentityDamaged)
+        ));
+        // A sound identity with a damaged PC record: the record is the problem.
+        let mut bad_pc = with_pc;
+        bad_pc.identity = generate_identity().unwrap();
+        if let Some(pc) = bad_pc.pc.as_mut() {
+            pc.fp = vec![1; 31];
+        }
+        assert!(matches!(
+            start_with(bad_pc, nowhere(), Timing::PRODUCTION),
             Err(EngineError::InvalidConfig)
         ));
         assert_eq!(stats().state, EngineState::Stopped);

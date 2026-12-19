@@ -142,6 +142,12 @@ class MicService : Service() {
                     outcome = EngineState.FORGOTTEN
                 }
                 Engine.StartError.NoIdentity -> identityProblem = true
+                Engine.StartError.IdentityDamaged -> {
+                    // The computer still trusts this phone: not "forgotten". The unusable identity
+                    // goes, so the next scan pairs a fresh one in a single step.
+                    IdentityStore.delete(app)
+                    identityProblem = true
+                }
                 Engine.StartError.Other -> Unit
             }
             main.post { releaseAndStopSelf(startId) }

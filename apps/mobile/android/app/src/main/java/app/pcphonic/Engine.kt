@@ -58,6 +58,13 @@ object Engine {
          */
         NoIdentity,
 
+        /**
+         * This phone's stored identity is there but cannot be used (its key no longer parses). The
+         * computer still trusts the phone, so it is not "forgotten"; the identity is useless, and a
+         * new scan pairs a fresh one.
+         */
+        IdentityDamaged,
+
         /** Anything else (microphone, native library). */
         Other,
     }
@@ -124,17 +131,10 @@ object Engine {
                         id.keyPkcs8.fill(0)
                     }
                 }
-            } catch (e: EngineException.AlreadyRunning) {
-                null
-            } catch (e: EngineException.InvalidConfig) {
-                // A damaged identity or computer record.
-                Log.w(TAG, "engine start refused its configuration")
-                StartError.NeedsScan
             } catch (t: Throwable) {
-                // Engine errors, or the native library itself failing (e.g. it cannot load). Only the
-                // kind is logged: the message could carry system details we do not log.
-                Log.w(TAG, "engine start failed: ${t.javaClass.simpleName}")
-                StartError.Other
+                // Only the kind is logged: the message could carry system details we do not log.
+                if (t !is EngineException.AlreadyRunning) Log.w(TAG, "engine start failed: ${t.javaClass.simpleName}")
+                startErrorFor(t)
             }
             if (requests.get() == request) phase = if (error == null) Phase.Running else Phase.Failed
             onDone(error)
@@ -211,4 +211,18 @@ object Engine {
             Log.w(TAG, "engine $what failed: ${t.javaClass.simpleName}")
         }
     }
+}
+
+/**
+ * What a failed `start` means for the user; null when the engine is in fact running (a second
+ * start). A damaged identity is told apart from a damaged computer record: only the latter is the
+ * computer's side.
+ */
+internal fun startErrorFor(t: Throwable): Engine.StartError? = when (t) {
+    is EngineException.AlreadyRunning -> null
+    is EngineException.IdentityDamaged -> Engine.StartError.IdentityDamaged
+    // A damaged computer record.
+    is EngineException.InvalidConfig -> Engine.StartError.NeedsScan
+    // Engine errors, or the native library itself failing (e.g. it cannot load).
+    else -> Engine.StartError.Other
 }

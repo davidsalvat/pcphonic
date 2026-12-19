@@ -517,7 +517,7 @@ class MainActivity : ComponentActivity() {
                     else -> statusRes(state)
                 }
                 hint = hintRes(state)
-                if (state == EngineState.SEARCHING || state == EngineState.PC_AWAY) diagnostic = stats?.diagnostic
+                diagnostic = shownDiagnostic(state, stats?.diagnostic)
                 label = R.string.stop
                 onClick = onStop
             }
@@ -548,7 +548,8 @@ class MainActivity : ComponentActivity() {
             }
         }
         // The cable is offered when the wifi is the problem, or while searching for the computer
-        // (not while it is simply away: a turned-off computer is not helped by a cable).
+        // (not while it is simply away: a turned-off computer is not helped by a cable, and no
+        // diagnostic is shown then, see `shownDiagnostic`).
         val offerCable = (diagnostic ?: pairDiagnostic)?.let(::suggestsCable) == true ||
             (active && computer != null && state == EngineState.SEARCHING)
 

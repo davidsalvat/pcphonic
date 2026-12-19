@@ -124,6 +124,10 @@ pub enum ConnectError {
     /// The genuine PC (it proved its pinned key) refused this phone: it was forgotten.
     #[error("the computer no longer trusts this phone")]
     Forgotten,
+    /// The genuine PC said `Bye{Forgotten}` to our `Hello`: an explicit answer, final at once
+    /// (spec §3.5), where a TLS refusal (`Forgotten`) needs several in a row.
+    #[error("the computer said it no longer trusts this phone")]
+    SaidForgotten,
     #[error("the computer's app is older than this one")]
     UpdatePc,
     #[error("this app is older than the computer's")]
@@ -245,7 +249,7 @@ impl PhoneEndpoint {
                 ctl,
                 Arc::clone(&self.opts.clock),
             )),
-            Ok(Err(Some(ByeReason::Forgotten))) => fail(ConnectError::Forgotten),
+            Ok(Err(Some(ByeReason::Forgotten))) => fail(ConnectError::SaidForgotten),
             Ok(Err(Some(ByeReason::UpdateNeeded))) => fail(ConnectError::UpdateNeeded),
             Ok(Err(Some(_))) => fail(ConnectError::Unreachable),
             Ok(Err(None)) => fail(conn.lost(pc.majors, self.opts.majors)),
@@ -339,7 +343,7 @@ fn classify(
 /// open any more: the code was used (or pairing was cancelled).
 pub(crate) fn pair_failure(e: ConnectError) -> PairOutcome {
     match e {
-        ConnectError::Forgotten => PairOutcome::Used,
+        ConnectError::Forgotten | ConnectError::SaidForgotten => PairOutcome::Used,
         ConnectError::UpdatePc => PairOutcome::UpdatePc,
         ConnectError::UpdatePhone => PairOutcome::UpdatePhone,
         ConnectError::UpdateNeeded => PairOutcome::UpdateNeeded,

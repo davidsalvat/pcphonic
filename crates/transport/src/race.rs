@@ -95,6 +95,7 @@ fn connect_rank(e: ConnectError) -> u8 {
         ConnectError::UpdatePhone => 2,
         ConnectError::UpdatePc => 3,
         ConnectError::Forgotten => 4,
+        ConnectError::SaidForgotten => 5,
     }
 }
 
@@ -131,7 +132,7 @@ impl PhoneEndpoint {
             match result {
                 Ok(session) => return Ok(session),
                 // The genuine PC refused us: no other address can do better.
-                Err(ConnectError::Forgotten) => return Err(ConnectError::Forgotten),
+                Err(e @ (ConnectError::Forgotten | ConnectError::SaidForgotten)) => return Err(e),
                 Err(e) if connect_rank(e) > connect_rank(worst) => worst = e,
                 Err(_) => {}
             }
@@ -246,6 +247,7 @@ mod tests {
         let mut v = [
             ConnectError::UpdateNeeded,
             ConnectError::Forgotten,
+            ConnectError::SaidForgotten,
             ConnectError::Unreachable,
             ConnectError::UpdatePc,
             ConnectError::UpdatePhone,
@@ -254,6 +256,7 @@ mod tests {
         assert_eq!(
             v,
             [
+                ConnectError::SaidForgotten,
                 ConnectError::Forgotten,
                 ConnectError::UpdatePc,
                 ConnectError::UpdatePhone,

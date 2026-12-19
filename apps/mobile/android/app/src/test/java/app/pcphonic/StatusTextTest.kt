@@ -24,6 +24,17 @@ class StatusTextTest {
     }
 
     @Test
+    fun diagnostics_are_shown_only_while_searching() {
+        for (d in Diagnostic.entries) {
+            assertEquals(d, shownDiagnostic(EngineState.SEARCHING, d))
+            // A computer that is simply away (turned off, asleep) is not a wifi problem.
+            assertNull(shownDiagnostic(EngineState.PC_AWAY, d))
+            assertNull(shownDiagnostic(EngineState.STREAMING, d))
+        }
+        assertNull(shownDiagnostic(EngineState.SEARCHING, null))
+    }
+
+    @Test
     fun every_pair_result_has_a_text() {
         for (r in allPairResults()) assertNotEquals(r.toString(), 0, pairResultRes(r))
         assertEquals(R.string.code_expired, pairResultRes(PairResult.Expired))

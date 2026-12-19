@@ -273,6 +273,53 @@ async fn unknown_phone_without_window_is_forgotten() {
     assert!(matches!(r, Err(ConnectError::Forgotten)), "{:?}", r.err());
 }
 
+/// The genuine PC says `Bye{Forgotten}` to our `Hello` (it forgot the phone between the TLS
+/// handshake and the session): final at once (spec §3.5), unlike a TLS refusal, which needs
+/// three in a row. A fake PC with the real PC's identity says it deterministically.
+#[tokio::test]
+async fn bye_forgotten_during_connect_is_final() {
+    let phone = Identity::generate().unwrap();
+    let pc_id = Identity::generate().unwrap();
+    let trust = Arc::new(TrustState::new(trusted(&[&phone])));
+    let cfg = pcphonic_transport::server_config(
+        &pc_id,
+        Arc::clone(&trust),
+        pcphonic_transport::Congestion::Floor,
+    )
+    .unwrap();
+    let ep = pcphonic_transport::make_endpoint(
+        std::net::UdpSocket::bind("127.0.0.1:0").unwrap(),
+        Some(cfg),
+    )
+    .unwrap();
+    let port = ep.local_addr().unwrap().port();
+    let server = ep.clone();
+    let fake = tokio::spawn(async move {
+        let conn = server.accept().await.unwrap().await.unwrap();
+        let (send, recv) = conn.accept_bi().await.unwrap();
+        let mut ctl = ControlStream::new(send, recv);
+        assert!(matches!(ctl.recv().await, Ok(Some(ControlMsg::Hello(_)))));
+        ctl.send(&ControlMsg::Bye(ByeReason::Forgotten))
+            .await
+            .unwrap();
+        // Keep the connection until the phone has read the answer.
+        conn.closed().await;
+    });
+    let target = PcTarget {
+        fp: pc_id.fingerprint(),
+        majors: None,
+    };
+    let r = phone_endpoint(&phone)
+        .connect_addr(&target, addr(port))
+        .await;
+    assert!(
+        matches!(r, Err(ConnectError::SaidForgotten)),
+        "{:?}",
+        r.err()
+    );
+    fake.await.unwrap();
+}
+
 #[tokio::test]
 async fn impostor_pc_is_unreachable_not_forgotten() {
     let pc = start_pc(TrustList::default(), |_| {});
