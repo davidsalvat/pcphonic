@@ -74,10 +74,10 @@ pub fn taskbar() -> Taskbar {
     taskbar_from(value)
 }
 
-/// Other systems: the dark taskbar.
+/// Other systems have no such setting: the same rule with no value, the dark taskbar.
 #[cfg(not(windows))]
 pub fn taskbar() -> Taskbar {
-    Taskbar::Dark
+    taskbar_from(None)
 }
 
 /// The logo's ink in the tray PNGs (the app's `--text`), made for the dark taskbar.
