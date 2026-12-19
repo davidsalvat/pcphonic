@@ -45,7 +45,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [qr_parse, control_decode, datagram_decode, probe_decode]
+        target: [qr_parse, control_decode, datagram_decode, probe_decode, game_datagram_decode]
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@nightly
