@@ -10,6 +10,7 @@
 
 pub mod flow;
 pub mod measure;
+pub mod plan;
 pub mod router;
 pub mod score;
 pub mod selector;
@@ -19,6 +20,7 @@ pub use flow::{
     VIDEO_MIN_KBPS, path_allowed,
 };
 pub use measure::{BurstSample, PathMeter, PathStats, ProbeOutcome, ProbeSample};
+pub use plan::{FlowDiff, PlayRequest, diff_flows, play_flows};
 pub use router::{CloseReason, Router, RouterOutput};
 pub use score::{Score, battery_cost, best, clearly_better, effective_delay_us, score, viable};
 pub use selector::{PathSelector, SelectorOutput, SelectorState, StatsMap, SwitchReason};
