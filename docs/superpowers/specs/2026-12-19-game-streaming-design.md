@@ -738,6 +738,15 @@ Android requires it, and an indicator on the source device for as long as it is 
   data (a game at ~5–10 Mbps is ~2–4 GB per hour: said in plain words before starting). The car may still play the
   game's **sound** through its speakers as a media app if the passenger wants (allowed while driving).
 - **Ruling:** PCphonic never shows game or video on the car's central screen while the car moves.
+- **User's follow-up (2026-12-19): "Quiero la pantalla"** — the user wants the car's screen for the passenger. The
+  design does **not** include any way around the system's driving lock (sideloading, Android Auto developer mode,
+  hacked projection apps or anything similar): the central screen is in the driver's view, showing video there while
+  driving is a driver-distraction hazard and prohibited by Spanish traffic rules (as in many countries), and the
+  lock exists exactly for that. This stays closed unless a car maker or Google offers a sanctioned passenger display.
+  What gives the passenger a real screen: (1) a **tablet or phone in a holder on the passenger side or the headrest**,
+  out of the driver's view, as a PCphonic receiver (it can be powered from the car's USB); (2) the **central screen
+  while parked** (CAR1); (3) a car with a sanctioned **passenger display**, if Google opens one to third-party apps
+  (watched, §18.5 above).
 
 ## 19. Sources (checked 2026-12-19)
 
