@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc edb7f110b335b776e0d9a8d23ee78d3562ff9f08ab462a3a15922fe81385384e # shrinks to ops = [Keys { keys: [ScanCode(57436)], dseq: 0, age: 0, adv: 0 }], grant0 = 4
