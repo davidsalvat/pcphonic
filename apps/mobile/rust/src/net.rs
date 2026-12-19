@@ -17,6 +17,11 @@
 //!   the session is not on it, the PC is probed there and a working cable connection replaces
 //!   the wifi one (make-before-break: the new connection is ready before the old one goes).
 //!
+//! - **Pose** (minor 2): each new connection gets `PhoneShape` once and is handed to the pose
+//!   thread ([`PoseShared::set_connection`]), which streams while the PC wants it and the
+//!   capture is on. A phone without motion sensors answers the PC's first `PoseWanted{on}` on
+//!   each connection with `ModuleState{Pose, Unsupported}`.
+//!
 //! The capture callback never touches this thread; the send thread gets the connection through
 //! [`SendShared::set_connection`]. Nothing here logs addresses, names or fingerprints.
 
@@ -31,6 +36,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use pcphonic_diagnostics::{Context, run_all};
+use pcphonic_proto::datagram::event_kind;
 use pcphonic_proto::wire::{MAX_FRAME_SAMPLES, SAMPLE_RATE};
 use pcphonic_proto::{
     ByeReason, CODEC_PCM_I16LE, DISCOVERY_PORT, Majors, ModState, ModuleId, ModuleOpen, PcId,
@@ -49,7 +55,8 @@ use crate::api::{Diagnostic, EngineError, EngineState, EngineStats, InterfaceKin
 use crate::capture::CaptureCounters;
 use crate::clock;
 use crate::mic::{MicControl, MicInfo, MicWiring};
-use crate::sendloop::{self, EVENT_FLUSH_WAIT, SendShared};
+use crate::pose::SensorFactory;
+use crate::sendloop::{self, EVENT_FLUSH_WAIT, PoseShared, SendShared};
 
 /// What the phone asks for when it opens the Mic: 48 kHz, 10 ms frames, PCM.
 pub const MIC_OPEN: ModuleOpen = ModuleOpen {
@@ -435,6 +442,13 @@ struct Supervisor {
     mic: Mic,
     capture_on: bool,
     send: Arc<SendShared>,
+    /// The pose thread's connection, microphone flag and sensor answer.
+    pose: Arc<PoseShared>,
+    /// For `PhoneShape`: the device name (never logged) and the screen size, tenths of a mm.
+    device_name: String,
+    screen: (u16, u16),
+    /// This connection's PC was told there is no motion sensor.
+    pose_answered: bool,
     status: Arc<Status>,
     cmds: UnboundedReceiver<Cmd>,
     timing: Timing,
@@ -456,6 +470,7 @@ impl Supervisor {
                 SearchEnd::Terminal(state) => SessionEnd::Terminal(state),
             };
             self.send.set_connection(None);
+            self.pose.set_connection(None);
             match end {
                 SessionEnd::Lost => {
                     info!("the computer went away; searching again");
@@ -563,6 +578,7 @@ impl Supervisor {
         if self.capture_on {
             self.mic.call(|m| m.close()).await;
             self.capture_on = false;
+            self.pose.set_mic_on(false);
         }
     }
 
@@ -573,7 +589,10 @@ impl Supervisor {
                 .call(|m| if m.is_open() { Ok(()) } else { m.open() })
                 .await
             {
-                Some(Ok(())) => self.capture_on = true,
+                Some(Ok(())) => {
+                    self.capture_on = true;
+                    self.pose.set_mic_on(true);
+                }
                 Some(Err(e)) => return Err(e),
                 None => return Err(EngineError::Audio("the microphone task failed".into())),
             }
@@ -723,6 +742,16 @@ impl Supervisor {
         }
         // The sender carries this PC's minor: a move (take_over) to another PC moves the gate.
         self.send.set_connection(Some(s.mic_sender()));
+        self.pose.set_connection(Some(s.pose_sender()));
+        self.pose_answered = false;
+        // What this phone looks like, once per connection (only a minor-2 PC gets it). The name
+        // is the one the PC already shows; it is never logged.
+        if s.send_shape(&self.device_name, self.screen.0, self.screen.1)
+            .await
+            .is_err()
+        {
+            debug!("the phone's shape could not be sent");
+        }
         let ip = s.remote_address().ip();
         self.note_answer_from(ip);
         self.publish_path(s);
@@ -834,6 +863,7 @@ impl Supervisor {
                 cmd = self.cmds.recv() => match cmd {
                     None | Some(Cmd::Stop) => {
                         self.send.set_connection(None);
+                        self.pose.set_connection(None);
                         self.close_capture().await;
                         s.close(ByeReason::UserStopped).await;
                         return SessionEnd::Stop;
@@ -902,6 +932,12 @@ impl Supervisor {
                         }
                     }
                     self.publish_path(&s);
+                    // No motion sensor: the first time this connection's PC asks for Pose, say so.
+                    if !self.pose_answered && self.pose.unsupported() && s.pose_wanted() {
+                        self.pose_answered = true;
+                        info!("no motion sensor: the computer shows the phone without tilt");
+                        s.pose_unsupported().await;
+                    }
                 }
             }
         }
@@ -919,14 +955,21 @@ pub struct QuicParams {
     pub timing: Timing,
     /// Samples per frame.
     pub frame_len: usize,
+    /// The screen's physical size, tenths of a millimetre (0: unknown), for `PhoneShape`.
+    pub screen_w: u16,
+    pub screen_h: u16,
+    /// Makes the motion sensors' source, on the pose thread.
+    pub sensors: SensorFactory,
 }
 
-/// The running phase-2 engine: the send thread and the net thread.
+/// The running phase-2 engine: the send thread, the net thread and the pose thread.
 pub struct QuicEngine {
     cmds: UnboundedSender<Cmd>,
     net: JoinHandle<()>,
     send_thread: JoinHandle<()>,
     send: Arc<SendShared>,
+    pose: Arc<PoseShared>,
+    pose_thread: Option<JoinHandle<()>>,
     status: Arc<Status>,
     counters: Arc<CaptureCounters>,
     info: Arc<MicInfo>,
@@ -972,6 +1015,10 @@ impl QuicEngine {
         let (cmd_tx, cmd_rx) = unbounded_channel();
         let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<Result<(), EngineError>>(1);
         let (sv_send, sv_status) = (Arc::clone(&send), Arc::clone(&status));
+        let pose = Arc::new(PoseShared::default());
+        let sv_pose = Arc::clone(&pose);
+        let make_sensors = p.sensors;
+        let shape_name = p.device_name.clone();
         let net = thread::Builder::new()
             .name("pcphonic-net".into())
             .spawn(move || {
@@ -1025,6 +1072,10 @@ impl QuicEngine {
                         mic,
                         capture_on: false,
                         send: sv_send,
+                        pose: sv_pose,
+                        device_name: shape_name,
+                        screen: (p.screen_w, p.screen_h),
+                        pose_answered: false,
                         status: sv_status,
                         cmds: cmd_rx,
                         timing: p.timing,
@@ -1060,12 +1111,22 @@ impl QuicEngine {
                 ));
             }
         }
+        // The pose thread is optional: without it the phone simply sends no Pose.
+        let pose_thread = match sendloop::spawn_pose(Arc::clone(&pose), make_sensors) {
+            Ok(h) => Some(h),
+            Err(_) => {
+                warn!("cannot start the motion-sensor thread; the phone sends no pose");
+                None
+            }
+        };
         info!("engine started");
         Ok(Self {
             cmds: cmd_tx,
             net,
             send_thread,
             send,
+            pose,
+            pose_thread,
             status,
             counters,
             info,
@@ -1115,6 +1176,10 @@ impl QuicEngine {
     /// Mic frame, three times, and only to a PC that takes events (minor 1 and later). `false`
     /// if too many are waiting. Low rate, never blocks for long (the UniFFI `sensor_event`).
     pub fn sensor_event(&self, kind: u8, value: i16, capture_time_us: u64) -> bool {
+        // The proximity answer also goes into every Pose sample (`flags` bit 0).
+        if kind == event_kind::PROXIMITY {
+            self.pose.set_near(value == 1);
+        }
         self.send.push_event(kind, value, capture_time_us)
     }
 
@@ -1144,6 +1209,14 @@ impl QuicEngine {
         if self.send_thread.join().is_err() {
             warn!("the send thread panicked");
         }
+        // The net thread has dropped the connection: the pose thread unregisters the sensors.
+        self.pose.stop.store(true, Ordering::Relaxed);
+        if let Some(h) = self.pose_thread {
+            h.thread().unpark();
+            if h.join().is_err() {
+                warn!("the pose thread panicked");
+            }
+        }
         info!(
             frames_sent = self.send.frames_sent.load(Ordering::Relaxed),
             frames_discarded = self.send.frames_discarded.load(Ordering::Relaxed),
@@ -1152,6 +1225,8 @@ impl QuicEngine {
             send_errors = self.send.send_errors.load(Ordering::Relaxed),
             event_datagrams = self.send.event_datagrams.load(Ordering::Relaxed),
             events_unsent = self.send.events_unsent.load(Ordering::Relaxed),
+            pose_sent = self.pose.samples_sent.load(Ordering::Relaxed),
+            pose_unsent = self.pose.samples_unsent.load(Ordering::Relaxed),
             "engine stopped"
         );
     }

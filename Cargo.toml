@@ -44,6 +44,8 @@ ndk = { version = "0.9", features = ["audio", "api-level-28"] }
 android_logger = "0.15"
 log = "0.4"
 libc = "0.2"
+# Phone only: the NDK sensor API (the Pose module's motion sensors), which `ndk` does not wrap.
+ndk-sys = "0.6"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

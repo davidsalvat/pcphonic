@@ -27,6 +27,7 @@ use crate::legacy::LegacyEngine;
 use crate::mic::CaptureMic;
 use crate::net::{Cmd, Iface, PcInfo, QuicEngine, QuicParams, Timing};
 use crate::pairing::{self, MAX_DEVICE_NAME, PAIR_TIMEOUT};
+use crate::pose::SensorFactory;
 
 /// Microphone processing requested from Android.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -219,6 +220,13 @@ pub struct EngineConfig {
     pub interfaces: Vec<NetInterface>,
     pub dev_transport: DevTransport,
     pub dev_congestion: DevCongestion,
+    /// The screen's physical width and height (portrait), tenths of a millimetre, from the
+    /// display metrics; 0 when unknown. Sent to the PC once per connection (`PhoneShape`) to
+    /// draw the phone.
+    #[uniffi(default = 0)]
+    pub screen_w: u16,
+    #[uniffi(default = 0)]
+    pub screen_h: u16,
 }
 
 impl fmt::Debug for EngineConfig {
@@ -226,6 +234,8 @@ impl fmt::Debug for EngineConfig {
         f.debug_struct("EngineConfig")
             .field("input_preset", &self.input_preset)
             .field("frame_ms", &self.frame_ms)
+            .field("screen_w", &self.screen_w)
+            .field("screen_h", &self.screen_h)
             .field("pc", &self.pc.is_some())
             .field("interfaces", &self.interfaces.len())
             .field("dev_transport", &self.dev_transport)
@@ -454,6 +464,18 @@ fn init_logging() {
 #[cfg(not(target_os = "android"))]
 fn init_logging() {}
 
+/// The phone's motion sensors, through the NDK (made on the pose thread).
+#[cfg(target_os = "android")]
+fn motion_sensors() -> SensorFactory {
+    Box::new(|| Box::new(crate::sensors_ndk::NdkSensors::open()))
+}
+
+/// Host builds have no motion sensors.
+#[cfg(not(target_os = "android"))]
+fn motion_sensors() -> SensorFactory {
+    Box::new(|| Box::new(crate::pose::NoSensors))
+}
+
 /// Starts the engine. With `Quic` (the default) it connects to the paired PC and opens the
 /// microphone once the PC accepts it; it keeps searching quietly whenever the PC is away.
 /// Fails with `AlreadyRunning` if it is running.
@@ -507,6 +529,9 @@ fn start_with(
                 },
                 timing,
                 frame_len,
+                screen_w: config.screen_w,
+                screen_h: config.screen_h,
+                sensors: motion_sensors(),
             };
             Running::Quic(QuicEngine::start(params, |w| {
                 Box::new(CaptureMic::new(preset, w))
@@ -655,6 +680,8 @@ mod tests {
             interfaces: vec![],
             dev_transport,
             dev_congestion: DevCongestion::Floor,
+            screen_w: 0,
+            screen_h: 0,
         }
     }
 

@@ -77,6 +77,19 @@ class MicService : Service() {
     @Volatile
     private var stoppingOnItsOwn = false
 
+    /**
+     * The screen's physical size in tenths of a millimetre (portrait: width, height; 0 when
+     * unknown), read once from the display metrics, so the computer can draw this phone.
+     */
+    private val screenSize: Pair<UShort, UShort> by lazy {
+        val dm = resources.displayMetrics
+        fun tenths(px: Int, dpi: Float): Int = if (dpi > 0f) (px / dpi * 254f).toInt() else 0
+        val a = tenths(dm.widthPixels, dm.xdpi)
+        val b = tenths(dm.heightPixels, dm.ydpi)
+        fun u16(v: Int): UShort = v.coerceIn(0, 0xFFFF).toUShort()
+        u16(minOf(a, b)) to u16(maxOf(a, b))
+    }
+
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             // Searching quietly with the screen off: the user is back, try again now.
@@ -143,7 +156,7 @@ class MicService : Service() {
                 netWatcher?.seed(interfaces)
                 val unprocessed = app.getSystemService(AudioManager::class.java)
                     ?.getProperty(AudioManager.PROPERTY_SUPPORT_AUDIO_SOURCE_UNPROCESSED)
-                Engine.StartInput(IdentityStore.load(app), pc, interfaces, unprocessed)
+                Engine.StartInput(IdentityStore.load(app), pc, interfaces, unprocessed, screenSize)
             },
         ) { error ->
             if (error == null) return@start

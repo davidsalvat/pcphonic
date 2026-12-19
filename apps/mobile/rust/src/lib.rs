@@ -7,12 +7,14 @@
 //! - `api`: what Kotlin calls.
 //! - `capture`: the AAudio callback (unchanged from phase 1) and the stream.
 //! - `mic`: opening and closing the capture as the PC asks.
-//! - `sendloop`: the send thread (ring → Mic datagrams), `pool`: its buffers.
+//! - `sendloop`: the send thread (ring → Mic datagrams) and the pose thread, `pool`: their
+//!   buffers.
+//! - `pose`: motion readings → Pose samples (pure); `sensors_ndk`: the NDK motion sensors.
 //! - `net`: the net thread (search, session, reconnection, diagnostics).
 //! - `pairing`: identity, QR link and `pair_once`.
 //!
-//! Everything except the AAudio stream itself (`capture::android`, `target_os = "android"`)
-//! builds and is tested on the host.
+//! Everything except the AAudio stream (`capture::android`) and the NDK sensors (`sensors_ndk`),
+//! both `target_os = "android"`, builds and is tested on the host.
 
 uniffi::setup_scaffolding!();
 
@@ -24,7 +26,10 @@ mod mic;
 mod net;
 mod pairing;
 mod pool;
+mod pose;
 mod sendloop;
+#[cfg(target_os = "android")]
+mod sensors_ndk;
 
 #[cfg(test)]
 mod tests;

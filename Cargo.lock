@@ -3220,6 +3220,7 @@ dependencies = [
  "libc",
  "log",
  "ndk",
+ "ndk-sys",
  "pcphonic-diagnostics",
  "pcphonic-engine",
  "pcphonic-proto",

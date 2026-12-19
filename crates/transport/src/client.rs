@@ -692,6 +692,23 @@ impl PhoneSession {
         }
     }
 
+    /// Tells the PC this phone has no usable motion sensor (`ModuleState{Pose, Unsupported}`),
+    /// once, in answer to its first `PoseWanted{on: true}`. Nothing is sent to a PC older than
+    /// minor 2 (it never asks).
+    pub async fn pose_unsupported(&mut self) {
+        if !pose_allowed(self.pc_minor, PROTO_MINOR) {
+            return;
+        }
+        let (ack, done) = oneshot::channel();
+        let msg = ControlMsg::ModuleState {
+            module: ModuleId::Pose as u8,
+            state: ModState::Unsupported,
+        };
+        if self.cmds.send(Cmd::Send(msg, ack)).is_ok() {
+            let _ = done.await;
+        }
+    }
+
     /// The next thing the PC said or did.
     pub async fn next_event(&mut self) -> PhoneEvent {
         self.events.recv().await.unwrap_or(PhoneEvent::Closed)
