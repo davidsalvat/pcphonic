@@ -1,6 +1,6 @@
 <script lang="ts">
-  /* Bottom left: one line, only when something needs the user (a hint, a start error, a weak
-     connection). Nothing at all when everything is fine. */
+  /* Under the mic button: one line, only when something needs the user (a hint, a start error, a
+     weak connection). Its room is kept when it is empty, so the button never moves. */
   import { t } from "../lib/i18n";
 
   let { lineKey }: { lineKey: string | null } = $props();
@@ -14,21 +14,19 @@
 
 <style>
   .say {
-    position: absolute;
-    left: 44px;
-    bottom: 40px;
-    z-index: 4;
-    max-width: 460px;
-    pointer-events: none;
+    width: 100%;
+    max-width: 32ch;
+    /* Three lines of text. */
+    min-height: calc(3 * 1.35em);
+    font-size: 17px;
+    text-align: center;
   }
 
   p {
     margin: 0;
-    max-width: 420px;
     color: var(--text);
-    font-size: 22px;
     font-weight: 500;
-    line-height: 1.25;
-    letter-spacing: -0.3px;
+    line-height: 1.35;
+    text-wrap: balance;
   }
 </style>

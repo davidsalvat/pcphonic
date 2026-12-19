@@ -4,6 +4,8 @@
   --bg-raised: #223042;
   --bg-sunken: #16202b;
   --line: #33455b;
+  /* The resting mic button's ring: 3:1 on --bg, so the button reads as a control. */
+  --ring: #64778d;
   --text: #e6ecf2;
   --text-2: #9fb0c3;
   --accent: #f28a3c;

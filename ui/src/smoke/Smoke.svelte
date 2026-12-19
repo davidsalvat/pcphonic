@@ -1,6 +1,7 @@
 <script lang="ts">
   /* Development smoke page: the main window in every state, driven by the fake bridge.
-     /smoke.html?state=<id> shows one; add &bare for just the window (screenshots). */
+     /smoke.html?state=<id> shows one; add &bare for just the window (screenshots), and &size=WxH
+     to draw it at that size top left (headless Chrome will not make a window that small). */
   import { DEFAULT_PREFS, createPrefs, withPrefs } from "../settings/prefs";
   import Settings from "../settings/Settings.svelte";
   import Window from "../window/Window.svelte";
@@ -8,6 +9,7 @@
 
   const params = new URLSearchParams(location.search);
   const bare = params.has("bare");
+  const size = /^(\d+)x(\d+)$/.exec(params.get("size") ?? "");
   const current = STATES.find((s) => s.id === params.get("state")) ?? STATES[0];
   // Prefs in memory only: the smoke page never touches the app's saved settings.
   const prefs = createPrefs(null);
@@ -25,7 +27,12 @@
 </script>
 
 {#snippet screen()}
-  <div class="screen" bind:this={screenEl}>
+  <div
+    class="screen"
+    style:width={size ? `${size[1]}px` : null}
+    style:height={size ? `${size[2]}px` : null}
+    bind:this={screenEl}
+  >
     <Window {bridge} showNumbers={$prefs.showNumbers} />
     {#if current.settings}
       <Settings {bridge} {prefs} />
@@ -82,8 +89,8 @@
   }
 
   .frame {
-    width: 960px;
-    height: 640px;
+    width: 420px;
+    height: 480px;
     border-radius: 8px;
     overflow: hidden;
     box-shadow: 0 0 0 1px #233142;

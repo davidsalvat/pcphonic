@@ -48,4 +48,9 @@ describe("contrast", () => {
       expect(ratio(token(fg), token(bg)), `--${fg} on --${bg}`).toBeGreaterThanOrEqual(3);
     }
   });
+
+  it("mic_ring_stands_out_from_the_background", () => {
+    // The resting button's edge is what says "this is a control": 3:1 (WCAG 1.4.11).
+    expect(ratio(token("ring"), token("bg"))).toBeGreaterThanOrEqual(3);
+  });
 });

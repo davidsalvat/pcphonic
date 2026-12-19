@@ -35,28 +35,25 @@
 </div>
 
 <style>
+  /* In the flow: whoever shows it centres it. */
   .pairing {
-    position: absolute;
-    inset: 0;
     display: flex;
     flex-direction: column;
     align-items: center;
-    justify-content: center;
-    gap: 18px;
-    /* Keep clear of the title (bottom left) and the mic button (bottom right). */
-    padding-bottom: 72px;
+    gap: 16px;
   }
 
   p {
     margin: 0;
     color: var(--text);
-    font-size: 18px;
+    font-size: 17px;
+    text-align: center;
     font-weight: 500;
   }
 
   .code {
     display: block;
-    width: 248px;
-    height: 248px;
+    width: clamp(180px, 50cqmin, 248px);
+    height: clamp(180px, 50cqmin, 248px);
   }
 </style>

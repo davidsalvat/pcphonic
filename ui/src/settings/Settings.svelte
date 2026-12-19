@@ -158,7 +158,7 @@
     <div class="col">
       <h2>{t("window.settings")}</h2>
 
-      <div class="row">
+      <div class="row where">
         <span class="label" id="where">{t("settings.where")}</span>
         <Segmented
           options={modes}
@@ -305,6 +305,7 @@
     inset: 0;
     z-index: 8;
     background: var(--bg);
+    container-type: size;
   }
 
   .scroll {
@@ -525,6 +526,38 @@
     inset: 0;
     z-index: 2;
     background: var(--bg);
+    display: grid;
+    place-items: center;
+    padding: 64px 24px 24px;
+  }
+
+  /* A narrow window (the default is 420 px wide): the position choice goes under its label,
+     and the four positions in two rows. */
+  @container (max-width: 520px) {
+    .col {
+      width: calc(100% - 48px);
+    }
+
+    h2 {
+      font-size: 28px;
+    }
+
+    .row.where {
+      grid-template-columns: 1fr;
+      row-gap: 10px;
+    }
+
+    .row.where :global(.seg) {
+      justify-self: start;
+    }
+
+    .row.sub :global(.seg) {
+      justify-self: start;
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      height: auto;
+      row-gap: 2px;
+    }
   }
 
   @media (prefers-reduced-motion: reduce) {

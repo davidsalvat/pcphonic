@@ -92,15 +92,20 @@
 </script>
 
 <div class="window">
-  {#if view.pairing && pairingUri}
-    <Pairing uri={pairingUri} />
-  {/if}
-
   {#if view.numbers}
     <Numbers numbers={view.numbers} />
   {/if}
 
-  <Line lineKey={view.lineKey} />
+  <!-- The centre: the mic button (or, with no phone, the pairing code) and under it the one
+       line, in a fixed place so nothing jumps when it comes and goes. -->
+  <div class="stage">
+    {#if view.pairing && pairingUri}
+      <Pairing uri={pairingUri} />
+    {:else}
+      <MicButton mic={view.mic} level={view.level} onToggle={toggleMute} />
+    {/if}
+    <Line lineKey={view.lineKey} />
+  </div>
 
   <div class="top">
     <RouteMenu active={view.routeIcon} bars={view.bars} />
@@ -120,7 +125,6 @@
     </button>
   </div>
 
-  <MicButton mic={view.mic} level={view.level} onToggle={toggleMute} />
 </div>
 
 <style>
@@ -129,6 +133,19 @@
     height: 100%;
     overflow: hidden;
     background: var(--bg);
+    /* The button and the code size themselves to the window (cqmin). */
+    container-type: size;
+  }
+
+  /* Clear of the top row; the button sits a little above the middle, the line under it. */
+  .stage {
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 24px;
+    padding: 64px 24px 24px;
   }
 
   /* Top right: every control 36 px high on one centre line. */

@@ -1,5 +1,6 @@
 <script lang="ts">
-  /* The microphone switch, bottom right. At rest it is the raised blue-grey with a ring; while
+  /* The microphone switch, the window's centrepiece. At rest it is the raised blue-grey with a
+     ring; while
      the PC hears you the voice fills it green from the bottom up (the level's calm ballistics
      come from the PC side); muted it is full orange with a slashed mic. The icon is drawn twice:
      once for the resting part and once, clipped to the filled part, in the colour that reads on
@@ -40,12 +41,11 @@
 
 <style>
   .mic {
-    position: absolute;
-    right: 36px;
-    bottom: 36px;
-    z-index: 6;
-    width: 72px;
-    height: 72px;
+    position: relative;
+    flex: none;
+    /* About 170 px at the default window size, read from across the desk. */
+    width: clamp(140px, 40cqmin, 220px);
+    height: clamp(140px, 40cqmin, 220px);
     display: grid;
     place-items: center;
     padding: 0;
@@ -56,13 +56,27 @@
     isolation: isolate;
     cursor: pointer;
     background: var(--bg-raised);
-    box-shadow: inset 0 0 0 2px var(--line);
     color: var(--text-2);
     transition: transform 0.1s linear;
   }
 
   .mic.live {
     color: var(--text);
+  }
+
+  /* The ring, over the fill, so the edge stays the same at any level. */
+  .mic::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    border-radius: 50%;
+    box-shadow: inset 0 0 0 2px var(--ring);
+    pointer-events: none;
+  }
+
+  .mic.muted::after {
+    box-shadow: none;
   }
 
   .mic:active {
@@ -104,6 +118,8 @@
   svg {
     position: relative;
     display: block;
+    width: 30%;
+    height: auto;
   }
 
   @media (prefers-reduced-motion: reduce) {

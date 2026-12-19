@@ -86,3 +86,26 @@ describe("Window hints", () => {
     expect(document.body.textContent).not.toContain(t("hint.firewallMaybe"));
   });
 });
+
+describe("Window layout", () => {
+  it("the_mic_button_is_the_centre_and_the_line_sits_under_it", async () => {
+    open(fakeBridge([], { hint: { key: "hint.noPhoneYet" } }));
+    await tick();
+    flushSync();
+    const stage = document.querySelector(".stage")!;
+    const [first, second] = [...stage.children];
+    expect(first.matches("button.mic")).toBe(true);
+    expect(second.textContent).toContain(t("hint.noPhoneYet"));
+  });
+
+  it("the_pairing_code_takes_the_buttons_place", async () => {
+    open(fakeBridge([], { pairingUri: "https://pcphonic.app/p#x", hint: { key: "hint.noPhoneYet" } }));
+    await tick();
+    flushSync();
+    // No phone: nothing to mute, the code is what matters.
+    expect(document.querySelector("button.mic")).toBeNull();
+    const stage = document.querySelector(".stage")!;
+    expect(stage.querySelector("svg[role=img]")).not.toBeNull();
+    expect(stage.textContent).toContain(t("hint.noPhoneYet"));
+  });
+});
