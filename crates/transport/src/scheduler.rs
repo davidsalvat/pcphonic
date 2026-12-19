@@ -1184,50 +1184,86 @@ mod tests {
     /// queued ahead of the Mic can drain.
     const SLOWEST_VIDEO_LINK_BPS: usize = 10_000_000;
 
-    /// Sends 200 Mic frames, one every 10 ms, on `alone` (no video) and on `with` (video
-    /// saturating its scheduler) at the same instants, the way `MicSender` does (`send_datagram`
-    /// on the caller's thread), alternating which goes first. After each send on `with`, checks
-    /// quinn's queue against one Mic frame plus one video slot. Returns the one-way delays (µs)
-    /// of both, in sequence order, and the most bytes found queued ahead of a Mic frame on `with`.
-    async fn run_mic_paired(
-        alone: (&Pair, &Log),
-        with: (&Pair, &Log),
-    ) -> (Vec<u64>, Vec<u64>, usize) {
+    /// Mic frames each paired run sends.
+    const MIC_FRAMES: u32 = 200;
+
+    /// The one-way delay (µs) of each Mic frame received, indexed by sequence number (`None`:
+    /// not received). Checks that the received ones arrived in order.
+    fn mic_delays_by_seq(log: &Log) -> Vec<Option<u64>> {
+        let (seqs, delays) = mic_received(log);
+        assert!(
+            seqs.windows(2).all(|w| w[0] < w[1]),
+            "out of order: {seqs:?}"
+        );
+        let mut out = vec![None; MIC_FRAMES as usize];
+        for (s, d) in seqs.into_iter().zip(delays) {
+            out[s as usize] = Some(d);
+        }
+        out
+    }
+
+    /// Where the datagrams handed to `pair.tx` ended up, once its queue is empty: asserts that
+    /// quinn transmitted every one of the `given` (nothing dropped on the sending side), and that
+    /// every Mic frame missing at the receiver is one of the datagrams the receiving side lost
+    /// (a starved test reader overflowing quinn's receive buffer, or loopback UDP loss: neither
+    /// is the sender's doing). Returns how many Mic frames are missing.
+    async fn account(name: &str, pair: &Pair, log: &Log, given: impl Fn() -> u64) -> usize {
+        // `given` may still be counting the last datagrams handed over; a dropped one never
+        // balances, so this ends at the timeout.
+        let drained = || used(&pair.tx) == 0 && pair.tx.stats().frame_tx.datagram == given();
+        eventually(Duration::from_secs(2), drained).await;
+        let sent = pair.tx.stats().frame_tx.datagram;
+        assert_eq!(sent, given(), "{name}: the sending side dropped datagrams");
+        let complete = || mic_received(log).0.len() == MIC_FRAMES as usize;
+        // Waits for the stragglers; a lost frame never comes, so this ends at the timeout.
+        eventually(Duration::from_secs(2), complete).await;
+        let logged = log.lock().unwrap().len() as u64;
+        let missing = MIC_FRAMES as usize - mic_received(log).0.len();
+        let lost_by_receiver = sent.saturating_sub(logged);
+        assert!(
+            missing as u64 <= lost_by_receiver,
+            "{name}: {missing} Mic frames missing, but the receiving side lost only \
+             {lost_by_receiver} of {sent} datagrams"
+        );
+        missing
+    }
+
+    /// Sends [`MIC_FRAMES`] Mic frames, one every 10 ms, on `alone` (no video) and on `with`
+    /// (video saturating its scheduler) at the same instants, the way `MicSender` does
+    /// (`send_datagram` on the caller's thread), alternating which goes first. Before each send
+    /// on either, checks that quinn has room for the frame without dropping anything; after each
+    /// send on `with`, checks quinn's queue against one Mic frame plus one video slot. Returns
+    /// the most bytes found queued ahead of a Mic frame on `with`.
+    async fn run_mic_paired(alone: &Pair, with: &Pair) -> usize {
         let clock = monotonic_clock();
         let mic_entry = MIC_LEN + QUIC_ENTRY_OVERHEAD;
         let bound = mic_entry + VIDEO_ALLOWANCE + QUIC_ENTRY_OVERHEAD;
         let mut worst_ahead = 0;
-        for seq in 0..200 {
+        let send_alone = |seq| {
+            assert!(alone.tx.datagram_send_buffer_space() >= MIC_LEN);
+            alone.tx.send_datagram(mic(seq, clock())).unwrap();
+        };
+        for seq in 0..MIC_FRAMES {
             let send_with = || {
-                with.0.tx.send_datagram(mic(seq, clock())).unwrap();
-                let u = used(&with.0.tx);
+                // quinn: with this much space, sending cannot drop an older datagram.
+                assert!(with.tx.datagram_send_buffer_space() >= MIC_LEN);
+                with.tx.send_datagram(mic(seq, clock())).unwrap();
+                let u = used(&with.tx);
                 assert!(u <= bound, "quinn holds {u} bytes after Mic frame {seq}");
                 u.saturating_sub(mic_entry)
             };
             let ahead = if seq % 2 == 0 {
-                alone.0.tx.send_datagram(mic(seq, clock())).unwrap();
+                send_alone(seq);
                 send_with()
             } else {
                 let a = send_with();
-                alone.0.tx.send_datagram(mic(seq, clock())).unwrap();
+                send_alone(seq);
                 a
             };
             worst_ahead = worst_ahead.max(ahead);
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        let mut out = Vec::new();
-        for log in [alone.1, with.1] {
-            assert!(
-                eventually(Duration::from_secs(2), || mic_received(log).0.len() == 200).await,
-                "Mic frames lost: {} of 200 arrived",
-                mic_received(log).0.len()
-            );
-            let (seqs, delays) = mic_received(log);
-            assert_eq!(seqs, (0..200).collect::<Vec<_>>());
-            out.push(delays);
-        }
-        let with_delays = out.pop().unwrap();
-        (out.pop().unwrap(), with_delays, worst_ahead)
+        worst_ahead
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1242,23 +1278,43 @@ mod tests {
         let producer = spawn_overfeeding_producer(Arc::clone(&s), len);
         tokio::time::sleep(Duration::from_millis(100)).await;
         let t0 = Instant::now();
-        let (base, loaded, worst_ahead) = run_mic_paired((&alone, &alone_log), (&p, &log)).await;
+        let worst_ahead = run_mic_paired(&alone, &p).await;
         let secs = t0.elapsed().as_secs_f64() + 0.1;
         producer.abort();
+        // Every datagram either side was given left its sender: nothing was dropped to make
+        // room, Mic frames included. The pacer drains what it still holds first.
+        assert!(eventually(Duration::from_secs(2), || s.stats().video_queued == 0).await);
+        let missing = account("alone", &alone, &alone_log, || u64::from(MIC_FRAMES)).await
+            + account("with video", &p, &log, || {
+                u64::from(MIC_FRAMES) + s.stats().video_sent
+            })
+            .await;
         let video_mbps = bytes_of(&log, ModuleId::Video) as f64 * 8.0 / secs / 1e6;
         // Per-tick difference: both frames left at the same instant, so a hiccup of the machine
         // (a loaded CI runner) hits both and cancels; what remains is what video adds.
-        let mut added: Vec<i64> = base
+        let (by_seq_alone, by_seq_with) = (mic_delays_by_seq(&alone_log), mic_delays_by_seq(&log));
+        let pairs: Vec<(u64, u64)> = by_seq_alone
             .iter()
-            .zip(&loaded)
-            .map(|(&b, &l)| l as i64 - b as i64)
+            .zip(&by_seq_with)
+            .filter_map(|(b, l)| Some(((*b)?, (*l)?)))
             .collect();
+        // A starved receiver can lose a frame or two; the comparison still needs nearly all.
+        assert!(
+            pairs.len() >= 190,
+            "only {} frames arrived on both",
+            pairs.len()
+        );
+        let mut added: Vec<i64> = pairs.iter().map(|&(b, l)| l as i64 - b as i64).collect();
         added.sort_unstable();
         let added_p50 = added[added.len() / 2];
-        let (b, l) = (p50_p99(base), p50_p99(loaded));
+        let (b, l) = (
+            p50_p99(pairs.iter().map(|p| p.0).collect()),
+            p50_p99(pairs.iter().map(|p| p.1).collect()),
+        );
         eprintln!(
             "Mic delay p50/p99: {} / {} µs alone, {} / {} µs with video; added p50 {added_p50} µs; \
-             at most {worst_ahead} bytes ahead ({video_mbps:.1} Mbit/s, {:?})",
+             at most {worst_ahead} bytes ahead; {missing} frames lost by the receivers \
+             ({video_mbps:.1} Mbit/s, {:?})",
             b.0,
             b.1,
             l.0,
