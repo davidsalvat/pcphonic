@@ -19,6 +19,7 @@
 pub mod fragment;
 pub mod fragmenter;
 pub mod keyframe;
+pub mod rate;
 pub mod reassembler;
 pub mod seq;
 pub mod stats;
@@ -28,6 +29,7 @@ pub use fragment::{
 };
 pub use fragmenter::{FragmentBatch, FragmentError, Fragmenter, data_fragment_count};
 pub use keyframe::{KEYFRAME_MIN_INTERVAL_US, KeyframeGate, KeyframeRequester};
+pub use rate::{QualityStep, RateController, RateDecision};
 pub use reassembler::{
     CompleteFrame, FRAME_TIMEOUT_US, FrameClose, PushOutcome, REASSEMBLY_SLOTS, RESYNC_FRAMES,
     Reassembler,

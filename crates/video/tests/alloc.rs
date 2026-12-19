@@ -171,3 +171,36 @@ fn reports_do_not_allocate() {
     });
     assert_eq!(info.count_total, 0);
 }
+
+#[test]
+fn rate_controller_does_not_allocate() {
+    use pcphonic_video::{QualityStep, RateController, VideoReport};
+    let mut c = RateController::new(0);
+    let info = allocation_counter::measure(|| {
+        for i in 0..3_000u64 {
+            let t = i * 16_667;
+            if i % 3 == 0 {
+                let r = VideoReport {
+                    report_seq: (i / 3) as u16,
+                    window_us: 50_000,
+                    frames_delivered: 3,
+                    frames_lost: u16::from(i % 300 == 0),
+                    fragments_expected: 60,
+                    fragments_received: 59,
+                    fragments_lost: 1,
+                    delay_min_us: 5_000 + (i % 40) as u32 * 500,
+                    decode_time_max_us: 8_000,
+                    ..VideoReport::default()
+                };
+                c.on_report(&r, t);
+            }
+            c.on_queue((i % 50) as u32 * 1_000, t);
+            if i == 1_000 {
+                c.limit_step(QualityStep::P720p60);
+                c.on_oversized_frame(t);
+            }
+            std::hint::black_box(c.decide(t));
+        }
+    });
+    assert_eq!(info.count_total, 0);
+}
