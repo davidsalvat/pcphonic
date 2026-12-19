@@ -47,9 +47,10 @@ data class SensorEvent(val kind: Int, val value: Int, val tNs: Long)
  *
  * Posture: each [WINDOW_NS] the spread of the samples (the root of the summed per-axis
  * variances) and the direction of gravity give a class; a class is reported once it holds for
- * [POSTURE_WINDOWS] windows in a row. A phone as still as a resting one ([RESTING_SPREAD]) for
- * [RESTING_HOLD_NS] is lying still whatever its orientation (pocket, bag, stand). Handling: a jolt between two samples starts a span, which
- * ends once the phone has been calm for [HANDLING_QUIET_NS].
+ * [POSTURE_WINDOWS] windows in a row. Flat within [TABLE_COS] and not lifted ([LIFT_SPREAD]) is lying
+ * still even while it slides or turns on the table. A phone as still as a resting one ([RESTING_SPREAD])
+ * for [RESTING_HOLD_NS] is lying still whatever its orientation (pocket, bag, stand). Handling: a jolt
+ * between two samples starts a span, which ends once the phone has been calm for [HANDLING_QUIET_NS].
  */
 class PostureReducer {
     // Current window.
@@ -61,6 +62,9 @@ class PostureReducer {
     private var sxx = 0.0
     private var syy = 0.0
     private var szz = 0.0
+    private var sxy = 0.0
+    private var sxz = 0.0
+    private var syz = 0.0
 
     // Posture debounce, and windows in a row as still as a resting phone.
     private var restingWindows = 0
@@ -113,6 +117,7 @@ class PostureReducer {
         n++
         sx += x; sy += y; sz += z
         sxx += x.toDouble() * x; syy += y.toDouble() * y; szz += z.toDouble() * z
+        sxy += x.toDouble() * y; sxz += x.toDouble() * z; syz += y.toDouble() * z
         return out ?: emptyList()
     }
 
@@ -142,6 +147,7 @@ class PostureReducer {
         n = 0
         sx = 0.0; sy = 0.0; sz = 0.0
         sxx = 0.0; syy = 0.0; szz = 0.0
+        sxy = 0.0; sxz = 0.0; syz = 0.0
     }
 
     private fun closeWindow(tNs: Long): SensorEvent? {
@@ -152,13 +158,32 @@ class PostureReducer {
         val mx = sx / n
         val my = sy / n
         val mz = sz / n
-        val variance = max(0.0, sxx / n - mx * mx) + max(0.0, syy / n - my * my) + max(0.0, szz / n - mz * mz)
+        val vxx = sxx / n - mx * mx
+        val vyy = syy / n - my * my
+        val vzz = szz / n - mz * mz
+        val variance = max(0.0, vxx) + max(0.0, vyy) + max(0.0, vzz)
         val spread = sqrt(variance)
         val g = sqrt(mx * mx + my * my + mz * mz)
         val flat = g > 0 && kotlin.math.abs(mz) / g >= FLAT_COS
+        val onTable = g > 0 && kotlin.math.abs(mz) / g >= TABLE_COS
+        // Spread along gravity: a lift moves the phone up and down, a slide or a turn on the
+        // table moves it across.
+        val vertical = if (g > 0) {
+            val ux = mx / g
+            val uy = my / g
+            val uz = mz / g
+            val vxy = sxy / n - mx * my
+            val vxz = sxz / n - mx * mz
+            val vyz = syz / n - my * mz
+            sqrt(max(0.0, ux * ux * vxx + uy * uy * vyy + uz * uz * vzz + 2 * (ux * uy * vxy + ux * uz * vxz + uy * uz * vyz)))
+        } else {
+            0.0
+        }
         clearWindow()
         restingWindows = if (spread <= RESTING_SPREAD) restingWindows + 1 else 0
         val cls = when {
+            // Slid or turned on the table (Task 14 device run, D2): still flat, not lifted.
+            onTable && vertical < LIFT_SPREAD -> PostureValue.LYING_STILL
             spread >= MOVING_SPREAD -> PostureValue.MOVING
             flat && spread <= STILL_SPREAD -> PostureValue.LYING_STILL
             // Upright but resting (a pocket, a bag, a stand): no hand is that still for that long.
@@ -199,8 +224,12 @@ class PostureReducer {
          */
         const val RESTING_SPREAD = 0.03
 
-        /** That still for 3 s (six windows) is resting, not held: a hand never stays that still that long. */
-        const val RESTING_WINDOWS = 6
+        /**
+         * That still for 8 s (16 windows) is resting, not held: a hand never stays that still that long.
+         * 3 s was too short: a very steady hand while reclined held it for longer (Task 14 device run, D3).
+         * The flat rule keeps its 1 s ([POSTURE_WINDOWS]).
+         */
+        const val RESTING_WINDOWS = 16
 
         /** [RESTING_WINDOWS] in time. */
         const val RESTING_HOLD_NS = RESTING_WINDOWS * WINDOW_NS
@@ -210,6 +239,19 @@ class PostureReducer {
 
         /** Gravity within 15° of the screen's axis (cos 15°): flat, face up or face down. */
         const val FLAT_COS = 0.966
+
+        /**
+         * Gravity within 10° of the screen's axis (cos 10°): on the table whatever moves it across, until
+         * it is tilted further or lifted (Task 14 device run, D2). A hand holding the phone to look at it
+         * tilts it more than that.
+         */
+        const val TABLE_COS = 0.985
+
+        /**
+         * Spread (m/s²) along gravity of a lift: the hand moves the phone up and down. A slide or a turn on
+         * the table moves it across and leaves only rattle (well under this) along gravity.
+         */
+        const val LIFT_SPREAD = 0.3
 
         /** A sample-to-sample jump (m/s²) of a tap, rub or grip change; a hand's tremor stays under 0.5. */
         const val HANDLING_START_JOLT = 1.5f

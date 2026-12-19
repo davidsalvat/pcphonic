@@ -105,7 +105,8 @@ write any of that. Console text is English (developer tool); numbers are fine he
    de-esser/compressor/limiter reduction, short-term output loudness, processing p99/max, wake-up
    p99, and per-second counts of bypassed, short, late, concealed, gap resets, restarts, ring
    full, saturated, plus `voice_delay_us`, the active profile `voice_profile`, and per-second counts of
-   phone sensor events `voice_events` and non-finite input samples `voice_non_finite`; empty cells with
+   phone sensor events `voice_events`, non-finite input samples `voice_non_finite`, and the speech level of
+   the last second `voice_speech_rms_dbfs` (also on the console line); empty cells with
    `--voice off`) and `.json` (config +
    transport + summary + `voice`: starting profile, less delay, delay, worst timings and counters,
    and under `--voice auto` the last 16 automatic switches with time, from, to and reason; `null`

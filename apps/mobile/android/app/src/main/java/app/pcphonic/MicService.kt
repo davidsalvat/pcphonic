@@ -12,6 +12,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.media.AudioManager
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Handler
@@ -140,7 +141,9 @@ class MicService : Service() {
                 }
                 val interfaces = NetWatcher.interfaces()
                 netWatcher?.seed(interfaces)
-                Engine.StartInput(IdentityStore.load(app), pc, interfaces)
+                val unprocessed = app.getSystemService(AudioManager::class.java)
+                    ?.getProperty(AudioManager.PROPERTY_SUPPORT_AUDIO_SOURCE_UNPROCESSED)
+                Engine.StartInput(IdentityStore.load(app), pc, interfaces, unprocessed)
             },
         ) { error ->
             if (error == null) return@start

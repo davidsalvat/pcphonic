@@ -71,7 +71,13 @@ object Engine {
     }
 
     /** What [start] needs, read on the engine thread (Keystore and file reads are slow). */
-    class StartInput(val identity: Identity?, val pc: TrustedPc?, val interfaces: List<NetInterface>)
+    /** [unprocessedProperty]: `AudioManager.PROPERTY_SUPPORT_AUDIO_SOURCE_UNPROCESSED`, for the default source. */
+    class StartInput(
+        val identity: Identity?,
+        val pc: TrustedPc?,
+        val interfaces: List<NetInterface>,
+        val unprocessedProperty: String?,
+    )
 
     private val worker: ExecutorService =
         Executors.newSingleThreadExecutor { r -> Thread(r, "pcphonic-engine") }
@@ -83,9 +89,12 @@ object Engine {
     var phase: Phase = Phase.Idle
         private set
 
-    /** Microphone processing for the next start (developer menu). */
+    /**
+     * Microphone processing for the next start, as the developer menu chose it; null: the default
+     * for this phone, [presetFor].
+     */
     @Volatile
-    var inputPreset: InputPreset = InputPreset.VOICE_COMMUNICATION
+    var inputPreset: InputPreset? = null
 
     /** Transport for the next start (developer menu; `UdpLegacy` only for the A/B comparison). */
     @Volatile
@@ -107,12 +116,13 @@ object Engine {
     fun start(input: () -> StartInput, onDone: (StartError?) -> Unit) {
         val request = requests.incrementAndGet()
         phase = Phase.Starting
-        val preset = inputPreset
+        val chosen = inputPreset
         val transport = devTransport
         val congestion = devCongestion
         worker.execute {
             val error = try {
                 val inp = input()
+                val preset = presetFor(chosen, inp.unprocessedProperty)
                 val identity = inp.identity
                 val pc = inp.pc
                 if (transport == DevTransport.QUIC && pc == null) {
@@ -242,3 +252,10 @@ internal fun startErrorFor(t: Throwable): Engine.StartError? = when (t) {
  */
 internal fun rawSourceFor(unprocessedProperty: String?): InputPreset =
     if (unprocessedProperty == "true") InputPreset.UNPROCESSED else InputPreset.VOICE_RECOGNITION
+
+/**
+ * The source a start uses: the developer menu's choice, else the raw source ([rawSourceFor]), which
+ * the listening test of device run 2 ranked first, quiet room and noisy room (spec §8 3b.4).
+ */
+internal fun presetFor(chosen: InputPreset?, unprocessedProperty: String?): InputPreset =
+    chosen ?: rawSourceFor(unprocessedProperty)

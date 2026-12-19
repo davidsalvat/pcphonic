@@ -1021,6 +1021,7 @@ fn voice_snapshot(v: &VoiceStats, prev: &mut VoiceCounters) -> VoiceSnapshot {
         profile: v.profile(),
         events: now.events - prev.events,
         non_finite: now.non_finite - prev.non_finite,
+        speech_rms_dbfs: load_f32(&v.speech_rms_dbfs_1s),
     };
     *prev = now;
     snap

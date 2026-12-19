@@ -326,3 +326,61 @@ fn recorded_clips() {
         assert!(pause >= 0.9, "{name}: pause blocks {pause}");
     }
 }
+
+/// Frames of `voice`'s voiced blocks (after settling) where the clean mix's output for `voice`
+/// plus `noise` at `snr_db` falls more than 10 dB below its output for `voice` alone, as a
+/// fraction, and how many separate bursts they make.
+fn speech_dips(voice: &Voice, noise: &[f32], snr_db: f32) -> (f32, usize) {
+    let s = &voice.samples;
+    let x = mix_snr(s, noise, snr_db);
+    let (clean, _) = run(&mut clean_mix(), s);
+    let (noisy, _) = run(&mut clean_mix(), &x);
+    let per_block = BLOCK / FRAME;
+    let (mut frames, mut dips, mut runs, mut in_run) = (0usize, 0usize, 0usize, false);
+    for (b, label) in voice.voiced.iter().enumerate() {
+        if *label != Some(true) || b * BLOCK < SETTLE {
+            in_run = false;
+            continue;
+        }
+        for f in 0..per_block {
+            let at = b * BLOCK + f * FRAME + DELAY;
+            if at + FRAME > noisy.len() {
+                break;
+            }
+            frames += 1;
+            let down = 10.0
+                * (mean_square(&clean[at..at + FRAME])
+                    / mean_square(&noisy[at..at + FRAME]).max(1e-30))
+                .log10();
+            if down > 10.0 {
+                dips += 1;
+                runs += usize::from(!in_run);
+                in_run = true;
+            } else {
+                in_run = false;
+            }
+        }
+    }
+    (dips as f32 / frames.max(1) as f32, runs)
+}
+
+/// Device run 2: in a noisy room the chain chopped words (a choppy voice), because RNNoise gates
+/// parts of them at a low signal-to-noise ratio. On the synthetic voice in pink noise at 0 dB
+/// SNR, the voiced frames more than 10 dB below the same voice denoised without noise, mean
+/// over [`SEEDS`]: 2.25 % (33 bursts) without the speech level of §5 step 4, 1.07 % (21) with
+/// it (x86-64 dev PC, 2026-12-19). The bound is the measured value + 0.5 points.
+#[test]
+fn words_stay_whole_at_low_snr() {
+    let (mut total, mut runs) = (0.0f32, 0usize);
+    for seed in SEEDS {
+        let mut voice = synth_voice(12.0, seed);
+        scale_rms_dbfs(&mut voice.samples, -25.0);
+        let noise = pink(voice.samples.len(), 100 + seed);
+        let (dips, r) = speech_dips(&voice, &noise, 0.0);
+        total += dips;
+        runs += r;
+    }
+    let mean = 100.0 * total / SEEDS.len() as f32;
+    println!("pink at 0 dB SNR: {mean:.2} % of voiced frames > 10 dB down, {runs} bursts");
+    assert!(mean <= 1.6, "{mean:.2} % of voiced frames gated");
+}
