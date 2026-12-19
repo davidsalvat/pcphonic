@@ -34,4 +34,18 @@ describe("contrast", () => {
     expect(ratio(token("on-accent"), token("accent"))).toBeGreaterThanOrEqual(4.5);
     expect(ratio(token("on-ok"), token("ok"))).toBeGreaterThanOrEqual(4.5);
   });
+
+  it("mic_icon_reads_on_every_fill", () => {
+    // MicButton: resting (--bg-raised; --text live, --text-2 without a phone), the voice's
+    // green fill (--on-ok) and muted orange (--on-accent). Icons need 3:1.
+    const pairs: [string, string][] = [
+      ["text", "bg-raised"],
+      ["text-2", "bg-raised"],
+      ["on-ok", "ok"],
+      ["on-accent", "accent"],
+    ];
+    for (const [fg, bg] of pairs) {
+      expect(ratio(token(fg), token(bg)), `--${fg} on --${bg}`).toBeGreaterThanOrEqual(3);
+    }
+  });
 });
