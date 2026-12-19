@@ -15,6 +15,7 @@
 #![cfg_attr(not(test), allow(dead_code))]
 
 pub mod action;
+mod keys;
 pub mod mask;
 pub mod scancode;
 mod seq;
