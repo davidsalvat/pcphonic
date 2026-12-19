@@ -8,7 +8,7 @@
   },
   "hint": {
     "noNetwork": "Conecta el ordenador a tu wifi para ver el código.",
-    "firewallMaybe": "Puede que Windows esté bloqueando PCphonic. Marca tu wifi como red privada.",
+    "firewallMaybe": "¿Has escaneado el código y no conecta? Puede que Windows esté bloqueando PCphonic. Marca tu wifi como red privada.",
     "noPhoneYet": "Abre PCphonic en tu móvil."
   },
   "position": {

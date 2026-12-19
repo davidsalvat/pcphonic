@@ -8,7 +8,7 @@
   },
   "hint": {
     "noNetwork": "Connect your computer to your wifi to see the code.",
-    "firewallMaybe": "Windows may be blocking PCphonic. Set your wifi as a private network.",
+    "firewallMaybe": "Scanned the code and it won't connect? Windows may be blocking PCphonic. Mark your wifi as a private network.",
     "noPhoneYet": "Open PCphonic on your phone."
   },
   "position": {

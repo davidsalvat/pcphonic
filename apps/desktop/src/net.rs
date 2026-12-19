@@ -219,8 +219,10 @@ enum HintStep {
 
 /// Whether a phone is expected to reach the PC now: only while a pairing code is on screen. A
 /// phone paired earlier stays silent until the user presses "Empezar", so an idle one cannot be
-/// told from a blocked one: the PC does not guess (the phone reports its own trouble).
-fn phone_expected(pairing_open: bool, _trusted_phones: usize) -> bool {
+/// told from a blocked one: the PC does not guess (the phone reports its own trouble). Even
+/// with a code on screen the user may still be installing the phone app, so the hint's copy
+/// asks first ("¿Has escaneado el código y no conecta?…").
+fn phone_expected(pairing_open: bool) -> bool {
     pairing_open
 }
 
@@ -562,8 +564,7 @@ impl Control {
         if self.probed.load(Ordering::Relaxed) {
             self.phone_heard();
         }
-        let trusted = self.trust.with_list(|l| l.phones().len());
-        let expected = phone_expected(self.pairing_open, trusted);
+        let expected = phone_expected(self.pairing_open);
         if self.firewall.tick(expected, Instant::now()) == Some(HintStep::Say) {
             self.view.say(Hint::FirewallMaybe);
         }
@@ -786,15 +787,14 @@ mod tests {
         let t = Instant::now();
         let mut h = FirewallHint::new(t);
         for s in 0..=60 {
-            let said = h.tick(phone_expected(false, 2), t + Duration::from_secs(s));
-            assert_eq!(said, None, "trusted phones, no code, {s} s");
+            let said = h.tick(phone_expected(false), t + Duration::from_secs(s));
+            assert_eq!(said, None, "no code on screen, {s} s");
         }
         let mut h = FirewallHint::new(t);
         assert_eq!(
-            h.tick(phone_expected(true, 2), t + Duration::from_secs(30)),
+            h.tick(phone_expected(true), t + Duration::from_secs(30)),
             Some(HintStep::Say)
         );
-        assert!(phone_expected(true, 0));
     }
 
     /// Task 14 device run: the hint stayed on screen after the phone paired (it was said while

@@ -73,6 +73,19 @@ describe("i18n", () => {
     }
   });
 
+  it("firewall_hint_asks_first", () => {
+    // Shown under the code after 30 s: a first-time user may still be installing the phone app,
+    // so it only applies once the code was scanned.
+    expect((es as Tree).hint).toMatchObject({
+      firewallMaybe:
+        "¿Has escaneado el código y no conecta? Puede que Windows esté bloqueando PCphonic. Marca tu wifi como red privada.",
+    });
+    expect((en as Tree).hint).toMatchObject({
+      firewallMaybe:
+        "Scanned the code and it won't connect? Windows may be blocking PCphonic. Mark your wifi as a private network.",
+    });
+  });
+
   it("the_required_strings_exist", async () => {
     const { t } = await import("./i18n");
     expect(t("app.name")).toBe("PCphonic");
