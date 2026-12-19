@@ -1,4 +1,7 @@
 /target
+# Measurements, including listening-test recordings of the user's voice, wherever a tool
+# ran from (personal data: never committed).
+**/target/measurements/
 **/node_modules
 **/dist
 *.apk

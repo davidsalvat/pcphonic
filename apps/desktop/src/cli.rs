@@ -52,10 +52,14 @@ pub enum Command {
     #[command(hide = true)]
     Soak(SoakArgs),
     /// Listening test: record takes from "CABLE Output" and prepare them for blind listening.
-    /// Never plays anything: it writes WAV files under target/measurements/listening, which you
-    /// open on your own device.
+    /// Never plays anything: it writes WAV files under the repository's
+    /// target/measurements/listening, which you open on your own device.
     #[command(hide = true)]
     Listen {
+        /// Folder for the takes instead of <repository>/target/measurements/listening. Keep it
+        /// out of any git repository: the takes are your voice.
+        #[arg(long, global = true)]
+        dir: Option<PathBuf>,
         #[command(subcommand)]
         action: ListenCommand,
     },
@@ -63,12 +67,13 @@ pub enum Command {
 
 #[derive(Debug, Subcommand)]
 pub enum ListenCommand {
-    /// Record "CABLE Output" into target/measurements/listening/<label>.wav (16-bit mono 48 kHz).
-    /// Start `run` in another terminal first.
+    /// Record "CABLE Output" into <folder>/<label>.wav (16-bit mono 48 kHz). Start `run` in
+    /// another terminal first. Ctrl+C keeps what was recorded as <label>-partial.wav.
     Record(ListenRecordArgs),
-    /// Match every recording to -18 LUFS (peaks at most -1 dBFS) and write shuffled copies
-    /// A.wav, B.wav... with key.json saying which is which, in the same folder.
-    Prepare,
+    /// Match every take to the same loudness (-18 LUFS unless peaks forbid it; peaks at most
+    /// -1 dBFS) and length, and write shuffled copies blind/A.wav, blind/B.wav... and
+    /// key/key.json saying which is which.
+    Prepare(ListenPrepareArgs),
 }
 
 #[derive(Debug, Args)]
@@ -79,6 +84,13 @@ pub struct ListenRecordArgs {
     /// Name of the take (2 to 40 letters, digits, `-` or `_`), e.g. `quiet-unp-on`.
     #[arg(long)]
     pub label: String,
+}
+
+#[derive(Debug, Args)]
+pub struct ListenPrepareArgs {
+    /// Also use takes cut short with Ctrl+C (<label>-partial.wav).
+    #[arg(long)]
+    pub include_partial: bool,
 }
 
 #[derive(Debug, Args)]
@@ -649,6 +661,7 @@ mod tests {
     fn listen_commands_parse_and_are_hidden() {
         use clap::CommandFactory as _;
         let Command::Listen {
+            dir: None,
             action: ListenCommand::Record(r),
         } = parse(&[
             "listen",
@@ -664,12 +677,31 @@ mod tests {
             panic!("listen record expected")
         };
         assert_eq!((r.seconds, r.label.as_str()), (35, "quiet-unp-on"));
-        assert!(matches!(
-            parse(&["listen", "prepare"]).unwrap().command,
-            Command::Listen {
-                action: ListenCommand::Prepare
-            }
-        ));
+        let Command::Listen {
+            dir: None,
+            action: ListenCommand::Prepare(p),
+        } = parse(&["listen", "prepare"]).unwrap().command
+        else {
+            panic!("listen prepare expected")
+        };
+        assert!(!p.include_partial);
+        let Command::Listen {
+            dir: Some(d),
+            action: ListenCommand::Prepare(p),
+        } = parse(&[
+            "listen",
+            "prepare",
+            "--include-partial",
+            "--dir",
+            "elsewhere",
+        ])
+        .unwrap()
+        .command
+        else {
+            panic!("listen prepare expected")
+        };
+        assert!(p.include_partial);
+        assert_eq!(d, PathBuf::from("elsewhere"));
         assert!(parse(&["listen", "record", "--label", "x1"]).is_err());
         assert!(parse(&["listen", "record", "--seconds", "30"]).is_err());
         assert!(parse(&["listen", "record", "--seconds", "0", "--label", "x1"]).is_err());

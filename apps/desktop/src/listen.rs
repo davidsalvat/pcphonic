@@ -1,18 +1,27 @@
 //! Hidden `pcphonic-desktop listen`: the listening-test tools (spec phase 3 §8 3b.5).
 //!
 //! - `listen record --seconds <s> --label <text>` records "CABLE Output" (whatever `run` plays
-//!   into VB-CABLE) into `target/measurements/listening/<label>.wav`, 16-bit mono 48 kHz. The
-//!   label is only a file name: any other folder is refused.
-//! - `listen prepare` matches every recording in that folder to −18 LUFS integrated (peaks never
-//!   above −1 dBFS), and writes shuffled copies `A.wav`, `B.wav`… plus `key.json` saying which
-//!   letter is which take, in the same folder.
+//!   into VB-CABLE) into `<folder>/<label>.wav`, 16-bit mono 48 kHz. The label is only a file
+//!   name: any other folder is refused. A take stopped early with Ctrl+C is kept as
+//!   `<label>-partial.wav`.
+//! - `listen prepare` trims every take to the shortest one, brings them all to the same
+//!   integrated loudness (−18 LUFS, or lower if one take's peaks would pass −1 dBFS), and writes
+//!   shuffled copies `blind/A.wav`, `blind/B.wav`… plus `key/key.json` saying which letter is
+//!   which take.
+//!
+//! The folder is `<repository>/target/measurements/listening`, found from the workspace root
+//! (never from the current folder alone, so it is always under the git-ignored `target/`), or
+//! the hidden `--dir`.
 //!
 //! Nothing is ever played (spec ruling "no physical speakers"): the only device opened is the
 //! VB-CABLE recording endpoint, and the user opens the letter files on their own device.
 //! The recordings are the user's voice, which is personal data (spec ruling "personal data"):
-//! they stay in the git-ignored `target/measurements/listening`, and only file names (never full
-//! paths, which hold the Windows user name) are printed. Nothing about them is logged.
+//! only file names and the folder relative to the repository are printed (never full paths,
+//! which hold the Windows user name), and nothing about them is logged. Every file is written
+//! to a temporary file first and then linked to a name that does not exist yet, so a take is
+//! never overwritten and a crash never leaves a half-written one.
 
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -24,24 +33,35 @@ use cpal::traits::StreamTrait as _;
 use pcphonic_proto::wire::SAMPLE_RATE;
 use rtrb::RingBuffer;
 
-use crate::cli::{ListenCommand, ListenRecordArgs};
+use crate::cli::{ListenCommand, ListenPrepareArgs, ListenRecordArgs};
 use crate::devices::{self, Direction};
 use crate::health::StreamHealth;
 use crate::measure::{self, Block, Recorder};
 use crate::paths;
 use crate::voice_file;
 
-/// Where takes and blind copies live: under the git-ignored `target/`, relative to the folder
-/// the command runs in (the repository root).
+/// The listening folder, relative to the workspace root (under the git-ignored `target/`).
 pub const LISTENING_DIR: &str = "target/measurements/listening";
-/// The level every take is matched to (spec §8 3b.5).
+/// The letter copies, inside the listening folder.
+const BLIND_DIR: &str = "blind";
+/// The key, inside the listening folder.
+const KEY_DIR: &str = "key";
+/// Which letter is which take.
+const KEY_FILE: &str = "key.json";
+/// Marks a take stopped early with Ctrl+C.
+const PARTIAL_SUFFIX: &str = "-partial";
+/// The level every take is matched to (spec §8 3b.5), unless peaks force a lower common level.
 pub const TARGET_LUFS: f64 = -18.0;
 /// No sample of a prepared copy goes above this.
 pub const CEILING_DBFS: f64 = -1.0;
 /// One letter per take, A to Z.
 const MAX_TAKES: usize = 26;
-/// Which letter is which take.
-const KEY_FILE: &str = "key.json";
+/// The longest take `record` makes, and the longest `prepare` reads.
+const MAX_TAKE_SECONDS: u32 = 600;
+/// The largest take file `prepare` reads: 600 s of 16-bit mono 48 kHz is 57.6 MB.
+const MAX_TAKE_BYTES: u64 = 60 * 1024 * 1024;
+/// Fade-out at the end of a trimmed copy (10 ms), so the cut does not click.
+const FADE_SAMPLES: usize = SAMPLE_RATE as usize / 100;
 /// Label length: two characters at least, so a take never looks like a letter copy.
 const LABEL_LEN: std::ops::RangeInclusive<usize> = 2..=40;
 /// File names Windows reserves for devices (`nul.wav` is the null device, not a file).
@@ -57,21 +77,65 @@ const NO_INPUT_TIMEOUT: Duration = Duration::from_secs(3);
 /// A take whose peak stays below this (−80 dBFS) is reported as silent.
 const SILENT_PEAK: f32 = 1e-4;
 
-/// Runs `listen record` or `listen prepare`.
-pub fn run(action: &ListenCommand, stop: &Arc<AtomicBool>) -> anyhow::Result<()> {
-    let dir = Path::new(LISTENING_DIR);
+/// Where the takes are, and how to name that folder in messages (never a full path).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Folder {
+    pub path: PathBuf,
+    pub shown: String,
+}
+
+/// Runs `listen record` or `listen prepare` in `dir` (or the repository's listening folder).
+pub fn run(
+    dir: Option<&Path>,
+    action: &ListenCommand,
+    stop: &Arc<AtomicBool>,
+) -> anyhow::Result<()> {
+    let cwd = std::env::current_dir().context("cannot read the current folder")?;
+    let exe = std::env::current_exe().ok();
+    let folder = folder(dir, &cwd, exe.as_deref())?;
     match action {
-        ListenCommand::Record(args) => record(args, dir, stop),
-        ListenCommand::Prepare => {
+        ListenCommand::Record(args) => record(args, &folder, stop),
+        ListenCommand::Prepare(args) => {
             let seed = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map_or(0, |d| d.as_nanos() as u64)
                 ^ u64::from(std::process::id()).rotate_left(32);
-            let prepared = prepare(dir, seed)?;
-            print_prepared(&prepared);
+            let prepared = prepare(&folder.path, seed, args)?;
+            print_prepared(&prepared, &folder);
             Ok(())
         }
     }
+}
+
+/// The nearest folder at or above `start` whose `Cargo.toml` has a `[workspace]` section.
+pub fn workspace_root(start: &Path) -> Option<PathBuf> {
+    start
+        .ancestors()
+        .find(|d| {
+            std::fs::read_to_string(d.join("Cargo.toml"))
+                .is_ok_and(|s| s.lines().any(|l| l.trim() == "[workspace]"))
+        })
+        .map(Path::to_path_buf)
+}
+
+/// The listening folder: `dir` when given, otherwise `<workspace root>/target/measurements/
+/// listening`, the root found from `cwd` or else from the executable (which `cargo` builds under
+/// the root's `target/`). Never a folder relative to `cwd` alone, which could fall outside the
+/// git-ignored `target/`.
+pub fn folder(dir: Option<&Path>, cwd: &Path, exe: Option<&Path>) -> anyhow::Result<Folder> {
+    if let Some(d) = dir {
+        return Ok(Folder {
+            path: d.to_path_buf(),
+            shown: "the folder given with --dir".to_owned(),
+        });
+    }
+    let root = workspace_root(cwd)
+        .or_else(|| exe.and_then(workspace_root))
+        .context("cannot find the PCphonic repository: run this from inside it, or give --dir")?;
+    Ok(Folder {
+        path: root.join(LISTENING_DIR),
+        shown: LISTENING_DIR.to_owned(),
+    })
 }
 
 /// Integrated loudness (BS.1770, gated) of 48 kHz mono `x`, LUFS; `None` for silence or audio
@@ -84,6 +148,15 @@ fn integrated_lufs(x: &[f32]) -> Option<f64> {
 
 fn peak(x: &[f32]) -> f32 {
     x.iter().fold(0.0, |m, v| m.max(v.abs()))
+}
+
+/// The loudest `x` can be brought to, at most `target_lufs`, with no sample above
+/// [`CEILING_DBFS`]; `None` for silence.
+fn reachable_lufs(x: &[f32], target_lufs: f64) -> Option<f64> {
+    let p = peak(x);
+    let lufs = integrated_lufs(x).filter(|_| p > 0.0)?;
+    let headroom_db = CEILING_DBFS - 20.0 * f64::from(p).log10();
+    Some(target_lufs.min(lufs + headroom_db))
 }
 
 /// Scales `x` to `target_lufs` integrated and returns the gain applied, dB. The gain is lowered
@@ -139,25 +212,78 @@ fn valid_label(label: &str) -> bool {
         && !RESERVED.contains(&label.to_ascii_lowercase().as_str())
 }
 
+fn is_partial(stem: &str) -> bool {
+    stem.to_ascii_lowercase().ends_with(PARTIAL_SUFFIX)
+}
+
 /// `<dir>/<label>.wav`, or an error for any label that is not a plain take name (so nothing is
-/// ever written outside `dir`).
+/// ever written outside `dir`). Labels ending in `-partial` are kept for takes cut short.
 pub fn recording_path(dir: &Path, label: &str) -> anyhow::Result<PathBuf> {
     if !valid_label(label) {
         bail!(
             "the label must be 2 to 40 letters, digits, `-` or `_` (for example quiet-unp-on); \
-             recordings always go in {LISTENING_DIR}"
+             recordings always go in the listening folder"
         );
+    }
+    if is_partial(label) {
+        bail!("labels ending in {PARTIAL_SUFFIX} are kept for takes stopped early");
     }
     Ok(dir.join(format!("{label}.wav")))
 }
 
+/// Writes `bytes` to `path`, which must not exist yet: first to a temporary file in the same
+/// folder (created new, flushed to disk), then hard-linked to `path`, which fails rather than
+/// replace an existing file. A crash leaves at most the temporary file, never a half-written
+/// `path`. `rename` is not used because on Windows it replaces an existing file.
+pub fn write_new(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
+    let name = paths::file_name(path);
+    let dir = path
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    std::fs::create_dir_all(dir).with_context(|| format!("cannot create the folder for {name}"))?;
+    let tmp = dir.join(format!(".{name}.{}.tmp", std::process::id()));
+    let result = (|| -> std::io::Result<()> {
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        drop(f);
+        match std::fs::hard_link(&tmp, path) {
+            Err(e) if e.kind() == std::io::ErrorKind::Unsupported && !path.exists() => {
+                // A drive without hard links (FAT, exFAT): rename after a last check.
+                std::fs::rename(&tmp, path)
+            }
+            other => other,
+        }
+    })();
+    let _ = std::fs::remove_file(&tmp);
+    match result {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            bail!("{name} already exists: nothing was overwritten")
+        }
+        Err(e) => Err(e).with_context(|| format!("cannot write {name}")),
+    }
+}
+
 /// `listen record`: "CABLE Output" for `args.seconds` (or until Ctrl+C) into
-/// `<dir>/<label>.wav`. An existing take is never overwritten.
-fn record(args: &ListenRecordArgs, dir: &Path, stop: &Arc<AtomicBool>) -> anyhow::Result<()> {
-    let path = recording_path(dir, &args.label)?;
-    let name = paths::file_name(&path);
-    if path.exists() {
-        bail!("{name} already exists: choose another label, or delete it first");
+/// `<folder>/<label>.wav`, or `<label>-partial.wav` when stopped early. An existing take is
+/// never overwritten.
+fn record(args: &ListenRecordArgs, folder: &Folder, stop: &Arc<AtomicBool>) -> anyhow::Result<()> {
+    let path = recording_path(&folder.path, &args.label)?;
+    let partial = folder
+        .path
+        .join(format!("{}{PARTIAL_SUFFIX}.wav", args.label));
+    for p in [&path, &partial] {
+        if p.exists() {
+            bail!(
+                "{} already exists: choose another label, or delete it first",
+                paths::file_name(p)
+            );
+        }
     }
     // Only the VB-CABLE recording endpoint is opened: nothing is played anywhere.
     let host = cpal::default_host();
@@ -182,11 +308,14 @@ fn record(args: &ListenRecordArgs, dir: &Path, stop: &Arc<AtomicBool>) -> anyhow
     let stream = measure::build_input(&dev, &cfg, mix.sample_format(), recorder, &health)?;
     stream.play().context("cannot start recording")?;
     println!(
-        "listen: recording \"{cap_name}\" for {} s into {name}. Read the text now; Ctrl+C stops early.",
-        args.seconds
+        "listen: recording \"{cap_name}\" for {} s into {} in {}. Read the text now; Ctrl+C \
+         stops early.",
+        args.seconds,
+        paths::file_name(&path),
+        folder.shown
     );
 
-    let target = args.seconds as usize * SAMPLE_RATE as usize;
+    let target = args.seconds.min(MAX_TAKE_SECONDS) as usize * SAMPLE_RATE as usize;
     let mut take: Vec<f32> = Vec::with_capacity(target);
     let mut last_input = Instant::now();
     let result = loop {
@@ -216,17 +345,26 @@ fn record(args: &ListenRecordArgs, dir: &Path, stop: &Arc<AtomicBool>) -> anyhow
     };
     drop(stream);
     result?;
+    let cut_short = take.len() < target;
     take.truncate(target);
     if take.is_empty() {
         bail!("nothing was recorded");
     }
-    voice_file::write_mono_48k(&path, &take)?;
+    let out = if cut_short { &partial } else { &path };
+    write_new(out, &voice_file::encode_mono_48k(&take)?)?;
     let p = peak(&take);
     println!(
-        "listen: wrote {name}: {:.1} s, peak {:.1} dBFS.",
+        "listen: wrote {}: {:.1} s, peak {:.1} dBFS.",
+        paths::file_name(out),
         take.len() as f64 / f64::from(SAMPLE_RATE),
         20.0 * f64::from(p.max(1e-10)).log10()
     );
+    if cut_short {
+        println!(
+            "listen: stopped early, so the take is marked partial; `listen prepare` skips it \
+             unless you add --include-partial."
+        );
+    }
     if p < SILENT_PEAK {
         println!(
             "listen: the take is silent. Is `run` playing the phone into \"CABLE Input\", with \
@@ -238,34 +376,85 @@ fn record(args: &ListenRecordArgs, dir: &Path, stop: &Arc<AtomicBool>) -> anyhow
 
 /// What `prepare` did to one take.
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
-pub struct Prepared {
-    /// The blind copy, `A.wav`…
+pub struct PreparedFile {
+    /// The blind copy, `A.wav`… in the `blind` folder.
     pub file: String,
-    /// The take it comes from.
+    /// The take it comes from (its file name without `.wav`).
     pub label: String,
-    /// The take's integrated loudness before, LUFS (`None`: silent).
+    /// The trimmed take's integrated loudness before, LUFS (`None`: silent).
     pub loudness_before_lufs: Option<f64>,
     /// Gain applied, dB.
     pub gain_db: f64,
-    /// Lowered so the peak stays at −1 dBFS: the copy is quieter than −18 LUFS.
-    pub peak_limited: bool,
+    /// Its peaks set the common level (below −18 LUFS) for every copy.
+    pub sets_level: bool,
 }
 
-/// `key.json`.
-#[derive(Debug, serde::Serialize)]
-struct Key<'a> {
-    target_lufs: f64,
-    ceiling_dbfs: f64,
-    seed: u64,
-    files: &'a [Prepared],
+/// What `prepare` wrote; also `key.json`.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct Prepared {
+    /// The common integrated loudness of every copy, LUFS.
+    pub level_lufs: f64,
+    pub target_lufs: f64,
+    pub ceiling_dbfs: f64,
+    /// The common length of every copy (the shortest take), samples at 48 kHz.
+    pub length_samples: usize,
+    pub seed: u64,
+    pub files: Vec<PreparedFile>,
 }
 
-/// The takes in `dir`: every `<label>.wav` whose label is valid (so the one-letter blind copies
-/// are not takes), sorted by label.
-fn takes(dir: &Path) -> anyhow::Result<Vec<String>> {
-    let entries = std::fs::read_dir(dir).with_context(|| {
-        format!("{LISTENING_DIR} does not exist yet: record takes with `listen record` first")
-    })?;
+/// Refuses a take file over [`MAX_TAKE_BYTES`] or [`MAX_TAKE_SECONDS`] (checked before it is
+/// decoded).
+fn check_take_size(name: &str, bytes: u64, frames: u64) -> anyhow::Result<()> {
+    if bytes > MAX_TAKE_BYTES {
+        bail!(
+            "{name} is {} MB; takes are at most {} MB",
+            bytes / 1_000_000,
+            MAX_TAKE_BYTES / 1_000_000
+        );
+    }
+    if frames > u64::from(MAX_TAKE_SECONDS) * u64::from(SAMPLE_RATE) {
+        bail!(
+            "{name} is {} s long; takes are at most {MAX_TAKE_SECONDS} s",
+            frames / u64::from(SAMPLE_RATE)
+        );
+    }
+    Ok(())
+}
+
+/// The take's length in samples, after the size, rate and length checks (header only).
+fn take_frames(path: &Path) -> anyhow::Result<usize> {
+    let name = paths::file_name(path);
+    let bytes = std::fs::metadata(path)
+        .with_context(|| format!("cannot read {name}"))?
+        .len();
+    check_take_size(&name, bytes, 0)?;
+    let reader = hound::WavReader::open(path).with_context(|| format!("cannot read {name}"))?;
+    if reader.spec().sample_rate != SAMPLE_RATE {
+        bail!("{name} is not 48 kHz");
+    }
+    let frames = reader.duration();
+    check_take_size(&name, bytes, u64::from(frames))?;
+    Ok(frames as usize)
+}
+
+/// The take, trimmed to `len` samples with a 10 ms fade-out at the cut.
+fn read_trimmed(path: &Path, len: usize) -> anyhow::Result<Vec<f32>> {
+    let mut x = voice_file::read_mono_48k(path)?;
+    x.truncate(len);
+    let fade = FADE_SAMPLES.min(x.len());
+    let start = x.len() - fade;
+    for (i, v) in x[start..].iter_mut().enumerate() {
+        *v *= (fade - i) as f32 / fade as f32;
+    }
+    Ok(x)
+}
+
+/// The takes in `dir`, sorted: every `<label>.wav` whose label is valid (the letter copies live
+/// in `blind/` and are one letter anyway), and `<label>-partial.wav` with `include_partial`.
+fn takes(dir: &Path, include_partial: bool) -> anyhow::Result<Vec<String>> {
+    let entries = std::fs::read_dir(dir).context(
+        "the listening folder does not exist yet: record takes with `listen record` first",
+    )?;
     let mut labels = Vec::new();
     for entry in entries {
         let path = entry.context("cannot list the listening folder")?.path();
@@ -276,6 +465,7 @@ fn takes(dir: &Path) -> anyhow::Result<Vec<String>> {
             && is_wav
             && path.is_file()
             && valid_label(stem)
+            && (include_partial || !is_partial(stem))
         {
             labels.push(stem.to_owned());
         }
@@ -284,81 +474,132 @@ fn takes(dir: &Path) -> anyhow::Result<Vec<String>> {
     Ok(labels)
 }
 
-/// `listen prepare` on `dir`: every take normalised and written as a shuffled letter copy, plus
-/// `key.json`. Old letter copies are removed first, so a smaller set never leaves stale ones.
-/// The takes themselves are only read.
-pub fn prepare(dir: &Path, seed: u64) -> anyhow::Result<Vec<Prepared>> {
-    let labels = takes(dir)?;
+/// Removes `path` if it is there.
+fn remove_if_present(path: &Path) -> anyhow::Result<()> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => {
+            Err(e).with_context(|| format!("cannot remove the old {}", paths::file_name(path)))
+        }
+    }
+}
+
+/// `listen prepare` on `dir`. Every take is trimmed to the shortest one (so file sizes say
+/// nothing), brought to one common loudness (−18 LUFS, or the lowest level a take's peaks
+/// allow, so no copy is louder than another), and written as a shuffled letter copy in
+/// `blind/`, with `key/key.json`. The old key and copies are removed first, so a failed run
+/// never leaves an old key beside new copies. The takes themselves are only read.
+pub fn prepare(dir: &Path, seed: u64, args: &ListenPrepareArgs) -> anyhow::Result<Prepared> {
+    let labels = takes(dir, args.include_partial)?;
     if labels.len() < 2 {
         bail!(
-            "{LISTENING_DIR} has {} take(s); a blind comparison needs at least 2",
+            "the listening folder has {} take(s); a blind comparison needs at least 2",
             labels.len()
         );
     }
     if labels.len() > MAX_TAKES {
         bail!(
-            "{LISTENING_DIR} has {} takes; at most {MAX_TAKES} fit the letters A to Z",
+            "the listening folder has {} takes; at most {MAX_TAKES} fit the letters A to Z",
             labels.len()
         );
     }
-    for c in 'A'..='Z' {
-        let old = dir.join(format!("{c}.wav"));
-        match std::fs::remove_file(&old) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e).with_context(|| format!("cannot remove the old {c}.wav")),
-        }
+    let take_path = |label: &str| dir.join(format!("{label}.wav"));
+    let mut len = usize::MAX;
+    for label in &labels {
+        len = len.min(take_frames(&take_path(label))?);
     }
-    let mut prepared = Vec::with_capacity(labels.len());
-    // One take in memory at a time.
+    if len == 0 {
+        bail!("a take has no audio");
+    }
+
+    remove_if_present(&dir.join(KEY_DIR).join(KEY_FILE))?;
+    let blind = dir.join(BLIND_DIR);
+    for c in 'A'..='Z' {
+        remove_if_present(&blind.join(format!("{c}.wav")))?;
+    }
+
+    // Pass 1: the common level (one take in memory at a time).
+    let mut before = std::collections::HashMap::new();
+    let mut level = TARGET_LUFS;
+    let mut limiting = None;
+    for label in &labels {
+        let x = read_trimmed(&take_path(label), len)?;
+        let reach = reachable_lufs(&x, TARGET_LUFS);
+        if let Some(r) = reach
+            && r < level - 1e-9
+        {
+            level = r;
+            limiting = Some(label.clone());
+        }
+        before.insert(label.clone(), integrated_lufs(&x));
+    }
+    if before.values().all(Option::is_none) {
+        bail!("every take is silent");
+    }
+
+    // Pass 2: the copies, in letter order.
+    let mut files = Vec::with_capacity(labels.len());
     for (letter, label) in shuffle(&labels, seed) {
-        let mut x = voice_file::read_mono_48k(&dir.join(format!("{label}.wav")))?;
-        let before = integrated_lufs(&x);
-        let gain_db = normalise(&mut x, TARGET_LUFS);
+        let mut x = read_trimmed(&take_path(&label), len)?;
+        let gain_db = normalise(&mut x, level);
         let file = format!("{letter}.wav");
-        voice_file::write_mono_48k(&dir.join(&file), &x)?;
-        prepared.push(Prepared {
+        write_new(&blind.join(&file), &voice_file::encode_mono_48k(&x)?)?;
+        files.push(PreparedFile {
             file,
-            label,
-            loudness_before_lufs: before,
+            loudness_before_lufs: before.get(&label).copied().flatten(),
             gain_db,
-            peak_limited: before.is_some_and(|l| gain_db < TARGET_LUFS - l - 0.05),
+            sets_level: limiting.as_deref() == Some(label.as_str()),
+            label,
         });
     }
-    let key = Key {
+    let prepared = Prepared {
+        level_lufs: level,
         target_lufs: TARGET_LUFS,
         ceiling_dbfs: CEILING_DBFS,
+        length_samples: len,
         seed,
-        files: &prepared,
+        files,
     };
-    let json = serde_json::to_vec_pretty(&key).context("cannot encode key.json")?;
-    paths::write_atomic(&dir.join(KEY_FILE), &json)?;
+    let json = serde_json::to_vec_pretty(&prepared).context("cannot encode key.json")?;
+    write_new(&dir.join(KEY_DIR).join(KEY_FILE), &json)?;
     Ok(prepared)
 }
 
 /// The per-take levels in label order (which says nothing about the letters), then where the
 /// files are and how to listen.
-fn print_prepared(prepared: &[Prepared]) {
-    let mut by_label: Vec<&Prepared> = prepared.iter().collect();
+fn print_prepared(prepared: &Prepared, folder: &Folder) {
+    let mut by_label: Vec<&PreparedFile> = prepared.files.iter().collect();
     by_label.sort_by(|a, b| a.label.cmp(&b.label));
     for p in by_label {
         match p.loudness_before_lufs {
             None => println!("listen: {}: silent, left as it is", p.label),
-            Some(l) if p.peak_limited => println!(
-                "listen: {}: {l:.1} LUFS, {:+.1} dB (held back by its peaks: {:.1} dB under the \
-                 target)",
+            Some(l) => println!(
+                "listen: {}: {l:.1} LUFS, {:+.1} dB{}",
                 p.label,
                 p.gain_db,
-                TARGET_LUFS - l - p.gain_db
+                if p.sets_level {
+                    " (its peaks set the common level)"
+                } else {
+                    ""
+                }
             ),
-            Some(l) => println!("listen: {}: {l:.1} LUFS, {:+.1} dB", p.label, p.gain_db),
         }
     }
-    let last = prepared.last().map_or_else(String::new, |p| p.file.clone());
     println!(
-        "listen: wrote A.wav to {last} and {KEY_FILE} in {LISTENING_DIR}. Copy the letter files \
-         to your own phone or headphones, listen and rank them, and only then open {KEY_FILE}. \
-         Nothing was played here."
+        "listen: every copy is {:.1} s long at {:.1} LUFS.",
+        prepared.length_samples as f64 / f64::from(SAMPLE_RATE),
+        prepared.level_lufs
+    );
+    let last = prepared
+        .files
+        .last()
+        .map_or_else(String::new, |p| p.file.clone());
+    println!(
+        "listen: wrote {BLIND_DIR}/A.wav to {BLIND_DIR}/{last} in {}, and the key in \
+         {KEY_DIR}/{KEY_FILE}. Copy the {BLIND_DIR} folder to your own phone or headphones, \
+         listen and rank the letters, and only then open the key. Nothing was played here.",
+        folder.shown
     );
 }
 #[cfg(test)]
@@ -452,42 +693,69 @@ mod tests {
         assert!(shuffle(&[], 1).is_empty());
     }
 
+    fn prep(include_partial: bool) -> ListenPrepareArgs {
+        ListenPrepareArgs { include_partial }
+    }
+
+    fn write_take(dir: &Path, label: &str, x: &[f32]) {
+        write_new(
+            &dir.join(format!("{label}.wav")),
+            &voice_file::encode_mono_48k(x).unwrap(),
+        )
+        .unwrap();
+    }
+
+    fn key(dir: &Path) -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(dir.join(KEY_DIR).join(KEY_FILE)).unwrap()).unwrap()
+    }
+
     #[test]
     fn prepare_writes_blind_copies_and_a_key() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();
-        for (label, level) in [("quiet-on", 0.02f32), ("quiet-off", 0.1), ("fan-on", 0.3)] {
-            voice_file::write_mono_48k(&dir.join(format!("{label}.wav")), &tone(level, 4)).unwrap();
+        // Different lengths: every copy is cut to the shortest (3 s).
+        for (label, level, secs) in [
+            ("quiet-on", 0.02f32, 4),
+            ("quiet-off", 0.1, 3),
+            ("fan-on", 0.3, 5),
+        ] {
+            write_take(dir, label, &tone(level, secs));
         }
-        // A stale copy from an earlier, larger set, and files that are not takes.
-        voice_file::write_mono_48k(&dir.join("E.wav"), &tone(0.1, 1)).unwrap();
+        // A stale copy from an earlier, larger set, a stale key, and files that are not takes.
+        write_new(&dir.join(BLIND_DIR).join("E.wav"), b"old").unwrap();
+        write_new(&dir.join(KEY_DIR).join(KEY_FILE), b"old").unwrap();
         std::fs::write(dir.join("notes.txt"), "x").unwrap();
+        write_take(dir, "cut-partial", &tone(0.1, 1));
         let originals: std::collections::HashMap<String, Vec<u8>> =
             ["quiet-on", "quiet-off", "fan-on"]
                 .iter()
                 .map(|l| {
-                    (
-                        (*l).to_owned(),
-                        std::fs::read(dir.join(format!("{l}.wav"))).unwrap(),
-                    )
+                    let bytes = std::fs::read(dir.join(format!("{l}.wav"))).unwrap();
+                    ((*l).to_owned(), bytes)
                 })
                 .collect();
         for seed in [7, 8] {
-            let prepared = prepare(dir, seed).unwrap();
-            let files: Vec<&str> = prepared.iter().map(|p| p.file.as_str()).collect();
+            let prepared = prepare(dir, seed, &prep(false)).unwrap();
+            let files: Vec<&str> = prepared.files.iter().map(|p| p.file.as_str()).collect();
             assert_eq!(files, ["A.wav", "B.wav", "C.wav"]);
-            assert!(!dir.join("E.wav").exists());
-            for p in &prepared {
-                let x = voice_file::read_mono_48k(&dir.join(&p.file)).unwrap();
+            assert!(!dir.join(BLIND_DIR).join("E.wav").exists());
+            assert_eq!(prepared.length_samples, 3 * RATE);
+            assert!((prepared.level_lufs - TARGET_LUFS).abs() < 1e-9);
+            let mut sizes = std::collections::HashSet::new();
+            for p in &prepared.files {
+                let path = dir.join(BLIND_DIR).join(&p.file);
+                sizes.insert(std::fs::metadata(&path).unwrap().len());
+                let x = voice_file::read_mono_48k(&path).unwrap();
+                assert_eq!(x.len(), 3 * RATE);
                 let l = loudness(&x);
                 assert!((l - TARGET_LUFS).abs() < 0.2, "{}: {l} LUFS", p.label);
-                assert!(!p.peak_limited);
+                assert!(!p.sets_level);
                 // The take itself is untouched.
                 let take = std::fs::read(dir.join(format!("{}.wav", p.label))).unwrap();
                 assert_eq!(take, originals[&p.label]);
             }
-            let key: serde_json::Value =
-                serde_json::from_slice(&std::fs::read(dir.join(KEY_FILE)).unwrap()).unwrap();
+            assert_eq!(sizes.len(), 1, "every copy has the same size");
+            let key = key(dir);
             let mut labels: Vec<&str> = key["files"]
                 .as_array()
                 .unwrap()
@@ -498,21 +766,125 @@ mod tests {
             assert_eq!(labels, ["fan-on", "quiet-off", "quiet-on"]);
             assert_eq!(key["target_lufs"], -18.0);
             assert_eq!(key["seed"], seed);
+            // Nothing but the copies in blind/, nothing but the key in key/.
+            assert_eq!(std::fs::read_dir(dir.join(BLIND_DIR)).unwrap().count(), 3);
+            assert_eq!(std::fs::read_dir(dir.join(KEY_DIR)).unwrap().count(), 1);
+        }
+        let with_partial = prepare(dir, 1, &prep(true)).unwrap();
+        assert_eq!(with_partial.files.len(), 4);
+        assert_eq!(with_partial.length_samples, RATE);
+    }
+
+    #[test]
+    fn a_peaky_take_brings_every_copy_down_to_its_level() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let mut clicks = tone(0.002, 3);
+        for i in (0..clicks.len()).step_by(RATE / 2) {
+            clicks[i] = 0.9;
+        }
+        write_take(dir, "clicks", &clicks);
+        write_take(dir, "plain", &tone(0.1, 3));
+        let prepared = prepare(dir, 3, &prep(false)).unwrap();
+        assert!(
+            prepared.level_lufs < TARGET_LUFS - 1.0,
+            "{}",
+            prepared.level_lufs
+        );
+        let ceiling = 10f32.powf(-1.0 / 20.0);
+        for p in &prepared.files {
+            let x = voice_file::read_mono_48k(&dir.join(BLIND_DIR).join(&p.file)).unwrap();
+            let l = loudness(&x);
+            assert!((l - prepared.level_lufs).abs() < 0.2, "{}: {l}", p.label);
+            assert!(peak(&x) <= ceiling + 1e-4);
+            assert_eq!(p.sets_level, p.label == "clicks");
         }
     }
 
     #[test]
     fn prepare_needs_two_to_twenty_six_takes() {
         let tmp = tempfile::tempdir().unwrap();
-        assert!(prepare(&tmp.path().join("missing"), 1).is_err());
-        voice_file::write_mono_48k(&tmp.path().join("only-one.wav"), &tone(0.1, 1)).unwrap();
-        assert!(prepare(tmp.path(), 1).is_err());
+        assert!(prepare(&tmp.path().join("missing"), 1, &prep(false)).is_err());
+        write_take(tmp.path(), "only-one", &tone(0.1, 1));
+        assert!(prepare(tmp.path(), 1, &prep(false)).is_err());
         for i in 0..26 {
-            voice_file::write_mono_48k(&tmp.path().join(format!("t{i:02}.wav")), &[0.1; 480])
-                .unwrap();
+            write_take(tmp.path(), &format!("t{i:02}"), &[0.1; 480]);
         }
-        assert!(prepare(tmp.path(), 1).is_err(), "27 takes");
-        assert!(!tmp.path().join(KEY_FILE).exists());
+        assert!(prepare(tmp.path(), 1, &prep(false)).is_err(), "27 takes");
+        assert!(!tmp.path().join(KEY_DIR).join(KEY_FILE).exists());
+    }
+
+    #[test]
+    fn prepare_refuses_takes_over_ten_minutes_or_sixty_megabytes() {
+        let max_frames = 600 * RATE as u64;
+        assert!(check_take_size("t.wav", MAX_TAKE_BYTES, max_frames).is_ok());
+        assert!(check_take_size("t.wav", MAX_TAKE_BYTES + 1, 1).is_err());
+        assert!(check_take_size("t.wav", 1_000, max_frames + 1).is_err());
+        // A real file: the header says 601 s (8-bit keeps it small), refused before decoding.
+        let tmp = tempfile::tempdir().unwrap();
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: 48_000,
+            bits_per_sample: 8,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let path = tmp.path().join("long.wav");
+        let mut w = hound::WavWriter::create(&path, spec).unwrap();
+        for _ in 0..601 * RATE {
+            w.write_sample(0i8).unwrap();
+        }
+        w.finalize().unwrap();
+        let err = take_frames(&path).unwrap_err().to_string();
+        assert!(err.contains("601 s"), "{err}");
+        write_take(tmp.path(), "short", &tone(0.1, 1));
+        assert!(prepare(tmp.path(), 1, &prep(false)).is_err());
+    }
+
+    #[test]
+    fn write_new_never_overwrites_and_leaves_no_temporary_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("sub").join("take.wav");
+        write_new(&path, b"first").unwrap();
+        let err = write_new(&path, b"second").unwrap_err().to_string();
+        assert!(err.contains("already exists"), "{err}");
+        assert_eq!(std::fs::read(&path).unwrap(), b"first");
+        let names: Vec<_> = std::fs::read_dir(tmp.path().join("sub"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, ["take.wav"]);
+    }
+
+    #[test]
+    fn listening_folder_is_found_from_a_subdirectory() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("Cargo.toml"), "[workspace]\nmembers = []\n").unwrap();
+        let member = root.join("apps").join("desktop");
+        std::fs::create_dir_all(member.join("src")).unwrap();
+        std::fs::write(member.join("Cargo.toml"), "[package]\nname = \"x\"\n").unwrap();
+        let f = folder(None, &member.join("src"), None).unwrap();
+        assert_eq!(f.path, root.join(LISTENING_DIR));
+        assert_eq!(f.shown, LISTENING_DIR);
+        // Outside any workspace: from the executable, or else an error.
+        let outside = tempfile::tempdir().unwrap();
+        let exe = root
+            .join("target")
+            .join("debug")
+            .join("pcphonic-desktop.exe");
+        let f = folder(None, outside.path(), Some(&exe)).unwrap();
+        assert_eq!(f.path, root.join(LISTENING_DIR));
+        assert!(folder(None, outside.path(), None).is_err());
+        // An explicit folder is used as given, and never printed.
+        let f = folder(Some(outside.path()), &member, None).unwrap();
+        assert_eq!(f.path, outside.path());
+        assert!(!f.shown.contains(&*outside.path().to_string_lossy()));
+        // The real repository, from this crate's folder: the root that ignores target/.
+        let real = folder(None, Path::new(env!("CARGO_MANIFEST_DIR")), None).unwrap();
+        let repo = real.path.ancestors().nth(3).unwrap();
+        let ignore = std::fs::read_to_string(repo.join(".gitignore")).unwrap();
+        assert!(ignore.lines().any(|l| l == "/target"), "{ignore}");
+        assert!(ignore.lines().any(|l| l == "**/target/measurements/"));
     }
 
     #[test]
@@ -534,6 +906,8 @@ mod tests {
             "nul",
             "lpt1",
             "x y",
+            "take-partial",
+            "Take-PARTIAL",
             &"a".repeat(41),
         ] {
             assert!(recording_path(dir, bad).is_err(), "{bad:?} accepted");

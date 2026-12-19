@@ -90,7 +90,7 @@ fn main() -> ExitCode {
         Command::Reset => data_dir(&cli).and_then(|d| reset(&d)),
         Command::VoiceFile(args) => voice_file::run(args),
         Command::Soak(args) => data_dir(&cli).and_then(|d| soak::soak(args, &d, &stop)),
-        Command::Listen { action } => listen::run(action, &stop),
+        Command::Listen { dir, action } => listen::run(dir.as_deref(), action, &stop),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

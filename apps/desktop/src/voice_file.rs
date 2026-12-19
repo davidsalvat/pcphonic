@@ -182,6 +182,28 @@ pub fn write_mono_48k(path: &Path, samples: &[f32]) -> anyhow::Result<()> {
     w.finalize().with_context(|| format!("cannot write {name}"))
 }
 
+/// The bytes of a 16-bit mono 48 kHz WAV of `samples` (rounded and saturated like
+/// [`write_mono_48k`]), for callers that write the file themselves (atomically).
+pub fn encode_mono_48k(samples: &[f32]) -> anyhow::Result<Vec<u8>> {
+    let spec = WavSpec {
+        channels: 1,
+        sample_rate: RATE,
+        bits_per_sample: 16,
+        sample_format: SampleFormat::Int,
+    };
+    let mut bytes = std::io::Cursor::new(Vec::with_capacity(44 + samples.len() * 2));
+    let mut w = WavWriter::new(&mut bytes, spec).context("cannot encode the audio")?;
+    let mut pcm = [0i16; FRAME];
+    for chunk in samples.chunks(FRAME) {
+        to_i16(chunk, &mut pcm);
+        for &s in &pcm[..chunk.len()] {
+            w.write_sample(s).context("cannot encode the audio")?;
+        }
+    }
+    w.finalize().context("cannot encode the audio")?;
+    Ok(bytes.into_inner())
+}
+
 /// The file name alone: a full path under `C:\Users\<name>` would print the Windows user name.
 fn file_name(path: &Path) -> String {
     path.file_name()
