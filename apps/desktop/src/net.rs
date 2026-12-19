@@ -217,9 +217,16 @@ enum HintStep {
     Unsay,
 }
 
-/// The firewall hint's rule: said once, when a phone has been expected (pairing window open, or
-/// phones trusted) for [`FIREWALL_HINT_AFTER`] and nothing from any phone reached the PC in this
-/// run (no pairing, no connection, no discovery probe). Once anything did, it is never said, and
+/// Whether a phone is expected to reach the PC now: only while a pairing code is on screen. A
+/// phone paired earlier stays silent until the user presses "Empezar", so an idle one cannot be
+/// told from a blocked one: the PC does not guess (the phone reports its own trouble).
+fn phone_expected(pairing_open: bool, _trusted_phones: usize) -> bool {
+    pairing_open
+}
+
+/// The firewall hint's rule: said once, when a phone has been expected ([`phone_expected`]) for
+/// [`FIREWALL_HINT_AFTER`] and nothing from any phone reached the PC in this run (no pairing, no
+/// connection, no discovery probe). Once anything did, it is never said, and
 /// taken back if it was (Task 14 device run: it stayed on screen after the phone paired).
 #[derive(Debug)]
 struct FirewallHint {
@@ -555,7 +562,8 @@ impl Control {
         if self.probed.load(Ordering::Relaxed) {
             self.phone_heard();
         }
-        let expected = self.pairing_open || !self.trust.with_list(|l| l.phones().is_empty());
+        let trusted = self.trust.with_list(|l| l.phones().len());
+        let expected = phone_expected(self.pairing_open, trusted);
         if self.firewall.tick(expected, Instant::now()) == Some(HintStep::Say) {
             self.view.say(Hint::FirewallMaybe);
         }
@@ -768,6 +776,25 @@ mod tests {
             h.tick(true, t + Duration::from_secs(91)),
             Some(HintStep::Say)
         );
+    }
+
+    /// Task 15 review: a phone paired in an earlier run only probes after "Empezar", so an idle
+    /// one looks exactly like a blocked one. Trusted phones alone never make the PC expect one:
+    /// only an open pairing window does.
+    #[test]
+    fn firewall_hint_expects_a_phone_only_while_pairing() {
+        let t = Instant::now();
+        let mut h = FirewallHint::new(t);
+        for s in 0..=60 {
+            let said = h.tick(phone_expected(false, 2), t + Duration::from_secs(s));
+            assert_eq!(said, None, "trusted phones, no code, {s} s");
+        }
+        let mut h = FirewallHint::new(t);
+        assert_eq!(
+            h.tick(phone_expected(true, 2), t + Duration::from_secs(30)),
+            Some(HintStep::Say)
+        );
+        assert!(phone_expected(true, 0));
     }
 
     /// Task 14 device run: the hint stayed on screen after the phone paired (it was said while
