@@ -1,6 +1,8 @@
 //! [`Access`]: the persisted state plus the runtime tables, and the registry and grant methods.
 
+use crate::admission::Pending;
 use crate::proof::Outstanding;
+use crate::session::Session;
 use crate::state::{AccessState, DeviceRecord, GrantRecord, STATE_VERSION, SharedApp};
 use crate::{
     AccessError, AdminPublicKey, AppCheck, AppGrants, AppId, AppIdentity, DeviceKey, DisplayName,
@@ -13,6 +15,12 @@ pub(crate) struct Runtime {
     /// At most one per device.
     pub(crate) challenges: Vec<Outstanding>,
     pub(crate) next_challenge: u64,
+    /// Play requests not yet decided, oldest first.
+    pub(crate) pending: Vec<Pending>,
+    pub(crate) next_request: u64,
+    /// Live sessions.
+    pub(crate) sessions: Vec<Session>,
+    pub(crate) next_session: u64,
 }
 
 /// The PC's access model: the one owner of every rule in this crate.
@@ -169,6 +177,7 @@ impl Access {
             return Err(AccessError::UnknownApp);
         }
         self.state.grants.retain(|g| g.app != app);
+        self.drop_pending_for_app(app);
         Ok(())
     }
 

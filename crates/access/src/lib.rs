@@ -10,15 +10,18 @@
 //! how "roles only change on the PC" is kept (§6.4): no message a phone sends can reach them.
 
 mod access;
+mod admission;
 mod app;
 mod device;
 mod error;
 mod proof;
 mod rights;
+mod session;
 mod state;
 pub mod timing;
 
 pub use access::Access;
+pub use admission::{Admitted, PcAnswer, PcNotice, PcPrompt, PlayAsk, PlayStep, RequestId, Sink};
 pub use app::{AppCheck, AppId, AppIdentity};
 pub use device::{AdminPublicKey, DeviceKey, DisplayName, Role};
 pub use error::{AccessError, Refusal};
@@ -27,4 +30,5 @@ pub use proof::{
     PROOF_MESSAGE_LEN, ProofPurpose, proof_message,
 };
 pub use rights::{AppGrants, InputPolicy, InputRights, ViewPolicy};
+pub use session::{Session, SessionId};
 pub use state::{AccessState, DeviceRecord, GrantRecord, Revocation, STATE_VERSION, SharedApp};

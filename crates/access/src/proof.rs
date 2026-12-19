@@ -155,6 +155,12 @@ impl Access {
         self.runtime.challenges.retain(|o| o.device != *device);
     }
 
+    pub(crate) fn drop_challenge(&mut self, device: &DeviceKey, id: ChallengeId) {
+        self.runtime
+            .challenges
+            .retain(|o| !(o.device == *device && o.challenge.id == id));
+    }
+
     /// Checks a signature against the outstanding challenge `(device, id, purpose)`. The challenge
     /// is used up whatever the outcome; a bad signature counts toward the lockout.
     pub(crate) fn verify_proof(
