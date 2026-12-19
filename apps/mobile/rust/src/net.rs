@@ -199,10 +199,10 @@ pub fn diagnose(
 }
 
 /// Takes the PC's `Addresses` message into `c`: they replace the last-known candidates (those
-/// on the tethering link become cable ones). `false`, and nothing changes, for port 0: such a
+/// on the tethering link become cable ones). `false`, and nothing changes, for port 0 or an empty list: such a
 /// message cannot be connected to (Task 1's rule for receivers).
 fn apply_addresses(c: &mut CandidateSet, ifaces: &[Iface], port: u16, addrs: &[IpAddr]) -> bool {
-    if port == 0 {
+    if port == 0 || addrs.is_empty() {
         return false;
     }
     let new: Vec<SocketAddr> = addrs.iter().map(|ip| SocketAddr::new(*ip, port)).collect();
@@ -211,6 +211,16 @@ fn apply_addresses(c: &mut CandidateSet, ifaces: &[Iface], port: u16, addrs: &[I
         c.add(a, source_for(ifaces, a.ip(), Source::LastKnown));
     }
     true
+}
+
+/// Takes a broadcast-probe answer into `c`. `true` only when it is news worth a new connection
+/// attempt: an address that grows the set, or a better source for a known one. An answer that
+/// replaces another probe answer (a flood of forged ones, a full set) is not.
+fn add_probe_answer(c: &mut CandidateSet, ifaces: &[Iface], addr: SocketAddr) -> bool {
+    let known = c.ordered().contains(&addr);
+    let (before, len) = (c.clone(), c.len());
+    c.add(addr, source_for(ifaces, addr.ip(), Source::Probe));
+    *c != before && (known || c.len() > len)
 }
 
 /// A random 64-bit value (probe nonces, backoff seed). `RandomState` keys come from the OS
@@ -636,7 +646,7 @@ impl Supervisor {
                     if self.pc.majors.is_none() {
                         self.pc.majors = Some(majors);
                     }
-                    kick = self.add_candidate(addr, Source::Probe);
+                    kick = add_probe_answer(&mut self.candidates, &self.ifaces, addr);
                 }
                 cmd = self.cmds.recv() => match cmd {
                     None | Some(Cmd::Stop) => return SearchEnd::Stop,
@@ -1222,6 +1232,33 @@ mod tests {
         let before = c.clone();
         assert!(!apply_addresses(&mut c, &[], 0, &[ip("192.168.1.21")]));
         assert_eq!(c, before);
+    }
+
+    #[test]
+    fn empty_addresses_are_ignored() {
+        let mut c = CandidateSet::new();
+        c.add(SocketAddr::new(ip("192.168.1.20"), 5000), Source::LastKnown);
+        let before = c.clone();
+        assert!(!apply_addresses(&mut c, &[], 6000, &[]));
+        assert_eq!(c, before);
+    }
+
+    #[test]
+    fn probe_flood_is_not_news_once_the_set_is_full() {
+        let mut c = CandidateSet::new();
+        let at = |i: u8, p: u16| SocketAddr::new(IpAddr::from([10, 0, 0, i]), p);
+        // A new host is news; the same answer again is not.
+        assert!(add_probe_answer(&mut c, &[], at(1, 1)));
+        assert!(!add_probe_answer(&mut c, &[], at(1, 1)));
+        // The same host on another port replaces its entry: not news.
+        assert!(!add_probe_answer(&mut c, &[], at(1, 2)));
+        for i in 2..=16 {
+            add_probe_answer(&mut c, &[], at(i, 1));
+        }
+        assert_eq!(c.len(), pcphonic_transport::MAX_CANDIDATES);
+        for i in 17..100 {
+            assert!(!add_probe_answer(&mut c, &[], at(i, 1)));
+        }
     }
 
     #[test]
