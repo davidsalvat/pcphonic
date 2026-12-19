@@ -474,6 +474,11 @@ there.
 
 ### 12.1 The user's answers (2026-12-19)
 
+- **D1 — answered: B, the complete product.** Remote play of one window (approach A, G2–G4) and everything around it.
+  In the user's words: everything very dynamic and "pluggable" in a natural way, so that whatever you want to do
+  from one device to another, you can. This makes §18 (any source to any sink, best path chosen automatically) a core
+  principle of the feature, not an extra: screens, game sound, microphone and controllers are all flows that can be
+  routed between any devices of the home where the platform allows it. The order stays G1 (controller) first.
 - **D6 — answered:** start with **one TV, the user's own**, so it can be tested at home; the goal is every TV later.
   The user's TV is an **LG 55SK8100PLA (webOS 4.0)**: TV1 starts there (§14.7); the Android TV app follows.
 - **D8 — answered:** an **administrator phone is enough** to add a TV. The user goes further: after the scan, the
