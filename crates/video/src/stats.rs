@@ -98,6 +98,15 @@ impl ReportBuilder {
         w.decode_time_max_us = w.decode_time_max_us.max(decode_time_us);
     }
 
+    /// Forgets the stream position (after `PushOutcome::Resynced`): highest decoded frame and
+    /// jitter state. The report sequence and the open window go on, so the PC keeps accepting
+    /// reports.
+    pub fn reset_stream(&mut self) {
+        self.highest_decoded = None;
+        self.jitter16 = 0;
+        self.last_transit_us = None;
+    }
+
     /// The first call opens the window; then a report once `REPORT_INTERVAL_US` has passed.
     pub fn poll(&mut self, now_us: u64) -> Option<VideoReport> {
         let Some(start) = self.window_start_us else {
@@ -212,6 +221,23 @@ mod tests {
         let r = b.poll(50_000).expect("report");
         assert_eq!(r.highest_decoded_frame, Some(1));
         assert_eq!(r.decode_time_max_us, 3_000);
+    }
+
+    #[test]
+    fn reset_stream_keeps_the_report_sequence() {
+        let mut b = ReportBuilder::new();
+        b.poll(0);
+        b.on_frame_complete(0, 10_000);
+        b.on_frame_complete(0, 12_000);
+        b.on_decoded(10_000, 1_000);
+        assert_eq!(b.poll(50_000).expect("report").report_seq, 0);
+        b.reset_stream();
+        b.on_decoded(3, 1_000);
+        b.on_frame_complete(0, 30_000);
+        let r = b.poll(100_000).expect("report");
+        assert_eq!(r.report_seq, 1);
+        assert_eq!(r.highest_decoded_frame, Some(3));
+        assert_eq!(r.arrival_jitter_us, 0);
     }
 
     #[test]

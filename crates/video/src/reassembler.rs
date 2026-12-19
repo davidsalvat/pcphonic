@@ -45,7 +45,9 @@ pub enum PushOutcome {
     /// Its header disagrees with the first fragment of the same frame.
     Inconsistent,
     OtherStream,
-    /// A new stream was confirmed: everything held was dropped and this fragment kept.
+    /// A new stream was confirmed (the PC app restarted): everything held was dropped and this
+    /// fragment kept. The caller must also reset what follows the old stream: the decoder, the
+    /// `KeyframeRequester` and `ReportBuilder::reset_stream`.
     Resynced,
 }
 
@@ -374,6 +376,7 @@ impl Reassembler {
         // ones are abandoned (newest frame wins), and frames that never arrived at all (a burst
         // ate every fragment) are counted here, once each, in frame order. A jump of
         // `RESYNC_FRAMES` or more is a new position, not a loss.
+        let mut jumped = self.newest_delivered.is_none();
         if let Some(prev) = self.newest_delivered {
             let gap = frame_distance(id, prev);
             if gap > 0 && gap < i64::from(RESYNC_FRAMES) {
@@ -398,10 +401,8 @@ impl Reassembler {
                     self.closed_clear(prev.wrapping_add(step));
                 }
             } else {
-                self.closed = [0; CLOSED_WORDS];
+                jumped = true;
             }
-        } else {
-            self.closed = [0; CLOSED_WORDS];
         }
         // Any other older incomplete frame is abandoned too.
         let mut older = [0usize; REASSEMBLY_SLOTS];
@@ -413,6 +414,16 @@ impl Reassembler {
             }
         }
         self.abandon(&mut older[..n]);
+        if jumped {
+            // A jump of `RESYNC_FRAMES` or more after a delivered frame is a long blackout:
+            // report it as one loss so the keyframe policy asks for a recovery point.
+            if self.newest_delivered.is_some() {
+                self.event(FrameClose::Lost {
+                    frame_id: id.wrapping_sub(1),
+                });
+            }
+            self.closed = [0; CLOSED_WORDS];
+        }
         self.event(FrameClose::Delivered {
             frame_id: id,
             keyframe,
@@ -425,10 +436,20 @@ impl Reassembler {
 
     /// Closes the given slots as lost, emitting events in frame order.
     fn abandon(&mut self, idx: &mut [usize]) {
-        let slots = &self.slots;
-        idx.sort_unstable_by(|&a, &b| {
-            frame_distance(slots[a].frame_id(), slots[b].frame_id()).cmp(&0)
-        });
+        // Insertion sort on at most 8 entries: serial-number order is not a total order across
+        // the wrap, so no library sort (which may panic on an inconsistent order).
+        for a in 1..idx.len() {
+            let mut b = a;
+            while b > 0
+                && frame_newer(
+                    self.slots[idx[b - 1]].frame_id(),
+                    self.slots[idx[b]].frame_id(),
+                )
+            {
+                idx.swap(b - 1, b);
+                b -= 1;
+            }
+        }
         for &i in idx.iter() {
             self.slots[i].state = State::Closed;
             let frame_id = self.slots[i].frame_id();
@@ -468,6 +489,9 @@ impl Reassembler {
             self.recycle(i);
             return Some(i);
         }
+        // Its `Delivered` already went out, but the decoder will never get it.
+        let frame_id = self.slots[oldest_live].frame_id();
+        self.event(FrameClose::Lost { frame_id });
         self.recycle(oldest_live);
         Some(oldest_live)
     }
@@ -724,9 +748,11 @@ mod tests {
                 delivered(6)
             ]
         );
-        // A jump of RESYNC_FRAMES or more is a new position, not a loss.
-        all(&mut r, &mut f, 6 + RESYNC_FRAMES + 1, FRAME_TIMEOUT_US);
-        assert_eq!(events(&mut r), [delivered(6 + RESYNC_FRAMES + 1)]);
+        // A jump of RESYNC_FRAMES or more (a long blackout) is reported as one loss, so the
+        // keyframe policy still asks for a recovery point.
+        let far = 6 + RESYNC_FRAMES + 1;
+        all(&mut r, &mut f, far, FRAME_TIMEOUT_US);
+        assert_eq!(events(&mut r), [lost(far - 1), delivered(far)]);
     }
 
     #[test]
@@ -751,6 +777,30 @@ mod tests {
         assert!(events(&mut r).is_empty());
         r.tick(100_000);
         assert_eq!(events(&mut r), [FrameClose::Lost { frame_id: 9 }]);
+    }
+
+    #[test]
+    fn dropped_ready_frame_is_reported_lost() {
+        // Nobody takes the ready frames: the ninth new frame drops the oldest ready one, and
+        // the decoder must hear it is missing.
+        let mut f = Fragmenter::new(0);
+        let mut r = Reassembler::new(0);
+        for id in 1..=9u32 {
+            for o in &frags(&mut f, id, 100, false, 10) {
+                push(&mut r, o, 0);
+            }
+        }
+        let ev = events(&mut r);
+        assert_eq!(
+            ev.last(),
+            Some(&FrameClose::Delivered {
+                frame_id: 9,
+                keyframe: false,
+                recovered: 0
+            })
+        );
+        assert!(ev.contains(&FrameClose::Lost { frame_id: 1 }), "{ev:?}");
+        assert_eq!(ready_ids(&mut r), (2..=9).collect::<Vec<_>>());
     }
 
     #[test]

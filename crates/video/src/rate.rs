@@ -6,7 +6,7 @@
 //! Integer arithmetic only, all state in fixed fields, no clock reads.
 
 use crate::fec::{MAX_FEC_PCT, MIN_FEC_PCT};
-use crate::{VideoReport, seq16_newer};
+use crate::{VideoReport, frame_newer, seq16_newer};
 
 pub const MIN_BITRATE_BPS: u32 = 3_000_000;
 pub const MAX_BITRATE_BPS: u32 = 25_000_000;
@@ -19,6 +19,10 @@ pub const SEVERE_DELAY_US: u32 = 30_000;
 pub const DECODE_OVERLOAD_US: u64 = 1_000_000;
 /// A phone silent this long counts as overuse.
 pub const REPORT_TIMEOUT_US: u64 = 500_000;
+/// Frames sent this long ago and still not decoded mean nothing gets through (a silent blackout:
+/// the phone cannot count frames it never saw).
+pub const BLACKOUT_US: u64 = 250_000;
+const SENT_RING: usize = 64;
 /// Least time between two decreases.
 pub const DECREASE_HOLD_US: u64 = 200_000;
 /// Clean time before (and between) increases.
@@ -121,6 +125,10 @@ pub struct RateController {
     /// The latest accepted report measured severe queuing delay: every cut is severe until a
     /// report says otherwise.
     report_severe: bool,
+    /// The last frames sent: `(frame_id, sent_us)`, oldest overwritten.
+    sent: [(u32, u64); SENT_RING],
+    sent_len: usize,
+    sent_next: usize,
 }
 
 impl RateController {
@@ -144,6 +152,9 @@ impl RateController {
             baseline_second: now_us / 1_000_000,
             decode_over_since_us: None,
             report_severe: false,
+            sent: [(0, 0); SENT_RING],
+            sent_len: 0,
+            sent_next: 0,
         }
     }
 
@@ -191,6 +202,7 @@ impl RateController {
 
         // Frames lost and none delivered: the link carries nothing at this rate.
         let mut severe = r.frames_lost > 0 && r.frames_delivered == 0;
+        severe |= self.blackout(r.highest_decoded_frame, now_us);
         let mut overuse = r.frames_lost > 0;
 
         if r.frames_delivered > 0 {
@@ -216,6 +228,21 @@ impl RateController {
         }
     }
 
+    /// One frame handed to the transport.
+    pub fn on_frame_sent(&mut self, frame_id: u32, now_us: u64) {
+        self.see(now_us);
+        self.sent[self.sent_next] = (frame_id, now_us);
+        self.sent_next = (self.sent_next + 1) % SENT_RING;
+        self.sent_len = (self.sent_len + 1).min(SENT_RING);
+    }
+
+    /// True when a frame sent `BLACKOUT_US` ago is still newer than anything decoded.
+    fn blackout(&self, decoded: Option<u32>, now_us: u64) -> bool {
+        self.sent[..self.sent_len].iter().any(|&(id, at)| {
+            decoded.is_none_or(|d| frame_newer(id, d)) && now_us.saturating_sub(at) >= BLACKOUT_US
+        })
+    }
+
     /// Local send-queue depth, sampled just before the new frame is queued.
     pub fn on_queue(&mut self, queued_bytes: u32, now_us: u64) {
         self.see(now_us);
@@ -225,7 +252,8 @@ impl RateController {
         }
     }
 
-    /// The encoder produced a frame too large to fragment.
+    /// The encoder produced a frame too large to fragment. A cut held by `DECREASE_HOLD_US` is
+    /// skipped; the next oversized frame cuts again.
     pub fn on_oversized_frame(&mut self, now_us: u64) {
         self.see(now_us);
         self.overuse(false, now_us);
@@ -718,6 +746,72 @@ mod tests {
         assert_eq!(rate(&mut c, 699_999), 8_500_000);
         assert_eq!(rate(&mut c, 700_000), 7_225_000);
         assert_eq!(rate(&mut c, 900_000), 6_141_250);
+    }
+
+    /// Frames sent every 16 667 µs from `from` (ids from `first`) while reports say the phone
+    /// decoded nothing newer than `decoded` and lost nothing it could see.
+    fn blackout(c: &mut RateController, first: u32, from: u64, to: u64, decoded: Option<u32>) {
+        let mut t = from;
+        let mut id = first;
+        let mut seq = first as u16;
+        while t < to {
+            c.on_frame_sent(id, t);
+            id += 1;
+            if t % 50_000 < 16_667 {
+                let r = VideoReport {
+                    report_seq: seq,
+                    window_us: 50_000,
+                    highest_decoded_frame: decoded,
+                    ..VideoReport::default()
+                };
+                c.on_report(&r, t);
+                seq += 1;
+            }
+            t += 16_667;
+        }
+    }
+
+    #[test]
+    fn silent_total_loss_is_severe() {
+        // Every fragment vanishes: reports keep coming but nothing new is decoded.
+        let mut c = RateController::new(0);
+        blackout(&mut c, 10, 0, 240_000, Some(9));
+        assert_eq!(c.bitrate_bps(), 10_000_000);
+        blackout(&mut c, 30, 260_000, 300_000, Some(9));
+        assert_eq!(c.bitrate_bps(), 7_000_000);
+    }
+
+    #[test]
+    fn decoding_lag_or_a_still_window_is_not_loss() {
+        // Frames decoded ~100 ms after they are sent: normal lag.
+        let mut c = RateController::new(0);
+        let mut seq = 0u16;
+        for i in 0..300u32 {
+            let t = u64::from(i) * 16_667;
+            c.on_frame_sent(i, t);
+            if i % 3 == 0 && i >= 6 {
+                let r = VideoReport {
+                    highest_decoded_frame: Some(i - 6),
+                    ..report(seq, 5_000)
+                };
+                c.on_report(&r, t);
+                seq += 1;
+            }
+        }
+        assert_eq!(c.bitrate_bps(), 10_000_000);
+        // A still window: the PC sends nothing new, the phone has decoded all of it.
+        let mut c = RateController::new(0);
+        c.on_frame_sent(5, 0);
+        for s in 0..20u16 {
+            let r = VideoReport {
+                report_seq: s,
+                window_us: 50_000,
+                highest_decoded_frame: Some(5),
+                ..VideoReport::default()
+            };
+            c.on_report(&r, 50_000 * u64::from(s + 1));
+        }
+        assert_eq!(c.bitrate_bps(), 10_000_000);
     }
 
     #[test]

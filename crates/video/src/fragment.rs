@@ -74,7 +74,9 @@ impl Fragment<'_> {
         if k > MAX_DATA_FRAGMENTS {
             return Err(FragmentInvalid::TooManyData);
         }
-        if m > MAX_PARITY_FRAGMENTS {
+        // The sender never sends more parity than data (FEC ≤ 20 %); refusing it also keeps the
+        // decoder inside the shapes its warm-up covers.
+        if m > MAX_PARITY_FRAGMENTS || m > k {
             return Err(FragmentInvalid::TooManyParity);
         }
         if u32::from(h.frag_index) >= self.total() {
@@ -148,8 +150,14 @@ mod tests {
         assert_eq!(check(0, 1, 0, 1150), Err(FragmentInvalid::NoData));
         assert_eq!(check(512, 1, 0, 1150), Ok(()));
         assert_eq!(check(513, 1, 0, 1150), Err(FragmentInvalid::TooManyData));
-        assert_eq!(check(10, 103, 0, 1150), Ok(()));
-        assert_eq!(check(10, 104, 0, 1150), Err(FragmentInvalid::TooManyParity));
+        assert_eq!(check(512, 103, 0, 1150), Ok(()));
+        assert_eq!(
+            check(512, 104, 0, 1150),
+            Err(FragmentInvalid::TooManyParity)
+        );
+        // The sender never sends more parity than data (FEC ≤ 20 %).
+        assert_eq!(check(2, 2, 0, 1150), Ok(()));
+        assert_eq!(check(1, 2, 0, 1), Err(FragmentInvalid::TooManyParity));
         assert_eq!(check(10, 2, 11, 1150), Ok(()));
         assert_eq!(
             check(10, 2, 12, 1150),

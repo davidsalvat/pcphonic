@@ -218,6 +218,7 @@ fn run(cfg: &Cfg) -> Out {
                 .fragmenter
                 .fragment(&au, d.fec_pct)
                 .expect("fragment");
+            sender.rate.on_frame_sent(frame_id, t);
             // WS5: a third frame drops the oldest whole frame still queued.
             let frames: Vec<u32> = {
                 let mut ids: Vec<u32> = queue.iter().map(|q| q.frame_id).collect();
@@ -278,6 +279,7 @@ fn run(cfg: &Cfg) -> Out {
                 if out_push == PushOutcome::Resynced && out.resynced_at.is_none() {
                     out.resynced_at = Some(a.at_us);
                     requester.reset();
+                    builder.reset_stream();
                 }
             }
         }
