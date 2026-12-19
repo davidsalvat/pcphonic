@@ -59,9 +59,10 @@ export function tauriBridge(): Bridge {
     startError: () => invoke<StartError | null>("start_error"),
     hint: () => invoke<HintKey | null>("hint"),
     onStartError: (cb: (e: StartError) => void) => subscribe<StartError>("startError", cb),
-    // apps/pc/src/bridge.rs: `pairing` carries `{ uri }`, `hint` the bare key.
+    // apps/pc/src/bridge.rs: `pairing` carries `{ uri }`, `hint` the bare key (null: taken back).
     onPairing: (cb: (uri: string | null) => void) =>
       subscribe<{ uri: string | null }>("pairing", (p) => cb(p.uri)),
-    onHint: (cb: (h: HintKey) => void) => subscribe<HintKey["key"]>("hint", (key) => cb({ key })),
+    onHint: (cb: (h: HintKey | null) => void) =>
+      subscribe<HintKey["key"] | null>("hint", (key) => cb(key ? { key } : null)),
   };
 }

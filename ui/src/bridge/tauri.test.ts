@@ -2,7 +2,7 @@
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { emit } from "@tauri-apps/api/event";
 import { afterEach, describe, expect, it } from "vitest";
-import { emptySnapshot, type UiSnapshot } from "./types";
+import { emptySnapshot, type HintKey, type UiSnapshot } from "./types";
 import { tauriBridge } from "./tauri";
 
 interface Seen {
@@ -116,14 +116,16 @@ describe("tauriBridge pairing and hint events", () => {
     recordIPC();
     const bridge = tauriBridge();
     const uris: (string | null)[] = [];
-    const hints: string[] = [];
+    const hints: (HintKey | null)[] = [];
     bridge.onPairing((uri) => uris.push(uri));
-    bridge.onHint((h) => hints.push(h.key));
+    bridge.onHint((h) => hints.push(h));
     await tick();
     await emit("pairing", { uri: "https://pcphonic.app/p#x" });
     await emit("pairing", { uri: null });
     await emit("hint", "hint.firewallMaybe");
+    // Taken back: it no longer applies.
+    await emit("hint", null);
     expect(uris).toEqual(["https://pcphonic.app/p#x", null]);
-    expect(hints).toEqual(["hint.firewallMaybe"]);
+    expect(hints).toEqual([{ key: "hint.firewallMaybe" }, null]);
   });
 });

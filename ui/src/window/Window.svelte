@@ -55,7 +55,7 @@
         mute.seen(s.muted);
       }),
       b.onStartError((e) => (startErrorKey = e.key)),
-      b.onHint((h) => (hintKey = h.key)),
+      b.onHint((h) => (hintKey = h?.key ?? null)),
       b.onPairing((uri) => {
         pairingUri = uri;
         // Showing a code clears a stale "no network" hint on the PC side: ask again.

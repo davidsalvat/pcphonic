@@ -1390,3 +1390,42 @@ async fn mic_local_ip_is_the_address_the_owner_reached() {
         "the Mic is free again"
     );
 }
+
+/// The PC learns that a phone looked for it (its firewall hint needs to know a phone got
+/// through): a Probe for this PC sets the flag; another PC's Probe or garbage does not.
+#[tokio::test]
+async fn responder_notes_a_probe_for_this_pc() {
+    use pcphonic_proto::PcId;
+    use pcphonic_transport::{Prober, run_responder_noting};
+    use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
+
+    let own = PcId([1, 2, 3, 4, 5, 6, 7, 8]);
+    let majors = Majors::new(&[2, 3]).unwrap();
+    let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let target = [socket.local_addr().unwrap()];
+    let probed = Arc::new(AtomicBool::new(false));
+    let responder = tokio::spawn(run_responder_noting(
+        socket,
+        own,
+        Arc::new(AtomicU16::new(47_801)),
+        majors,
+        Arc::clone(&probed),
+    ));
+    let prober = Prober::bind().unwrap();
+
+    prober.send(&target, PcId([9; 8]), 1).await;
+    let raw = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    raw.send_to(b"hello", target[0]).unwrap();
+    assert_eq!(prober.recv_reply(1, Duration::from_millis(300)).await, None);
+    assert!(!probed.load(Ordering::Relaxed), "not a probe for this PC");
+
+    prober.send(&target, own, 2).await;
+    assert!(
+        prober
+            .recv_reply(2, Duration::from_millis(500))
+            .await
+            .is_some()
+    );
+    assert!(probed.load(Ordering::Relaxed));
+    responder.abort();
+}

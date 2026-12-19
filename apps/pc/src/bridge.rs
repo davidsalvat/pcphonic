@@ -120,8 +120,9 @@ impl AppView {
         }
     }
 
-    /// The last hint said, kept until a newer one replaces it. The only one cleared by itself is
-    /// `hint.noNetwork`: a code on screen means there is a network again. `hint.noPhoneYet` stays
+    /// The last hint said, kept until a newer one replaces it or it is taken back (`hint`
+    /// event with `null`). `hint.noNetwork` also goes when a code is on screen (there is a
+    /// network again). `hint.noPhoneYet` stays
     /// after a phone connects; the window shows hints only while it is searching.
     pub fn hint(&self) -> Option<HintKey> {
         lock(&self.hint).map(|h| HintKey { key: hint_key(h) })
@@ -154,6 +155,17 @@ impl PairingView for AppView {
     fn say(&self, hint: Hint) {
         *lock(&self.hint) = Some(hint);
         self.out.emit("hint", json!(hint_key(hint)));
+    }
+
+    fn unsay(&self, hint: Hint) {
+        {
+            let mut last = lock(&self.hint);
+            if *last != Some(hint) {
+                return;
+            }
+            *last = None;
+        }
+        self.out.emit("hint", serde_json::Value::Null);
     }
 }
 
@@ -338,6 +350,33 @@ mod tests {
             Some(HintKey {
                 key: "hint.noPhoneYet"
             })
+        );
+    }
+
+    #[test]
+    fn a_hint_taken_back_leaves_the_window() {
+        let rec = Arc::new(Recorder::default());
+        let view = AppView::new(Arc::clone(&rec) as Arc<dyn Emit>);
+        view.say(Hint::FirewallMaybe);
+        view.unsay(Hint::FirewallMaybe);
+        assert_eq!(view.hint(), None);
+        assert_eq!(
+            rec.0.lock().unwrap().last(),
+            Some(&("hint".to_owned(), serde_json::Value::Null))
+        );
+        // Another hint said since stays.
+        view.say(Hint::NoPhoneYet);
+        view.unsay(Hint::FirewallMaybe);
+        assert_eq!(
+            view.hint(),
+            Some(HintKey {
+                key: "hint.noPhoneYet"
+            })
+        );
+        assert_eq!(
+            rec.0.lock().unwrap().len(),
+            3,
+            "nothing told for a hint not shown"
         );
     }
 

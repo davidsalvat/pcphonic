@@ -528,7 +528,8 @@ pub fn start(cfg: ReceiverConfig, view: Arc<dyn PairingView>) -> anyhow::Result<
     if port != QUIC_PORT {
         warn!("the usual port is busy; using another one (phones learn it by themselves)");
     }
-    start_responder(&rt, args.port, pc_id, port, majors);
+    let probed = Arc::new(AtomicBool::new(false));
+    start_responder(&rt, args.port, pc_id, port, majors, Arc::clone(&probed));
     let server = Arc::new(server);
 
     // The session record before any thread that would have to be stopped if it fails.
@@ -567,6 +568,7 @@ pub fn start(cfg: ReceiverConfig, view: Arc<dyn PairingView>) -> anyhow::Result<
             pc_id,
             port,
             majors,
+            probed,
         });
         let stop = Arc::clone(&stop);
         let handle = rt.handle().clone();

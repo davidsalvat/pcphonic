@@ -36,7 +36,8 @@ use pcphonic_proto::control::MAX_ADDRESSES;
 use pcphonic_proto::{MAX_PAIRING_ADDRS, Majors, ModuleOpen, PairingInfo, PcId};
 use pcphonic_transport::mdns::Advertiser;
 use pcphonic_transport::{
-    Congestion, MicSink, Server, ServerEvent, TrustState, TrustedPhone, WindowClosed, run_responder,
+    Congestion, MicSink, Server, ServerEvent, TrustState, TrustedPhone, WindowClosed,
+    run_responder_noting,
 };
 use tracing::{info, warn};
 
@@ -166,7 +167,8 @@ pub fn congestion(cc: Cc) -> Congestion {
     }
 }
 
-/// The discovery responder on UDP `probe_port` (47800): answers probes carrying our id. If the
+/// The discovery responder on UDP `probe_port` (47800): answers probes carrying our id (and sets
+/// `probed` when it does: a phone reached this PC). If the
 /// port is taken, phones still find the PC by mDNS and remembered addresses.
 pub fn start_responder(
     rt: &tokio::runtime::Runtime,
@@ -174,6 +176,7 @@ pub fn start_responder(
     pc_id: PcId,
     quic_port: u16,
     majors: Majors,
+    probed: Arc<AtomicBool>,
 ) {
     let socket = std::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, probe_port))
         .and_then(|s| s.set_nonblocking(true).map(|()| s))
@@ -183,11 +186,12 @@ pub fn start_responder(
         });
     match socket {
         Ok(socket) => {
-            rt.spawn(run_responder(
+            rt.spawn(run_responder_noting(
                 socket,
                 pc_id,
                 Arc::new(AtomicU16::new(quic_port)),
                 majors,
+                probed,
             ));
         }
         Err(e) => warn!(
@@ -205,10 +209,58 @@ fn phones_mtime(dir: &DataDir) -> Option<SystemTime> {
         .ok()
 }
 
-/// Whether the firewall hint is due: a phone was expected (pairing window open, or phones
-/// trusted), none reached the PC, for [`FIREWALL_HINT_AFTER`].
-fn firewall_hint_due(expected: bool, heard: bool, waited: Duration) -> bool {
-    expected && !heard && waited >= FIREWALL_HINT_AFTER
+/// What to do with the firewall hint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HintStep {
+    Say,
+    /// Take it back: a phone got through after all.
+    Unsay,
+}
+
+/// The firewall hint's rule: said once, when a phone has been expected (pairing window open, or
+/// phones trusted) for [`FIREWALL_HINT_AFTER`] and nothing from any phone reached the PC in this
+/// run (no pairing, no connection, no discovery probe). Once anything did, it is never said, and
+/// taken back if it was (Task 14 device run: it stayed on screen after the phone paired).
+#[derive(Debug)]
+struct FirewallHint {
+    /// Since when a phone has been expected without one arriving.
+    expecting_since: Instant,
+    heard: bool,
+    said: bool,
+}
+
+impl FirewallHint {
+    fn new(now: Instant) -> Self {
+        Self {
+            expecting_since: now,
+            heard: false,
+            said: false,
+        }
+    }
+
+    /// The wait starts again (a new pairing code is on screen).
+    fn restart(&mut self, now: Instant) {
+        self.expecting_since = now;
+    }
+
+    /// Something from a phone reached the PC. `Unsay` when the hint is on screen.
+    fn heard(&mut self) -> Option<HintStep> {
+        self.heard = true;
+        std::mem::take(&mut self.said).then_some(HintStep::Unsay)
+    }
+
+    /// Every second: `Say` when the hint is due.
+    fn tick(&mut self, expected: bool, now: Instant) -> Option<HintStep> {
+        if !expected {
+            self.expecting_since = now;
+            return None;
+        }
+        let due = !self.heard
+            && !self.said
+            && now.saturating_duration_since(self.expecting_since) >= FIREWALL_HINT_AFTER;
+        self.said |= due;
+        due.then_some(HintStep::Say)
+    }
 }
 
 /// Whether a phone's `last_seen` should be written now.
@@ -232,6 +284,8 @@ pub struct ControlSetup {
     pub pc_id: PcId,
     pub port: u16,
     pub majors: Majors,
+    /// Set by the discovery responder when it answers a phone.
+    pub probed: Arc<AtomicBool>,
 }
 
 /// The control thread's state.
@@ -263,10 +317,9 @@ pub struct Control {
     majors: Majors,
     tether_default: bool,
     last_seen_written: HashMap<[u8; 32], Instant>,
-    /// Since when a phone has been expected without one arriving.
-    expecting_since: Instant,
-    heard: bool,
-    firewall_said: bool,
+    firewall: FirewallHint,
+    /// The discovery responder answered a phone (set by its task).
+    probed: Arc<AtomicBool>,
     /// The interfaces last listed (every 2 s), for the route.
     ifs: Vec<NetIf>,
 }
@@ -298,9 +351,8 @@ impl Control {
             majors: s.majors,
             tether_default: false,
             last_seen_written: HashMap::new(),
-            expecting_since: Instant::now(),
-            heard: false,
-            firewall_said: false,
+            firewall: FirewallHint::new(Instant::now()),
+            probed: s.probed,
             ifs: Vec::new(),
         }
     }
@@ -385,12 +437,12 @@ impl Control {
                 }
             }
             ServerEvent::Paired(phone) => {
-                self.heard = true;
+                self.phone_heard();
                 self.print(&format!("Paired: {}", printable_name(&phone.name)));
                 self.save_paired(phone);
             }
             ServerEvent::Connected { fp, name } => {
-                self.heard = true;
+                self.phone_heard();
                 self.print(&format!("Phone connected: {}", printable_name(&name)));
                 self.save_seen(&fp);
             }
@@ -500,16 +552,19 @@ impl Control {
     }
 
     fn maybe_firewall_hint(&mut self) {
-        let expected = self.pairing_open || !self.trust.with_list(|l| l.phones().is_empty());
-        if !expected {
-            self.expecting_since = Instant::now();
-            return;
+        if self.probed.load(Ordering::Relaxed) {
+            self.phone_heard();
         }
-        if !self.firewall_said
-            && firewall_hint_due(expected, self.heard, self.expecting_since.elapsed())
-        {
-            self.firewall_said = true;
+        let expected = self.pairing_open || !self.trust.with_list(|l| l.phones().is_empty());
+        if self.firewall.tick(expected, Instant::now()) == Some(HintStep::Say) {
             self.view.say(Hint::FirewallMaybe);
+        }
+    }
+
+    /// Something from a phone reached the PC: the firewall hint no longer applies.
+    fn phone_heard(&mut self) {
+        if self.firewall.heard() == Some(HintStep::Unsay) {
+            self.view.unsay(Hint::FirewallMaybe);
         }
     }
 
@@ -571,7 +626,7 @@ impl Control {
         }
         if !self.pairing_open || qr_addrs != self.qr_addrs {
             self.qr_addrs = qr_addrs.clone();
-            self.expecting_since = Instant::now();
+            self.firewall.restart(Instant::now());
             info!("pairing window open");
             // Draws through `ServerEvent::PairingCode`.
             let _ = self.server.open_pairing(qr_addrs);
@@ -691,11 +746,48 @@ mod tests {
 
     #[test]
     fn firewall_hint_needs_an_expected_phone_and_30_s() {
-        let s30 = Duration::from_secs(30);
-        assert!(firewall_hint_due(true, false, s30));
-        assert!(!firewall_hint_due(true, false, Duration::from_secs(29)));
-        assert!(!firewall_hint_due(false, false, s30), "nobody expected");
-        assert!(!firewall_hint_due(true, true, s30), "a phone got through");
+        let t = Instant::now();
+        let mut h = FirewallHint::new(t);
+        assert_eq!(h.tick(true, t + Duration::from_secs(29)), None);
+        assert_eq!(
+            h.tick(true, t + Duration::from_secs(30)),
+            Some(HintStep::Say)
+        );
+        // Said once.
+        assert_eq!(h.tick(true, t + Duration::from_secs(90)), None);
+
+        let mut h = FirewallHint::new(t);
+        assert_eq!(
+            h.tick(false, t + Duration::from_secs(60)),
+            None,
+            "nobody expected"
+        );
+        // The wait starts when a phone becomes expected.
+        assert_eq!(h.tick(true, t + Duration::from_secs(61)), None);
+        assert_eq!(
+            h.tick(true, t + Duration::from_secs(91)),
+            Some(HintStep::Say)
+        );
+    }
+
+    /// Task 14 device run: the hint stayed on screen after the phone paired (it was said while
+    /// the code waited to be scanned). Once anything from a phone reached the PC in this run
+    /// (paired, connected, or a discovery probe answered) it is never said, and one already
+    /// said is taken back.
+    #[test]
+    fn firewall_hint_never_after_a_phone_got_through() {
+        let t = Instant::now();
+        let s30 = t + Duration::from_secs(30);
+
+        let mut h = FirewallHint::new(t);
+        assert_eq!(h.heard(), None, "nothing said yet: nothing to take back");
+        assert_eq!(h.tick(true, s30), None);
+
+        let mut h = FirewallHint::new(t);
+        assert_eq!(h.tick(true, s30), Some(HintStep::Say));
+        assert_eq!(h.heard(), Some(HintStep::Unsay));
+        assert_eq!(h.heard(), None, "taken back once");
+        assert_eq!(h.tick(true, s30 + Duration::from_secs(60)), None);
     }
 
     #[test]

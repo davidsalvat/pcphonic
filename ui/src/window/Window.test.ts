@@ -82,3 +82,15 @@ describe("Window", () => {
     expect(bridge.calls).toEqual([{ name: "setPosition", args: ["auto"] }]);
   });
 });
+
+describe("Window hints", () => {
+  it("a_hint_taken_back_leaves_the_window", async () => {
+    open(fakeBridge([{ atMs: 5, hint: null }], { hint: { key: "hint.firewallMaybe" } }));
+    await tick();
+    flushSync();
+    expect(document.body.textContent).toContain(t("hint.firewallMaybe"));
+    await new Promise((r) => setTimeout(r, 10));
+    flushSync();
+    expect(document.body.textContent).not.toContain(t("hint.firewallMaybe"));
+  });
+});

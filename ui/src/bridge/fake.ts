@@ -16,7 +16,8 @@ export interface Step {
   pose?: PoseReading;
   /** Opens (a uri) or closes (null) the pairing code. */
   pairingUri?: string | null;
-  hint?: HintKey;
+  /** A new hint, or null to take the last one back. */
+  hint?: HintKey | null;
 }
 
 export interface Call {
@@ -44,7 +45,7 @@ export function fakeBridge(script: Step[], options: FakeOptions = {}): FakeBridg
   const snapshotListeners = new Set<(s: UiSnapshot) => void>();
   const poseListeners = new Set<(p: PoseReading) => void>();
   const pairingListeners = new Set<(uri: string | null) => void>();
-  const hintListeners = new Set<(h: HintKey) => void>();
+  const hintListeners = new Set<(h: HintKey | null) => void>();
   const calls: Call[] = [];
   let snapshot = emptySnapshot;
   let pairingUri = options.pairingUri ?? null;
@@ -65,7 +66,7 @@ export function fakeBridge(script: Step[], options: FakeOptions = {}): FakeBridg
         pairingUri = uri;
         pairingListeners.forEach((cb) => cb(uri));
       }
-      if (step.hint) {
+      if (step.hint !== undefined) {
         const h = step.hint;
         hint = h;
         hintListeners.forEach((cb) => cb(h));

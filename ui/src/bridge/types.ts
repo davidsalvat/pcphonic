@@ -85,8 +85,8 @@ export interface Bridge {
   onStartError(cb: (e: StartError) => void): Unsubscribe;
   /** A pairing code opened (its uri) or closed (null). Never log the uri. */
   onPairing(cb: (uri: string | null) => void): Unsubscribe;
-  /** A new hint from the PC side. */
-  onHint(cb: (h: HintKey) => void): Unsubscribe;
+  /** A new hint from the PC side, or null when the last one no longer applies. */
+  onHint(cb: (h: HintKey | null) => void): Unsubscribe;
 }
 
 export const emptySnapshot: UiSnapshot = {

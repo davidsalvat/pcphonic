@@ -36,6 +36,9 @@ pub trait PairingView: Send + Sync {
     fn hide(&self);
     /// Say a hint.
     fn say(&self, hint: Hint);
+    /// Take a hint back (it no longer applies). Nothing if another one replaced it. A console
+    /// line cannot be taken back: nothing by default.
+    fn unsay(&self, _hint: Hint) {}
 }
 
 /// The console tool's view: the code in the terminal and as `pair.png`, the hints as today's
