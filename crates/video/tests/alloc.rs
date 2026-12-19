@@ -122,3 +122,31 @@ fn reassembly_does_not_allocate() {
         assert_eq!(info.count_total, 0, "frame {id}");
     }
 }
+
+#[test]
+fn keyframe_policy_does_not_allocate() {
+    use pcphonic_video::{FrameClose, KeyframeGate, KeyframeRequester};
+    let mut k = KeyframeRequester::new();
+    let mut g = KeyframeGate::new();
+    let info = allocation_counter::measure(|| {
+        for id in 0..2_000u32 {
+            let t = u64::from(id) * 16_667;
+            let ev = if id % 97 == 5 {
+                FrameClose::Lost { frame_id: id }
+            } else {
+                FrameClose::Delivered {
+                    frame_id: id,
+                    keyframe: id % 300 == 0,
+                    recovered: 0,
+                }
+            };
+            k.on_close(ev, t);
+            if k.poll(t) {
+                std::hint::black_box(g.on_request(t));
+            }
+        }
+        k.reset();
+        g.reset();
+    });
+    assert_eq!(info.count_total, 0);
+}

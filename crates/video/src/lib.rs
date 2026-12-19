@@ -18,6 +18,7 @@
 
 pub mod fragment;
 pub mod fragmenter;
+pub mod keyframe;
 pub mod reassembler;
 pub mod seq;
 
@@ -25,6 +26,7 @@ pub use fragment::{
     AccessUnit, FLAG_END_OF_FRAME, FLAG_KEYFRAME, Fragment, FragmentHeader, FragmentInvalid,
 };
 pub use fragmenter::{FragmentBatch, FragmentError, Fragmenter, data_fragment_count};
+pub use keyframe::{KEYFRAME_MIN_INTERVAL_US, KeyframeGate, KeyframeRequester};
 pub use reassembler::{
     CompleteFrame, FRAME_TIMEOUT_US, FrameClose, PushOutcome, REASSEMBLY_SLOTS, RESYNC_FRAMES,
     Reassembler,
