@@ -209,8 +209,17 @@ draft is replaced.
 | `--figure` | `#C9D6E3` | The line drawing |
 
 Contrast: all text pairs meet WCAG AA (4.5:1) on `--bg` and `--bg-raised`; checked in a test.
-Fonts (OFL, bundled): Instrument Serif for the position title and headings, Instrument Sans for
-the rest. No cards, pills or icon rail: the drawing fills the window, settings are a plain page
+Font (OFL, bundled): Onest, chosen by the user over three other sans faces; 600 for the position
+title, 400-500 for the rest.
+
+**Logo** (concept C, chosen by the user): an orange disc (the microphone button) with a phone-shaped
+hole, and a green arc (the connection) **concentric with the disc**. Geometry on a 100 grid: disc
+centre (47,50) r 31; hole 17 x 38 rx 5.5 centred on the disc; arc r 42 from -56 to +56 degrees,
+stroke 7.5, round caps. A one-colour version (hole cut out) for the tray and light backgrounds.
+The word mark is lowercase pcphonic in Onest 700, phonic in orange.
+
+**Microphone button**: no ring around it. Green while Discord hears you, its fill brightening and
+scaling slightly with the voice level; grey with a slashed microphone when muted. No cards, pills or icon rail: the drawing fills the window, settings are a plain page
 with hairline rules, and a faint paper grain covers the surface.
 
 **UI rules from the user, for the whole program**: never write what the visuals already show
