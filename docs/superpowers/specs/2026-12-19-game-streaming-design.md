@@ -436,7 +436,7 @@ does not: game streaming is foreground only). `/review-permissions` checks it.
 | **G3 Play on the phone** | G1 + G2 together; touch as clicks; on-screen controller over the image | G1, G2 | 30 min session without stuck input or focus leaks (scripted focus-change tests) |
 | **G4 Keyboard and mouse** | `Input` module, foreground guard, blocked combos | G3 | security review passes; red-team list of §6.4 replayed |
 | **G5 Hard games** | Approach C virtual display for exclusive fullscreen | own driver | named games that failed in G0 work |
-| **TV1 TV as the screen** (parallel to G3) | An app for **the user's own TV platform first** (D6); TV pairing by QR (§14.5); phone becomes the controller; minimal post-processing (ALLM); launch from the phone where the platform allows | G2 | §8 TV row met on the user's TV; no step beyond install + one scan |
+| **TV1 TV as the screen** (parallel to G3) | **The user's LG webOS 4.0 TV first** (D6, §14.7): spike of the webOS receiver, then the app; TV pairing by QR (§14.5); phone becomes the controller. Then the Android TV / Google TV / Fire TV app (§14.1) for everyone else | G2 | delay measured on the user's TV and stated honestly; no step beyond install + one scan |
 | **ANY1 Best path, automatically** (with TV1) | Devices of the home trust each other after one introduction; each flow (video, sound, controller) picks and re-picks its path: same network, Wi‑Fi Direct, PC hotspot, through the phone (§18) | TV1 | PC → TV goes direct when possible; a path switch shows no visible gap; the phone carries no video when a direct path exists |
 | **ANY2 Any screen to any screen** | Phone → TV, TV → phone, TV → PC, PC → TV, phone → PC (§18.4) | ANY1 | each direction works with one tap and its system consent |
 | **CAR1 Parked play on Android Auto** (after G3; chosen by the user, D9) | The phone app declared in the Games parked category; stops and goes silent when the car moves | G3; phone on Android 15+ | Play review passes; image and touch work parked; blocked on moving, audio stops |
@@ -475,7 +475,7 @@ there.
 ### 12.1 The user's answers (2026-12-19)
 
 - **D6 — answered:** start with **one TV, the user's own**, so it can be tested at home; the goal is every TV later.
-  TV1 targets that TV's platform first (model to be confirmed by the user, §11); TV2 (other platforms) follows.
+  The user's TV is an **LG 55SK8100PLA (webOS 4.0)**: TV1 starts there (§14.7); the Android TV app follows.
 - **D8 — answered:** an **administrator phone is enough** to add a TV. The user goes further: after the scan, the
   devices must find **on their own** the best way to talk to each other (same network, Wi‑Fi Direct, whatever gives the
   lowest delay), and the phone should only be the "configurator + controller" (and relay a gamepad when that is best),
@@ -586,6 +586,31 @@ The TV has no camera, so the trust runs the other way round from phone pairing, 
   its screen (battery).
 - Protocol (flag): a device **role** in `Hello` (phone | screen | car), a `PlayRequest` target (this phone | a TV id),
   and a `VideoOffer` from the TV listing its decoder limits (the TV's own, not the phone's).
+
+### 14.7 The user's TV first (D6): LG 55SK8100PLA
+
+- **What it is:** a 2018 LG model running **webOS TV 4.0** [S27], whose web engine is **Chromium 53**, fixed for the
+  life of the TV (no separate browser updates) [S20][S28]. It is not an Android TV, so the TV1 Android app does not run
+  on it.
+- **What that engine lacks:** WebCodecs (Chromium 94) and WebTransport (Chromium 97) arrived much later, and
+  WebAssembly arrived in Chromium 57, so none of them exists here. What is left is the TV's own media pipeline through
+  Media Source Extensions, which buffers by design. No ALLM or game-content signalling is documented for this model
+  [S27]; the TV has a manual "Juego" picture mode, which is one line of instructions (§17).
+- **Project constraint:** zero budget (user's ruling for PCphonic). Buying a Google TV or Fire TV dongle would be the
+  lowest-latency way for this TV, but it costs money, so it is not the plan. It stays the general recommendation for
+  other people's TVs (TV1 Android app).
+
+Free paths for this TV, ranked:
+
+| # | Path | Single window? | Expected image delay | Cost / risk |
+|---|---|---|---|---|
+| a | **webOS app for this TV** (web app + a JavaScript background service). Unusual trick: the service runs Node.js on the TV and can open plain sockets, so it can receive our stream with a pinned certificate (Node TLS with a fingerprint check). It then feeds short fragments to the web app's MSE player, trimming the buffer and always jumping to the newest frame | yes | **~100–250 ms (estimate, to measure in a spike)** | Testing uses LG's free Developer Mode (needs an LG account; the developer session must be renewed periodically). Publishing in LG's store comes later. The Node version, service-to-app throughput and MSE minimum buffer on webOS 4 are unverified |
+| b | **The phone as the TV's receiver over a USB-C to HDMI cable**, only if the user's phone supports video out (many recent Samsung and Pixel phones do). The phone decodes as in G2, and the TV is just its monitor | yes | ~35–60 ms + TV lag | A cable the user may already own; needs a phone with video out; the phone is tied to the TV |
+| c | **Miracast** ("Screen Share" on LG / Windows + K) | **no, whole desktop** | ~70–120 ms [S24] | Built in, nothing to build; breaks the single-window promise (§14.4) |
+
+**Ruling:** TV1 for this TV becomes a **spike of path (a)** that measures glass-to-glass delay on the real set, with
+path (b) offered as the fast option if the phone supports it. If (a) measures above ~150 ms, it is "good for watching
+and slow games" and the copy says so plainly. The Android TV app (§14.1) follows for everyone else.
 
 ## 15. Cars: Android Auto and Android Automotive
 
@@ -777,6 +802,8 @@ Android requires it, and an indicator on the source device for as long as it is 
 - [S23] Cast Connect: launching an Android TV app from a Cast sender — https://developers.google.com/cast/docs/android_tv_receiver/core_features
 - [S24] Miracast latency (no maximum in certification; ~70–120 ms in 2015 tests, dated) — https://en.wikipedia.org/wiki/Miracast , https://www.umpcportal.com/2015/05/casting-and-in-windows-10-greatly-improved-ms-miracast-actiontec-test/
 - [S25] Head units run Android Auto at 30 fps when idle (community project notes) — https://github.com/andreknieriem/open-headunit/wiki/Troubleshooting
+- [S27] LG 55SK8100 specifications (2018, webOS 4.0) — https://www.lg.com/de/tv/lg-55SK8100 , https://devicebeast.com/display/lg-55sk8100pla-546
+- [S28] webOS TV web engine notes (a TV keeps the engine it shipped with; 4.x parses ES2016), webOS Homebrew — https://www.webosbrew.org/develop/guides/web-app/web-engine
 - [S26] Video apps on Android Automotive (blocked while driving, OEMs ensure drivers cannot watch) and multi-display / co-watching controls — https://developers.google.com/cars/design/automotive-os/apps/video/overview , https://source.android.com/docs/automotive/unbundled_apps/control-center
 - [D7] `docs/measurements/2026-12-phase3.md`, device run 1 findings.
 
