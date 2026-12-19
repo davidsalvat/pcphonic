@@ -89,9 +89,11 @@ export function viewOf(s: UiSnapshot, showNumbers: boolean, extra: ViewExtra = {
   }
 
   const weak = s.connection === "unstable" || s.bars <= 1;
+  // The advice depends on the route: "closer to the router" is wrong on a cable.
+  const weakKey = s.route === "cable" ? "window.voiceMayCutCable" : "window.voiceMayCut";
   return {
     titleKey: s.position ? POSITION_KEY[s.position] : null,
-    lineKey: weak ? "window.voiceMayCut" : null,
+    lineKey: weak ? weakKey : null,
     actionKey: null,
     backToAuto: s.chosenByUser,
     routeIcon: s.route,

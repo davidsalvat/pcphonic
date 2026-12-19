@@ -73,6 +73,7 @@
     "searching": "Looking for your phone…",
     "outputStopped": "Discord stopped hearing you. Quit PCphonic and open it again.",
     "voiceMayCut": "Your voice may cut out. Move your phone closer to the router.",
+    "voiceMayCutCable": "Your voice may cut out. Check that the cable is plugged in properly.",
     "backToAuto": "Back to automatic",
     "mute": "Mute",
     "unmute": "Unmute",

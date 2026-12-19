@@ -48,6 +48,10 @@ export const STATES: SmokeState[] = [
   { id: "silent", make: () => fakeBridge(at0({ ...connected, speaking: false, voiceLevel: 0 })) },
   { id: "unstable", make: () => fakeBridge(talking({ ...connected, connection: "unstable", bars: 1 })) },
   { id: "weak", make: () => fakeBridge(talking({ ...connected, bars: 1 })) },
+  {
+    id: "weak-cable",
+    make: () => fakeBridge(talking({ ...connected, route: "cable", bars: 1 })),
+  },
   { id: "fair", make: () => fakeBridge(talking({ ...connected, bars: 2 })) },
   { id: "muted", make: () => fakeBridge(at0({ ...connected, muted: true })) },
   { id: "problem", make: () => fakeBridge(at0({ ...connected, connection: "problem", bars: 0 })) },

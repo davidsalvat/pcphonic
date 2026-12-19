@@ -73,6 +73,7 @@
     "searching": "Buscando tu móvil…",
     "outputStopped": "Discord ha dejado de oírte. Sal de PCphonic y vuelve a abrirlo.",
     "voiceMayCut": "Tu voz puede cortarse. Acerca el móvil al router.",
+    "voiceMayCutCable": "Tu voz puede cortarse. Revisa que el cable esté bien conectado.",
     "backToAuto": "Volver a automático",
     "mute": "Silenciar",
     "unmute": "Volver a hablar",

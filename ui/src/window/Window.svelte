@@ -11,6 +11,7 @@
   import Pairing from "./Pairing.svelte";
   import RouteMenu from "./RouteMenu.svelte";
   import Title from "./Title.svelte";
+  import { optimisticMute } from "./mute";
   import { viewOf, type WindowView } from "./view";
 
   let {
@@ -30,8 +31,10 @@
   let startErrorKey = $state<string | null>(null);
   let hintKey = $state<string | null>(null);
   let pairingUri = $state<string | null>(null);
-  /** The mute the user just asked for, shown at once until the snapshot agrees. */
-  let wantMuted = $state<boolean | null>(null);
+  /** The mute the user just asked for, shown at once until the snapshot agrees (or 1 s passes). */
+  let muteTick = $state(0);
+  const mute = optimisticMute(() => muteTick++);
+  $effect(() => () => mute.dispose());
 
   $effect(() => {
     const b = bridge;
@@ -49,7 +52,7 @@
     const stops = [
       b.onSnapshot((s) => {
         snapshot = s;
-        if (wantMuted === s.muted) wantMuted = null;
+        mute.seen(s.muted);
       }),
       b.onStartError((e) => (startErrorKey = e.key)),
       b.onHint((h) => (hintKey = h.key)),
@@ -74,17 +77,19 @@
     };
   }
 
-  const view = $derived(
-    viewOf(wantMuted === null ? snapshot : { ...snapshot, muted: wantMuted }, showNumbers, {
+  const view = $derived.by(() => {
+    void muteTick;
+    const shown = { ...snapshot, muted: mute.shown(snapshot.muted) };
+    return viewOf(shown, showNumbers, {
       startErrorKey,
       hintKey,
       pairing: pairingUri !== null,
-    }),
-  );
+    });
+  });
 
   function toggleMute() {
     const next = view.mic !== "muted";
-    wantMuted = next;
+    mute.want(next);
     bridge.setMute(next);
   }
 </script>

@@ -32,5 +32,6 @@ describe("contrast", () => {
       }
     }
     expect(ratio(token("on-accent"), token("accent"))).toBeGreaterThanOrEqual(4.5);
+    expect(ratio(token("on-ok"), token("ok"))).toBeGreaterThanOrEqual(4.5);
   });
 });

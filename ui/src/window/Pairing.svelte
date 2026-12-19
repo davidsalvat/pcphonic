@@ -1,6 +1,7 @@
 <script lang="ts">
-  /* The pairing code as the scene: one instruction and the QR of the uri, drawn offline in
-     --text on the window background. The uri is a secret for a few minutes: never logged. */
+  /* The pairing code as the scene: one instruction and the QR of the uri, drawn offline as a
+     standard dark-on-light code (modules in --bg on a --text square that includes the 4-module
+     quiet zone), so every scanner reads it. The uri is a secret for a few minutes: never logged. */
   import { encode } from "uqr";
   import { t } from "../lib/i18n";
 
@@ -28,7 +29,8 @@
     aria-label={t("pairing.code")}
     shape-rendering="crispEdges"
   >
-    <path d={qr.d} fill="var(--text)" />
+    <rect x="-4" y="-4" width={qr.size + 8} height={qr.size + 8} rx="1.5" fill="var(--text)" />
+    <path d={qr.d} fill="var(--bg)" />
   </svg>
 </div>
 

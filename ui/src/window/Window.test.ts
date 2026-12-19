@@ -46,6 +46,14 @@ describe("Window", () => {
     await tick();
     flushSync();
     expect(document.querySelector("svg[role=img] path")?.getAttribute("d")).toMatch(/^M\d/);
+    // Standard dark-on-light, quiet zone included: every scanner reads it.
+    const code = document.querySelector("svg[role=img]")!;
+    const light = code.querySelector("rect")!;
+    expect(light.getAttribute("fill")).toBe("var(--text)");
+    expect(code.querySelector("path")?.getAttribute("fill")).toBe("var(--bg)");
+    const [x, y, w] = ["x", "y", "width"].map((k) => Number(light.getAttribute(k)));
+    expect([x, y]).toEqual([-4, -4]);
+    expect(code.getAttribute("viewBox")).toBe(`-4 -4 ${w} ${w}`);
     expect(document.body.textContent).toContain(t("pairing.scan"));
   });
 

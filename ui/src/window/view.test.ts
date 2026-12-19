@@ -43,6 +43,16 @@ describe("viewOf", () => {
     expect(viewOf(snap({ bars: 2 }), false).lineKey).toBeNull();
   });
 
+  it("weak_cable_says_check_the_cable", () => {
+    // "Move closer to the router" is wrong advice on a cable.
+    const v = viewOf(snap({ route: "cable", bars: 1 }), false);
+    expect(v.lineKey).toBe("window.voiceMayCutCable");
+    expect(viewOf(snap({ route: "cable", connection: "unstable", bars: 1 }), false).lineKey).toBe(
+      "window.voiceMayCutCable",
+    );
+    expect(viewOf(snap({ route: "cable" }), false).lineKey).toBeNull();
+  });
+
   it("searching_has_line_and_no_route_icon", () => {
     const v = viewOf({ ...emptySnapshot }, false);
     expect(v.lineKey).toBe("window.searching");

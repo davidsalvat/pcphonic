@@ -29,8 +29,6 @@
 
 <style>
   .mic {
-    /* Dark green ink on the green fill (7:1 on --ok). */
-    --on-ok: #0d2a1e;
     position: absolute;
     right: 36px;
     bottom: 36px;
