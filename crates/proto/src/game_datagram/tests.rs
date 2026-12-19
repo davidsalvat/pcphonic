@@ -362,3 +362,44 @@ fn phase2_kinds_are_unknown_here() {
     assert_eq!(decode(&[]), Err(DatagramError::Truncated));
     assert_eq!(decode(&[5]), Err(DatagramError::Truncated));
 }
+
+proptest! {
+    /// The `game_datagram_decode` fuzz property, run on stable: whatever decodes re-encodes to the
+    /// bytes it was read from.
+    #[test]
+    fn decoded_reencodes_to_its_bytes(
+        module in prop_oneof![Just(0u8), Just(3), Just(4), Just(5)],
+        kind in 0u8..6,
+        body in proptest::collection::vec(any::<u8>(), 0..80),
+    ) {
+        let mut data = vec![module, kind];
+        data.extend_from_slice(&body);
+        let Ok(dg) = decode(&data) else {
+            return Ok(());
+        };
+        let mut out = [0u8; 256];
+        let n = match dg {
+            GameDatagram::PathProbe { nonce } => encode_path_probe(nonce, 0, &mut out),
+            GameDatagram::PathEcho { nonce } => encode_path_echo(nonce, &mut out),
+            GameDatagram::PathBurst(b) => encode_path_burst(&b, 0, &mut out),
+            GameDatagram::PathBurstAck(a) => encode_path_burst_ack(&a, &mut out),
+            GameDatagram::VideoFragment { header, payload } => {
+                encode_video_fragment(&header, payload, &mut out)
+            }
+            GameDatagram::VideoReport(r) => encode_video_report(&r, &mut out),
+            GameDatagram::GamepadState(g) => encode_gamepad_state(&g, &mut out),
+            GameDatagram::GamepadRumble(g) => encode_gamepad_rumble(&g, &mut out),
+            GameDatagram::KeyState(k) => encode_key_state(&k, &mut out),
+            GameDatagram::MouseState(m) => encode_mouse_state(&m, &mut out),
+        }
+        .unwrap();
+        let mut want = data[..n].to_vec();
+        if let GameDatagram::VideoReport(_) = dg {
+            want[3] &= 1;
+            if want[3] == 0 {
+                want[10..14].fill(0);
+            }
+        }
+        prop_assert_eq!(&out[..n], &want[..]);
+    }
+}
