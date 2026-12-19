@@ -19,16 +19,26 @@ pub fn bars(loss_pct: f32, rtt_ms: f32) -> u8 {
         .map_or(1, |&(_, _, n)| n)
 }
 
-/// The route of a connection that arrived on the PC's address `local`: the USB cable when that
-/// address belongs to a phone's USB tethering adapter, wifi otherwise (also when no interface
-/// has it, e.g. loopback).
-pub fn route_of(local: IpAddr, interfaces: &[NetIf]) -> Route {
+/// The route of a connection from the phone's address `peer` that arrived on the PC's address
+/// `local`: the USB cable when that address belongs to a USB tethering adapter (RNDIS or NCM)
+/// and the phone is that link's gateway, as Android's USB tethering makes it; wifi otherwise.
+/// So a USB-C dock's network port (also NCM, but its gateway is the router) is not the cable,
+/// nor is a phone's wifi hotspot (the phone is the gateway, but not over USB), nor an address
+/// no interface has (e.g. loopback).
+pub fn route_of(local: IpAddr, peer: IpAddr, interfaces: &[NetIf]) -> Route {
     let local = local.to_canonical();
+    let peer = peer.to_canonical();
     let cable = interfaces
         .iter()
         .filter(|i| i.addrs.contains(&local))
-        .any(netif::is_usb_phone);
+        .any(|i| netif::is_usb_phone(i) && i.gateways.contains(&peer));
     if cable { Route::Cable } else { Route::Wifi }
+}
+
+/// The Mic owner's connection moved to another path: both ends known before and now, and
+/// either address changed (wifi to cable keeps the stream but not the addresses).
+pub fn new_path(before: Option<(IpAddr, IpAddr)>, now: Option<(IpAddr, IpAddr)>) -> bool {
+    matches!((before, now), (Some(b), Some(n)) if b != n)
 }
 
 /// A route in one byte, for an atomic (0: none known).
@@ -61,7 +71,16 @@ mod tests {
             addrs: vec![addr.parse().unwrap()],
             has_gateway: true,
             gateway_private: true,
+            gateways: vec![],
             is_default: false,
+        }
+    }
+
+    /// A phone's USB tethering adapter: the phone is the link's gateway.
+    fn tether(description: &str, addr: &str, phone: &str) -> NetIf {
+        NetIf {
+            gateways: vec![ip(phone)],
+            ..netif(description, addr)
         }
     }
 
@@ -85,10 +104,21 @@ mod tests {
     fn route_of_cable_interface_is_cable() {
         let ifs = [
             netif("Intel(R) Wi-Fi 6 AX201 160MHz", "192.168.1.20"),
-            netif("Remote NDIS based Internet Sharing Device", "10.83.12.5"),
+            tether(
+                "Remote NDIS based Internet Sharing Device",
+                "10.83.12.5",
+                "10.83.12.1",
+            ),
         ];
-        assert_eq!(route_of(ip("10.83.12.5"), &ifs), Route::Cable);
-        assert_eq!(route_of(ip("192.168.1.20"), &ifs), Route::Wifi);
+        // Over the tethering link the phone is its gateway and connects from that address.
+        assert_eq!(
+            route_of(ip("10.83.12.5"), ip("10.83.12.1"), &ifs),
+            Route::Cable
+        );
+        assert_eq!(
+            route_of(ip("192.168.1.20"), ip("192.168.1.44"), &ifs),
+            Route::Wifi
+        );
     }
 
     #[test]
@@ -101,8 +131,80 @@ mod tests {
 
     #[test]
     fn route_of_ncm_cable_is_cable() {
-        let ifs = [netif("UsbNcm Host Device", "192.168.42.10")];
-        assert_eq!(route_of(ip("192.168.42.10"), &ifs), Route::Cable);
+        let ifs = [tether(
+            "UsbNcm Host Device",
+            "192.168.42.10",
+            "192.168.42.129",
+        )];
+        assert_eq!(
+            route_of(ip("192.168.42.10"), ip("192.168.42.129"), &ifs),
+            Route::Cable
+        );
+    }
+
+    /// Known defect: any `usbncm` adapter counted as the phone's cable, also a USB-C dock's
+    /// network port. A phone's USB tethering makes the phone the link's gateway, so the phone
+    /// connects from that gateway address; through a dock it connects from a home-network
+    /// address while the gateway is the router.
+    #[test]
+    fn a_dock_network_port_is_not_the_cable() {
+        let mut dock = netif("UsbNcm Host Device", "192.168.1.30");
+        dock.gateways = vec![ip("192.168.1.1")];
+        let ifs = [dock];
+        // The phone is on wifi; the PC on the dock's port.
+        assert_eq!(
+            route_of(ip("192.168.1.30"), ip("192.168.1.44"), &ifs),
+            Route::Wifi
+        );
+    }
+
+    /// A phone sharing its wifi as a hotspot is the gateway too, but not over USB.
+    #[test]
+    fn a_phone_hotspot_over_wifi_is_wifi() {
+        let mut wifi = netif("Intel(R) Wi-Fi 6 AX201 160MHz", "10.120.7.20");
+        wifi.gateways = vec![ip("10.120.7.1")];
+        assert_eq!(
+            route_of(ip("10.120.7.20"), ip("10.120.7.1"), &[wifi]),
+            Route::Wifi
+        );
+    }
+
+    /// Review M2: IPv6 over tethering. Windows records the phone's link-local address as the
+    /// gateway: a phone connecting from it is the cable; an IPv4 peer seen in its IPv6-mapped
+    /// form too. A phone connecting from a global or unique-local IPv6 address shows wifi
+    /// (a known limit: the PC advertises IPv4 first, so phones use it).
+    #[test]
+    fn route_of_ipv6_tethering() {
+        let mut ifs = [tether(
+            "UsbNcm Host Device",
+            "192.168.42.10",
+            "192.168.42.129",
+        )];
+        ifs[0].addrs.push(ip("fe80::10"));
+        ifs[0].gateways.push(ip("fe80::1"));
+        assert_eq!(route_of(ip("fe80::10"), ip("fe80::1"), &ifs), Route::Cable);
+        assert_eq!(
+            route_of(
+                ip("::ffff:192.168.42.10"),
+                ip("::ffff:192.168.42.129"),
+                &ifs
+            ),
+            Route::Cable
+        );
+        ifs[0].addrs.push(ip("fd00::10"));
+        assert_eq!(route_of(ip("fd00::10"), ip("fd00::1:2"), &ifs), Route::Wifi);
+    }
+
+    #[test]
+    fn new_path_is_an_address_change_of_a_live_connection() {
+        let wifi = Some((ip("192.168.1.20"), ip("192.168.1.44")));
+        let cable = Some((ip("10.83.12.5"), ip("10.83.12.1")));
+        assert!(new_path(wifi, cable));
+        assert!(new_path(cable, wifi));
+        assert!(!new_path(wifi, wifi));
+        // A connection starting or ending is a session change, counted elsewhere.
+        assert!(!new_path(None, cable));
+        assert!(!new_path(wifi, None));
     }
 
     #[test]
@@ -112,7 +214,10 @@ mod tests {
             "10.83.12.5",
         )];
         // A plugged-in phone does not make another connection a cable one.
-        assert_eq!(route_of(ip("192.168.1.20"), &ifs), Route::Wifi);
-        assert_eq!(route_of(ip("127.0.0.1"), &[]), Route::Wifi);
+        assert_eq!(
+            route_of(ip("192.168.1.20"), ip("192.168.1.44"), &ifs),
+            Route::Wifi
+        );
+        assert_eq!(route_of(ip("127.0.0.1"), ip("127.0.0.1"), &[]), Route::Wifi);
     }
 }

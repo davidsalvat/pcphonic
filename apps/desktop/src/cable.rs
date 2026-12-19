@@ -280,6 +280,7 @@ mod tests {
             addrs: vec!["10.42.0.5".parse().unwrap()],
             has_gateway: true,
             gateway_private,
+            gateways: Vec::new(),
             is_default: false,
         }
     }

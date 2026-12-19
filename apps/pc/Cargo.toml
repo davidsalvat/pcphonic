@@ -29,6 +29,11 @@ anyhow = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
+# Reads (never writes) whether the taskbar is light, for the tray icon's ink. Already in the
+# build through tauri-build; a safe API, so the app keeps the workspace's `unsafe` ban.
+[target.'cfg(windows)'.dependencies]
+winreg = "0.56"
+
 # Only the receiver tests use them, and starting a receiver needs Windows (DPAPI).
 [target.'cfg(windows)'.dev-dependencies]
 tempfile = "3"

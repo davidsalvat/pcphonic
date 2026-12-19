@@ -310,6 +310,12 @@ struct UiObserver {
     speaking: Speaking,
     numbers: Numbers,
     last_tick_us: Option<u64>,
+    /// `(session, path)` counters at the last tick ([`NetShared`]): any change is a new
+    /// connection or a new path, even one between two ticks or with no session in between.
+    seen: (u64, u64),
+    /// The next per-second row began before the current session did: it may still count the
+    /// previous connection's loss, so it is not shown.
+    skip_row: bool,
 }
 
 impl UiObserver {
@@ -320,6 +326,8 @@ impl UiObserver {
             speaking: Speaking::default(),
             numbers: Numbers::default(),
             last_tick_us: None,
+            seen: (0, 0),
+            skip_row: false,
         }
     }
 }
@@ -327,6 +335,16 @@ impl UiObserver {
 impl StatsObserver for UiObserver {
     fn tick(&mut self, stats: &Stats, shared: &NetShared, health: &StreamHealth, now_us: u64) {
         let session = shared.connected.load(Ordering::Relaxed);
+        let seen = (
+            shared.session.load(Ordering::Relaxed),
+            shared.path.load(Ordering::Relaxed),
+        );
+        if seen != self.seen {
+            // A new connection or path starts clean: nothing measured on the previous one shows.
+            self.seen = seen;
+            self.numbers = Numbers::default();
+            self.skip_row = true;
+        }
         let audio_age = now_us.saturating_sub(shared.last_audio_us.load(Ordering::Relaxed));
         let connection = connection_of(
             health.fatal().is_some(),
@@ -359,11 +377,13 @@ impl StatsObserver for UiObserver {
         };
         let route = decode_route(shared.route.load(Ordering::Relaxed)).filter(|_| session);
         // QUIC's round trip on the Mic owner's connection (-1: not known yet).
-        let rtt_ms = shared.quic_rtt_us.load(Ordering::Relaxed).max(0) as f32 / 1_000.0;
+        let rtt_us = shared.quic_rtt_us.load(Ordering::Relaxed);
         let bars = match connection {
             Connection::Searching | Connection::Problem => 0,
             Connection::Unstable => 1,
-            Connection::Connected => bars(self.numbers.loss_pct, rtt_ms),
+            // Until the round trip is known the bars stay neutral (0), never full.
+            Connection::Connected if rtt_us < 0 => 0,
+            Connection::Connected => bars(self.numbers.loss_pct, rtt_us as f32 / 1_000.0),
         };
         let next = UiSnapshot {
             connection,
@@ -384,6 +404,9 @@ impl StatsObserver for UiObserver {
     }
 
     fn second(&mut self, row: &Snapshot) {
+        if std::mem::take(&mut self.skip_row) {
+            return;
+        }
         let sent = row.received + row.lost;
         let ms = |us: u64| us as f32 / 1_000.0;
         self.numbers = Numbers {
@@ -961,6 +984,142 @@ mod tests {
         obs.tick(&stats, &shared, &health, t0 + 40_000);
         let level = ui.snap.lock().map(|s| s.voice_level).unwrap_or(f32::NAN);
         assert!(level > 0.5, "live voice still shows: {level}");
+    }
+
+    fn snap_of(ui: &UiState) -> UiSnapshot {
+        ui.snap
+            .lock()
+            .map(|s| s.clone())
+            .unwrap_or_else(|p| p.into_inner().clone())
+    }
+
+    /// Known defect: before QUIC knows the round trip (-1) it counted as 0 ms, so the first
+    /// second after connecting showed four bars whatever the link was like.
+    #[test]
+    fn unknown_round_trip_shows_no_bars_yet() {
+        let (mut obs, ui) = observer();
+        let stats = Stats::default();
+        let shared = NetShared::new();
+        let health = StreamHealth::default();
+        let t0 = 10_000_000;
+        shared.connected.store(true, Ordering::Relaxed);
+        shared.last_audio_us.store(t0, Ordering::Relaxed);
+        shared.quic_rtt_us.store(-1, Ordering::Relaxed);
+        obs.tick(&stats, &shared, &health, t0);
+        let s = snap_of(&ui);
+        assert_eq!(s.connection, Connection::Connected);
+        assert_eq!(s.bars, 0, "no bars decision before the round trip is known");
+        shared.quic_rtt_us.store(20_000, Ordering::Relaxed);
+        obs.tick(&stats, &shared, &health, t0 + 20_000);
+        assert_eq!(snap_of(&ui).bars, 4);
+    }
+
+    /// What the Mic sink does when a phone's stream starts or ends (`net::EngineSink`).
+    fn stream_started(shared: &NetShared) {
+        shared.session.fetch_add(1, Ordering::Relaxed);
+        shared.connected.store(true, Ordering::Relaxed);
+    }
+
+    fn stream_ended(shared: &NetShared) {
+        shared.connected.store(false, Ordering::Relaxed);
+        shared.session.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn bad_second() -> Snapshot {
+        Snapshot {
+            received: 50,
+            lost: 50,
+            ..Snapshot::default()
+        }
+    }
+
+    /// Known defect: the loss of the previous connection's last second stayed in the numbers
+    /// and showed "unstable" right after a reconnect.
+    #[test]
+    fn a_new_connection_forgets_the_previous_loss() {
+        let (mut obs, ui) = observer();
+        let stats = Stats::default();
+        let shared = NetShared::new();
+        let health = StreamHealth::default();
+        let t0 = 10_000_000;
+        shared.quic_rtt_us.store(20_000, Ordering::Relaxed);
+        stream_started(&shared);
+        shared.last_audio_us.store(t0, Ordering::Relaxed);
+        let bad = Snapshot {
+            received: 50,
+            lost: 50,
+            ..Snapshot::default()
+        };
+        obs.tick(&stats, &shared, &health, t0);
+        // The first row began before this connection did: not shown.
+        obs.second(&bad);
+        obs.tick(&stats, &shared, &health, t0 + 10_000);
+        assert_eq!(snap_of(&ui).connection, Connection::Connected);
+        // A bad whole second, then the phone drops.
+        obs.second(&bad);
+        obs.tick(&stats, &shared, &health, t0 + 20_000);
+        assert_eq!(snap_of(&ui).connection, Connection::Unstable);
+        stream_ended(&shared);
+        obs.tick(&stats, &shared, &health, t0 + 40_000);
+        assert_eq!(snap_of(&ui).connection, Connection::Searching);
+        // It comes back: a fresh start.
+        stream_started(&shared);
+        shared.last_audio_us.store(t0 + 60_000, Ordering::Relaxed);
+        obs.tick(&stats, &shared, &health, t0 + 60_000);
+        let s = snap_of(&ui);
+        assert_eq!(s.connection, Connection::Connected);
+        assert_eq!(s.numbers.loss_pct, 0.0);
+        assert_eq!(s.bars, 4);
+        // A row that still spans the drop (a quick reconnect) does not bring the loss back.
+        obs.second(&bad);
+        obs.tick(&stats, &shared, &health, t0 + 80_000);
+        assert_eq!(snap_of(&ui).connection, Connection::Connected);
+    }
+
+    /// Review I2: a stream that ends and starts again between two ticks (new parameters), or the
+    /// owner's replacement connection (wifi to cable, the same stream carries on), never shows
+    /// `connected` false to the 20 ms tick; the loss of the old path must still be forgotten.
+    #[test]
+    fn a_restart_or_a_new_path_forgets_the_previous_loss() {
+        let (mut obs, ui) = observer();
+        let stats = Stats::default();
+        let shared = NetShared::new();
+        let health = StreamHealth::default();
+        let t0 = 10_000_000;
+        shared.quic_rtt_us.store(20_000, Ordering::Relaxed);
+        shared.last_audio_us.store(t0, Ordering::Relaxed);
+        stream_started(&shared);
+        obs.tick(&stats, &shared, &health, t0);
+        obs.second(&bad_second());
+        obs.second(&bad_second());
+        obs.tick(&stats, &shared, &health, t0 + 10_000);
+        assert_eq!(snap_of(&ui).connection, Connection::Unstable);
+        // Ended and started again between two ticks.
+        stream_ended(&shared);
+        stream_started(&shared);
+        obs.tick(&stats, &shared, &health, t0 + 20_000);
+        assert_eq!(snap_of(&ui).connection, Connection::Connected);
+        obs.second(&bad_second());
+        obs.tick(&stats, &shared, &health, t0 + 30_000);
+        assert_eq!(
+            snap_of(&ui).connection,
+            Connection::Connected,
+            "spans the restart"
+        );
+        obs.second(&bad_second());
+        obs.tick(&stats, &shared, &health, t0 + 40_000);
+        assert_eq!(snap_of(&ui).connection, Connection::Unstable);
+        // The phone moved to the cable: same session, new path.
+        shared.path.fetch_add(1, Ordering::Relaxed);
+        obs.tick(&stats, &shared, &health, t0 + 50_000);
+        assert_eq!(snap_of(&ui).connection, Connection::Connected);
+        obs.second(&bad_second());
+        obs.tick(&stats, &shared, &health, t0 + 60_000);
+        assert_eq!(
+            snap_of(&ui).connection,
+            Connection::Connected,
+            "spans the switch"
+        );
     }
 
     #[test]
