@@ -195,7 +195,7 @@ async fn source_port_change_migrates_without_new_handshake() {
     };
     let mut st = setup(Congestion::Floor, script, 2);
     let mut s = st.ep.connect(&st.target(), &st.candidates()).await.unwrap();
-    let id = s.connection().stable_id();
+    let id = s.mic_sender().stable_id();
     open_mic(&mut s).await;
 
     // 2.5 s of frames across the port change at 1 s.
@@ -216,8 +216,8 @@ async fn source_port_change_migrates_without_new_handshake() {
     })
     .await;
     assert!(all_arrived, "frames sent after the port change were lost");
-    assert_eq!(s.connection().stable_id(), id);
-    assert!(s.connection().close_reason().is_none());
+    assert_eq!(s.mic_sender().stable_id(), id);
+    assert!(s.mic_sender().close_reason().is_none());
 
     // The server saw one connection: one `Connected`, no `Disconnected`.
     let events = drain(&mut st.events);
@@ -257,7 +257,7 @@ async fn clumps_run(congestion: Congestion, seed: u64) -> ClumpRun {
     let st = setup(congestion, script, seed);
     let mut s = st.ep.connect(&st.target(), &st.candidates()).await.unwrap();
     open_mic(&mut s).await;
-    let conn = s.connection();
+    let conn = s.mic_sender();
 
     let mut tick = tokio::time::interval(FRAME);
     let mut sent = 0u64;

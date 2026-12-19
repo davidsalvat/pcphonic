@@ -415,7 +415,7 @@ fn spawn_sender(
     start: Instant,
     clock: Clock,
     pcm: Arc<Vec<i16>>,
-    conn: quinn::Connection,
+    conn: pcphonic_transport::MicSender,
 ) -> thread::JoinHandle<(Vec<u64>, u32)> {
     thread::spawn(move || {
         let mut sent = Vec::with_capacity(FRAMES as usize);
@@ -433,10 +433,7 @@ fn spawn_sender(
             };
             let from = seq as usize * SAMPLES;
             let n = encode_mic(&h, &pcm[from..from + SAMPLES], &mut out).unwrap();
-            if conn
-                .send_datagram(Bytes::copy_from_slice(&out[..n]))
-                .is_err()
-            {
+            if conn.send_frame(Bytes::copy_from_slice(&out[..n])).is_err() {
                 refused += 1;
             }
             sent.push(at_us);
@@ -685,7 +682,7 @@ async fn run(
         eventually(Duration::from_secs(2), || accepted.load(Ordering::Relaxed)).await,
         "{name}: the receiver refused the stream"
     );
-    let conn = session.connection();
+    let conn = session.mic_sender();
 
     let start = Instant::now() + LEAD;
     let ticker = spawn_ticker(epoch, start + TICK_PHASE, audio, Arc::clone(&stats));

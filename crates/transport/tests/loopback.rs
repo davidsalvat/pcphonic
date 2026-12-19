@@ -7,9 +7,9 @@ mod common;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use bytes::Bytes;
+use bytes::{Bytes, BytesMut};
 use common::*;
-use pcphonic_proto::datagram::{Datagram, MicEvent, decode, encode_mic, event_kind};
+use pcphonic_proto::datagram::{Datagram, MIC_EVENT_LEN, MicEvent, decode, encode_mic, event_kind};
 use pcphonic_proto::{
     ByeReason, CODEC_PCM_I16LE, ControlMsg, Hello, Majors, MicHeader, ModState, ModuleId,
     ModuleOpen, PROTO_MINOR,
@@ -591,9 +591,9 @@ async fn thousand_mic_datagrams_arrive_and_decode() {
     assert!(s.max_datagram_size().unwrap() >= 985);
     s.open_mic(mic_open()).await.unwrap();
     expect_mic(&mut s, ModState::Open).await;
-    let conn = s.connection();
+    let conn = s.mic_sender();
     for seq in 0..1000 {
-        conn.send_datagram_wait(mic_frame(seq)).await.unwrap();
+        conn.send_frame_wait(mic_frame(seq)).await.unwrap();
         if seq % 4 == 3 {
             tokio::task::yield_now().await;
         }
@@ -1192,7 +1192,12 @@ async fn mic_event_reaches_the_sink_of_a_minor_1_pc() {
     let (_ep, mut s) = connect(&pc, &phone).await;
     s.open_mic(mic_open()).await.unwrap();
     expect_mic(&mut s, ModState::Open).await;
-    assert!(s.send_mic_event(&sensor_event(7)).unwrap(), "sent");
+    assert!(
+        s.mic_sender()
+            .send_event(&sensor_event(7), BytesMut::zeroed(MIC_EVENT_LEN))
+            .unwrap(),
+        "sent"
+    );
     s.send_mic(mic_frame(0)).unwrap();
     assert!(eventually(SHORT, || sink_events(&pc.sink).len() == 1).await);
     assert_eq!(sink_events(&pc.sink), vec![sensor_event(7)]);
@@ -1200,16 +1205,13 @@ async fn mic_event_reaches_the_sink_of_a_minor_1_pc() {
     assert_eq!(pc.server.dropped_datagrams(), 0);
 }
 
-/// A Mic kind this PC does not know (a newer phone): dropped and counted, never handed on,
-/// and the stream goes on.
+/// A Mic kind this PC does not know (a newer phone, sent raw: `MicSender` cannot send it):
+/// dropped and counted, never handed on, and the stream goes on.
 #[tokio::test]
 async fn unknown_mic_kind_is_dropped_and_counted() {
     let phone = Identity::generate().unwrap();
     let pc = start_pc(trusted(&[&phone]), |_| {});
-    let (_ep, mut s) = connect(&pc, &phone).await;
-    s.open_mic(mic_open()).await.unwrap();
-    expect_mic(&mut s, ModState::Open).await;
-    let conn = s.connection();
+    let (_ep, conn, _ctl, _) = raw_streaming(&pc, &phone, 1).await;
     conn.send_datagram_wait(Bytes::from_static(&[1, 2, 9, 9, 9]))
         .await
         .unwrap();
@@ -1274,7 +1276,10 @@ async fn minor_0_pc_never_receives_mic_events() {
     let s = ep_phone.connect_addr(&target, addr(port)).await.unwrap();
     assert_eq!(s.pc_minor(), 0);
     for seq in 0..3 {
-        assert!(!s.send_mic_event(&sensor_event(seq)).unwrap(), "gated");
+        let sender = s.mic_sender();
+        assert!(!sender.takes_events());
+        let sent = sender.send_event(&sensor_event(seq), BytesMut::zeroed(MIC_EVENT_LEN));
+        assert!(!sent.unwrap(), "gated");
     }
     s.send_mic(mic_frame(0)).unwrap();
     let kinds = tokio::time::timeout(SHORT, fake)
@@ -1290,21 +1295,38 @@ async fn minor_0_pc_never_receives_mic_events() {
 async fn minor_0_phone_streams_to_a_minor_1_pc() {
     let phone = Identity::generate().unwrap();
     let pc = start_pc(trusted(&[&phone]), |_| {});
-    let (_ep, conn) = raw_connection(&pc, &phone).await;
+    let (_ep, conn, _ctl, pc_minor) = raw_streaming(&pc, &phone, 0).await;
+    assert_eq!(pc_minor, 1);
+    for seq in 0..5 {
+        conn.send_datagram_wait(mic_frame(seq)).await.unwrap();
+    }
+    assert!(eventually(SHORT, || sink_seqs(&pc.sink).len() == 5).await);
+    assert_eq!(pc.server.dropped_datagrams(), 0);
+    assert!(sink_events(&pc.sink).is_empty());
+}
+
+/// A raw phone connection that said `Hello { minor }` and has the Mic open; returns the PC's
+/// minor too. Keep the control stream alive while streaming.
+async fn raw_streaming(
+    pc: &Pc,
+    phone: &Identity,
+    minor: u8,
+) -> (quinn::Endpoint, quinn::Connection, ControlStream, u8) {
+    let (ep, conn) = raw_connection(pc, phone).await;
     let (send, recv) = conn.open_bi().await.unwrap();
     let mut ctl = ControlStream::new(send, recv);
     ctl.send(&ControlMsg::Hello(Hello {
-        minor: 0,
+        minor,
         app_version: "0.2.0".into(),
         name: "x".into(),
         modules: 0b11,
     }))
     .await
     .unwrap();
-    match ctl.recv().await.unwrap() {
-        Some(ControlMsg::Hello(h)) => assert_eq!(h.minor, 1),
+    let pc_minor = match ctl.recv().await.unwrap() {
+        Some(ControlMsg::Hello(h)) => h.minor,
         other => panic!("expected the PC's Hello, got {other:?}"),
-    }
+    };
     ctl.send(&ControlMsg::ModuleOpen(mic_open())).await.unwrap();
     loop {
         match ctl.recv().await.unwrap() {
@@ -1316,10 +1338,33 @@ async fn minor_0_phone_streams_to_a_minor_1_pc() {
             None => panic!("stream ended"),
         }
     }
-    for seq in 0..5 {
-        conn.send_datagram_wait(mic_frame(seq)).await.unwrap();
+    (ep, conn, ctl, pc_minor)
+}
+
+/// `MicSender::send_frame` sends Mic frames only: a MicEvent (or anything else) cannot bypass
+/// the gate through it.
+#[tokio::test]
+async fn mic_sender_refuses_anything_but_a_frame() {
+    let phone = Identity::generate().unwrap();
+    let pc = start_pc(trusted(&[&phone]), |_| {});
+    let (_ep, s) = connect(&pc, &phone).await;
+    let sender = s.mic_sender();
+    assert_eq!(sender.pc_minor(), PROTO_MINOR);
+    let mut ev = [0u8; MIC_EVENT_LEN];
+    let n = pcphonic_proto::datagram::encode_mic_event(&sensor_event(1), &mut ev).unwrap();
+    for dg in [
+        Bytes::copy_from_slice(&ev[..n]),
+        Bytes::from_static(&[0, 1, 0, 0]),
+        Bytes::from_static(&[1]),
+        Bytes::new(),
+    ] {
+        assert!(matches!(
+            sender.send_frame(dg.clone()),
+            Err(pcphonic_transport::MicSendError::NotAFrame)
+        ));
+        assert!(matches!(
+            s.send_mic(dg),
+            Err(pcphonic_transport::MicSendError::NotAFrame)
+        ));
     }
-    assert!(eventually(SHORT, || sink_seqs(&pc.sink).len() == 5).await);
-    assert_eq!(pc.server.dropped_datagrams(), 0);
-    assert!(sink_events(&pc.sink).is_empty());
 }

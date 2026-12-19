@@ -24,7 +24,8 @@ const CONTROL: u8 = ModuleId::Control as u8;
 const MIC: u8 = ModuleId::Mic as u8;
 const KIND_CLOCK_PING: u8 = 0;
 const KIND_CLOCK_PONG: u8 = 1;
-const KIND_MIC_FRAME: u8 = 0;
+/// Mic datagram kind of a frame.
+pub const KIND_MIC_FRAME: u8 = 0;
 /// Mic datagram kind of a [`MicEvent`]. Only sent to a PC whose `Hello.minor` is at least
 /// [`crate::version::MIC_EVENT_MIN_MINOR`]; an older PC counts it as unknown and drops it.
 pub const KIND_MIC_EVENT: u8 = 1;

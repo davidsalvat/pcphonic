@@ -700,7 +700,7 @@ impl Supervisor {
     }
 
     fn on_cable(&self, s: &PhoneSession) -> bool {
-        in_tether(&self.ifaces, s.connection().remote_address().ip())
+        in_tether(&self.ifaces, s.remote_address().ip())
     }
 
     /// Publishes the path of the current session.
@@ -721,8 +721,9 @@ impl Supervisor {
         if s.open_mic(MIC_OPEN).await.is_err() {
             return false;
         }
-        self.send.set_connection(Some(s.connection()));
-        let ip = s.connection().remote_address().ip();
+        // The sender carries this PC's minor: a move (take_over) to another PC moves the gate.
+        self.send.set_connection(Some(s.mic_sender()));
+        let ip = s.remote_address().ip();
         self.note_answer_from(ip);
         self.publish_path(s);
         true
@@ -1106,6 +1107,24 @@ impl QuicEngine {
         }
     }
 
+    /// Queues a phone sensor event (`kind` a `pcphonic_proto::datagram::event_kind` value,
+    /// `capture_time_us` on the engine clock) for the send thread: it goes out before the next
+    /// Mic frame, three times, and only to a PC that takes events (minor 1 and later). `false`
+    /// if too many are waiting. Low rate, never blocks for long; Task 12 exposes it to Kotlin.
+    #[allow(dead_code, reason = "Task 12 calls it from the UniFFI `sensor_event`")]
+    pub fn sensor_event(&self, kind: u8, value: i16, capture_time_us: u64) -> bool {
+        self.send.push_event(kind, value, capture_time_us)
+    }
+
+    /// The send thread's counters: MicEvent datagrams sent, and sensor events dropped unsent.
+    #[allow(dead_code, reason = "Task 12 adds them to the UniFFI stats")]
+    pub fn event_counters(&self) -> (u64, u64) {
+        (
+            self.send.event_datagrams.load(Ordering::Relaxed),
+            self.send.events_unsent.load(Ordering::Relaxed),
+        )
+    }
+
     /// Says goodbye to the PC (best effort), closes the microphone and joins both threads.
     pub fn shutdown(self) {
         self.command(Cmd::Stop);
@@ -1123,6 +1142,8 @@ impl QuicEngine {
             overruns = self.send.overruns.load(Ordering::Relaxed),
             encode_failures = self.send.encode_failures.load(Ordering::Relaxed),
             send_errors = self.send.send_errors.load(Ordering::Relaxed),
+            event_datagrams = self.send.event_datagrams.load(Ordering::Relaxed),
+            events_unsent = self.send.events_unsent.load(Ordering::Relaxed),
             "engine stopped"
         );
     }

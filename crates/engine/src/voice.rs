@@ -136,6 +136,9 @@ pub struct SensorState {
 
 /// Event kinds the stage knows (`event_kind` 0..=3): one "latest `event_seq`" slot each.
 const KNOWN_EVENT_KINDS: usize = 4;
+/// A kind's latest `event_seq` this far behind the stream's newest is forgotten (a quarter of
+/// the u16 space: late repeats are a few events old, never thousands).
+const STALE_SPAN: u16 = 0x4000;
 
 /// One frame of the speech-level window.
 #[derive(Clone, Copy, Debug, Default)]
@@ -174,6 +177,8 @@ pub struct VoiceStage {
     /// `event_seq` of the event behind each known kind's current value, so a late repeat of an
     /// older event never overrides a newer one.
     event_seqs: [Option<u16>; KNOWN_EVENT_KINDS],
+    /// The newest `event_seq` seen this session (any kind, known or not).
+    newest_event_seq: Option<u16>,
     /// Tests only: every chain input frame with its seq.
     #[cfg(test)]
     tap: Vec<(u32, [f32; FRAME])>,
@@ -212,6 +217,7 @@ impl VoiceStage {
             speech_head: 0,
             sensor: SensorState::default(),
             event_seqs: [None; KNOWN_EVENT_KINDS],
+            newest_event_seq: None,
             #[cfg(test)]
             tap: Vec::new(),
             #[cfg(test)]
@@ -262,11 +268,25 @@ impl VoiceStage {
     /// are ignored, as is an event older than the one behind the kind's current value.
     fn apply_event(&mut self, e: &MicEvent) {
         self.stats.voice.events.fetch_add(1, Ordering::Relaxed);
+        // Serial-number order over the u16 wrap: `a` is newer than `b` if it is ahead by less
+        // than half the space. A kind's slot is only comparable while it is near the newest
+        // event of the stream (any kind): one further behind than `STALE_SPAN` is forgotten, so
+        // a long run of other kinds can never make a kind look older than it is.
+        let newer = |a: u16, b: u16| (1..0x8000).contains(&a.wrapping_sub(b));
+        let newest = match self.newest_event_seq {
+            Some(n) if !newer(e.event_seq, n) => n,
+            _ => e.event_seq,
+        };
+        self.newest_event_seq = Some(newest);
+        for slot in &mut self.event_seqs {
+            if slot.is_some_and(|s| newest.wrapping_sub(s) >= STALE_SPAN) {
+                *slot = None;
+            }
+        }
         let Some(last) = self.event_seqs.get_mut(usize::from(e.kind)) else {
             return;
         };
-        // Serial-number order over the u16 wrap: newer if ahead by less than half the space.
-        if last.is_some_and(|l| !(1..0x8000).contains(&e.event_seq.wrapping_sub(l))) {
+        if last.is_some_and(|l| !newer(e.event_seq, l)) {
             return;
         }
         let s = &mut self.sensor;
@@ -299,6 +319,7 @@ impl VoiceStage {
             self.chain.reset_session();
             self.sensor = SensorState::default();
             self.event_seqs = [None; KNOWN_EVENT_KINDS];
+            self.newest_event_seq = None;
             self.expected = None;
             self.marker_pending = Some(frame.seq);
             return self.flush_marker();
@@ -1733,6 +1754,32 @@ mod tests {
             .on_quic_datagram(&mic_event(0, event_kind::PROXIMITY, 1), 0);
         p.voice.run_once(0);
         assert_eq!(p.voice.sensor_state().near, Some(true));
+    }
+
+    /// One `event_seq` counter serves every kind: 40 000 posture events between two proximity
+    /// events must not make the second proximity event look older than the first.
+    #[test]
+    fn a_long_run_of_other_kinds_does_not_freeze_a_kind() {
+        let mut p = streaming();
+        let ev = mic_event(0, event_kind::PROXIMITY, 0);
+        assert_eq!(p.net.on_quic_datagram(&ev, 0), NetEvent::MicEvent);
+        p.voice.run_once(0);
+        assert_eq!(p.voice.sensor_state().near, Some(false));
+        for s in 1..=40_000u16 {
+            let value = i16::from(posture::LYING_STILL);
+            let ev = mic_event(s, event_kind::POSTURE, value);
+            assert_eq!(p.net.on_quic_datagram(&ev, 0), NetEvent::MicEvent);
+            p.voice.run_once(0);
+        }
+        let ev = mic_event(40_001, event_kind::PROXIMITY, 1);
+        assert_eq!(p.net.on_quic_datagram(&ev, 0), NetEvent::MicEvent);
+        p.voice.run_once(0);
+        assert_eq!(p.voice.sensor_state().near, Some(true), "lifted to the ear");
+        // A late repeat of a recent event (outside the 16-seq dedupe window) is still old.
+        let late = mic_event(39_980, event_kind::POSTURE, i16::from(posture::MOVING));
+        assert_eq!(p.net.on_quic_datagram(&late, 0), NetEvent::MicEvent);
+        p.voice.run_once(0);
+        assert_eq!(p.voice.sensor_state().posture, Some(posture::LYING_STILL));
     }
 
     #[test]

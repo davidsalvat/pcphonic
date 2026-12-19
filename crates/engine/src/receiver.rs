@@ -136,7 +136,9 @@ fn capacity(cfg: &ReceiverConfig) -> usize {
     cfg.capacity_frames.max(2)
 }
 
-/// Slots of each ring between threads.
+/// Slots of each ring between threads. With the stage, each sensor event (after de-duplication)
+/// also takes one frame-sized slot of ring A: fine at sensor rates (a few per second); a much
+/// higher event rate would need more slots.
 fn ring_frames(cfg: &ReceiverConfig) -> usize {
     capacity(cfg).max(4)
 }

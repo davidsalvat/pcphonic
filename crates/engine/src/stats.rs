@@ -206,7 +206,7 @@ pub struct VoiceStats {
     pub gap_resets: AtomicU64,
     /// Sequence restarts (the phone's counter jumped): the chain was reset.
     pub restarts: AtomicU64,
-    /// Frames dropped because the ring into the stage was full.
+    /// Frames or sensor events dropped because the ring into the stage (ring A) was full.
     pub ring_full: AtomicU64,
     /// Phone sensor events (`MicEvent`) that reached the stage, repeats removed.
     pub events: AtomicU64,
