@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Give the Android app the desktop app's identity (tokens, logo, Onest, components, copy) from one shared source, rebuild its screens per the spec, and sync mute, position, noise removal, numbers and problems with the PC.
+**Goal:** Give the Android app the desktop app's identity (tokens, logo, Onest, components, copy) from one shared source, rebuild its screens per the spec (with the desktop's figure live on the phone, drawn only when something moves), sync mute, position, noise removal, numbers and problems with the PC, and turn the microphone off after a long unanswered mute.
 
 **Architecture:** `design/` holds tokens, shared strings, icons and logo; a Rust generator (`tools/design-tokens`) writes the CSS/TS files of `ui/` and the Kotlin/XML files of the Android app, and `--check` keeps them in step. The phone UI is a pure `viewOf()` mapping rendered by a few Compose components. Sync uses one owner per value: the PC broadcasts `PcState`, the phone sends `PhoneWish` and `PhoneState` (protocol minor 3).
 
@@ -190,7 +190,7 @@
 
 **Interfaces:**
 - `pub const PROTO_MINOR: u8 = 3; pub const SYNC_MIN_MINOR: u8 = 3; pub const fn sync_allowed(a: u8, b: u8) -> bool`
-- `ControlMsg::PcState(PcState)`, `ControlMsg::PhoneWish(PhoneWish)`, `ControlMsg::PhoneState { problems: Vec<ProblemId> }`; type numbers 10, 11, 12.
+- `ControlMsg::PcState(PcState)`, `ControlMsg::PhoneWish(PhoneWish)`, `ControlMsg::PhoneState { problems: Vec<ProblemId>, mic_off: bool }`; type numbers 10, 11, 12.
 - `pub struct PcState { pub rev: u32, pub acked: u16, pub muted: bool, pub position: Position, pub chosen: bool, pub denoise: bool, pub bars: u8, pub problems: Vec<ProblemId>, pub numbers: Option<Numbers> }`
 - `pub struct Numbers { pub delay_us: u32, pub loss_permille: u16, pub jitter_us: u32, pub drift_ppm: i16 }`
 - `pub struct PhoneWish { pub seq: u16, pub mute: Option<bool>, pub position: Option<PositionChoice>, pub denoise: Option<bool>, pub compare: Option<bool>, pub numbers: Option<bool> }`
@@ -258,9 +258,47 @@
 - [ ] **Step 2: Run** `bun test` → FAIL.
 - [ ] **Step 3: Implement**; render with `bun run scripts/render-scenes.ts` in the smoke harness.
 - [ ] **Step 4: Run** tests, re-record screenshots, eyeball each scene on the device.
-- [ ] **Step 5: Commit** `feat(mobile): scenes from the desktop figure`.
+- [ ] **Step 5: Commit** `feat(mobile): still scenes from the desktop figure`.
 
-### Task 14: Docs and final checks
+### Task 14: Live figure on the phone, on demand
+
+**Files:**
+- Create: `ui/figure-embed/{main.ts,vite.config.ts}` (stand-alone build of `ui/src/figure`, no Svelte/Tauri), `ui/src/figure/demand.ts` (the on-demand frame scheduler)
+- Generated: `apps/mobile/android/app/src/main/assets/figure/` (built bundle; `bun run build:embed` copies it)
+- Create: `ui/LiveFigure.kt` (WebView host: `WebViewAssetLoader`, network blocked, one `@JavascriptInterface`-free channel via `WebMessagePort`), `ui/PoseSource.kt` (game rotation vector listener), `ui/FigurePolicy.kt`
+- Modify: `ui/MainScreen.kt` (`LiveFigure` over the still `SceneView`)
+- Test: `ui/src/figure/demand.test.ts`, `app/src/test/java/app/pcphonic/ui/FigurePolicyTest.kt`, `PoseSourceTest.kt`
+
+**Interfaces:**
+- `demand.ts`: `export function createScheduler(opts: { maxFps: 30; minAngleDeg: 0.5; minMoveMm: 1; settleMs: 300 }, render: () => void, now: () => number): { pose(q: Quat, motion: number): void; scene(s: SceneName): void; frameCount(): number }` — calls `requestAnimationFrame` only while something changed, a transition or prediction runs, or within `settleMs` after the last change.
+- Page entry: `window.pcphonicFigure = { setScene(name), setPose(w,x,y,z,motion), setPhone(widthMm, heightMm, depthMm) }`, called through the message port only.
+- `enum class FigureMode { Live, Still }`; `fun figureMode(batterySaver: Boolean, thermal: Int, animationsOff: Boolean, slowFrames: Boolean, visible: Boolean): FigureMode` (Still if any of the first four, or not visible).
+- `class PoseSource(sensors: SensorManager) { fun start(onPose: (FloatArray) -> Unit); fun stop() }` — registers `TYPE_GAME_ROTATION_VECTOR` at `SENSOR_DELAY_UI`, throttles to 30/s; registered only between `ON_RESUME` and `ON_PAUSE` of the main screen.
+
+- [ ] **Step 1: Failing tests**: `no_frames_300ms_after_last_change`, `at_most_30_frames_per_second_while_moving`, `tiny_moves_below_threshold_draw_nothing`, `scene_change_runs_transition_then_stops`; Kotlin: `still_in_battery_saver`, `still_when_thermal_moderate_or_worse`, `still_when_animations_off`, `still_after_2s_of_frames_over_20ms`, `sensor_unregistered_on_pause`, `throttled_to_30_per_second`.
+- [ ] **Step 2: Run** `bun test` and `./gradlew :app:testDebugUnitTest` → FAIL.
+- [ ] **Step 3: Implement**. DPR capped at 1.5, MSAA and shadows off in the embed build; WebView `onPause()` + `pauseTimers()` when the main screen is not visible; the still frame stays under the WebView until its first frame posts `ready`.
+- [ ] **Step 4: Run** tests → PASS. On the 14T Pro: debug frame counter shows ~0 frames/s with the phone still and ≤ 30 moving; `dumpsys batterystats` live vs still over 10 min: extra drain ≤ 5 % of screen-on drain; `/measure-latency` unchanged with the figure on screen. Record the numbers in `docs/measurements/`.
+- [ ] **Step 5: Commit** `feat(mobile): the live figure, drawn only when something moves`.
+
+### Task 15: Long-mute reminder and microphone off
+
+**Files:**
+- Create: `MuteReminder.kt` (timer, notification on channel "Avisos de silencio", sound or vibration by ringer mode)
+- Modify: `MicService.kt` (start/stop capture without ending the session, release/reacquire the low-latency wifi lock, notification "Micrófono apagado"), `apps/mobile/rust/src/lib.rs` (UniFFI `fn set_capture(on: bool)`; `PhoneState.mic_off`), `apps/desktop/src/lib.rs` (unmute waits for `mic_off = 0` and the first frame; no "voz puede cortarse" while `mic_off`), `values*/strings.xml` (`mute_reminder`, `mute_reminder_off`, `mute_reminder_keep`, `notif_mic_off`, channel name)
+- Test: `MuteReminderTest.kt`, `apps/mobile/rust` tests, `apps/desktop` tests
+
+**Interfaces:**
+- `class MuteReminder(clock: () -> Long, post: (Reminder) -> Unit, turnOff: () -> Unit) { fun onMuted(); fun onUnmuted(); fun onKeep(); fun onOff(); fun tick() }`; constants `REMIND_AFTER_MS = 300_000`, `ANSWER_WINDOW_MS = 30_000`.
+- `enum class Alert { Sound, Vibrate, None }`; `fun alertFor(ringerMode: Int, dndBlocks: Boolean): Alert`.
+
+- [ ] **Step 1: Failing tests**: `reminds_at_5_minutes_exactly`, `keep_restarts_5_minutes`, `no_answer_in_30s_turns_mic_off`, `off_action_turns_mic_off_at_once`, `unmute_cancels_reminder`, `alert_follows_ringer_mode`, `actions_have_public_visibility_and_no_auth`; Rust: `mic_off_sent_in_phone_state`, `capture_restart_before_unmute_ack`; desktop: `unmute_waits_for_first_frame_after_mic_off`, `no_dropout_problem_while_mic_off`.
+- [ ] **Step 2: Run** → FAIL.
+- [ ] **Step 3: Implement**; the notification actions are `PendingIntent`s to `MicService` (no activity, so they work on the lock screen).
+- [ ] **Step 4: Run** → PASS. Device: lock the phone, mute, wait 5 min (debug build allows a 20 s test interval from the developer page): sound/vibration, actions work locked, the green mic dot goes away after 30 s, unmute from the PC brings the voice back. Verify a stopped input stream restarts with the screen off on Android 14+; if not, unmute from the lock screen opens the app (spec §6.6 fallback). `/review-permissions`, `/review-realtime`, `/review-copy`.
+- [ ] **Step 5: Commit** `feat(mobile): turn the microphone off after a long unanswered mute`.
+
+### Task 16: Docs and final checks
 
 **Files:** Modify: `docs/DESIGN.md` (§7 one-owner rule, phone list → spec §6, §9 `design/` and `tools/design-tokens`), `CLAUDE.md` (Structure: `design/`, `tools/design-tokens`; Conventions: shared strings live in `design/i18n`).
 

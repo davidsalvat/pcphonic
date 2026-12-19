@@ -35,7 +35,7 @@ Goals:
 Non-goals (later, each gets its control when its feature exists — no dead controls, desktop §3):
 speaker mode ("Oír el ordenador en el móvil", "Sonar por"), battery modes, push to talk with the
 volume key, voice volume, Bluetooth, forcing a route, the quick settings tile, light theme, the
-away-from-home relay, live 3D on the phone (§3 A3).
+away-from-home relay.
 
 Anti-goals: any permission asked when the app opens; any number outside "Opciones para expertos";
 Material You dynamic colour (it would replace the brand with the wallpaper's colours); a
@@ -48,11 +48,13 @@ budget; a sync design where the two screens can disagree for longer than one mes
 
 | | Approach | Trade-off |
 |---|---|---|
-| **A1** (chosen) | **Frames of the desktop's figure**, rendered by the desktop renderer in portrait framing and shipped as images; a 200 ms cross-fade between scenes | Same artwork, zero GPU cost, tiny code. Transitions are fades, not human motion (the desktop's rule). Acceptable: the phone is the remote, the PC is the stage, and while talking the phone screen is usually off or at the ear |
-| A2 | WebView running the desktop's Three.js bundle, fed by the phone's own sensors | Identical and live, but a WebView + WebGL in a Compose app: memory, start-up lag, GPU battery while the screen is on |
-| A3 | Native port (Filament/SceneView) | Two renderers of one rig to keep identical: the opposite of "one source" |
+| A1 | Frames of the desktop's figure, rendered in portrait and shipped as images; cross-fades between scenes | Zero GPU cost, but not live and the transitions are fades (against the desktop's rule) |
+| **A2** (chosen, user 2026-12-19: "sí, pero ultra óptimo") | **The desktop's own figure bundle in a WebView, fed by the phone's own sensors, drawn only on demand** (§6.2), with A1's still frames as the instant first image and the fallback | Identical and live from one source of art; the cost is held near zero by drawing only when something moved (§6.2 budget) |
+| A3 | Native port (Filament/SceneView) | Cheaper per frame than a WebView, but two renderers of one rig to keep identical: the opposite of "one source" |
 
-A2 stays the upgrade path if the user wants live motion on the phone too (open question 1).
+The user asked for live motion on the phone with battery use kept to the minimum. What costs
+battery is drawing frames, not having a WebView: A2 draws nothing while the phone and the scene
+are still, so its idle cost is that of a static image.
 
 ### B. One source of truth for tokens
 
@@ -193,15 +195,45 @@ insets respected; the scene draws under the system bars.
 The scenes are the desktop's: `pairing` (desk, computer showing a code), `searching` (desk at 55 %
 opacity, no person), `ear`, `hand`, `pocket` (person seated, three-quarter back), `table` (desk,
 computer, phone lying on it, no person), `far` (phone alone on a side table, no computer). The
-desktop renderer gets a portrait camera per scene (same rig, same edge pass) and a script
-(`ui/scripts/render-scenes.ts`, run with Bun in the existing smoke harness) writes
-`res/drawable-nodpi/scene_<name>.webp` at 1080 × 1620 (fits xxhdpi; scaled by `ContentScale.Fit`,
-anchored to the bottom so the title never covers the phone). The drawn phone's size comes from the
-phone's own `PhoneShape` table entry for the reference phone; frames do not follow the live pose
-(§3 A1). Scene changes cross-fade in `motion.base`.
+desktop's figure code gets a portrait camera per scene (same rig, same edge pass, same transitions
+as human motion).
 
-Until the scenes are rendered (they need `feat/desktop-app` merged), the app ships the placeholder
-line drawings of the mockups as VectorDrawables.
+**Live figure (§3 A2).** The desktop's `ui/src/figure` is also built as a small stand-alone bundle
+(`ui/figure-embed/`, no Svelte, no Tauri bridge) packed into the APK's assets and loaded in one
+`WebView` behind the Compose screen (`WebViewAssetLoader`, no network access, JavaScript bridge
+limited to one inbound method). It receives the scene from `viewOf` and the phone's orientation,
+and draws the drawn phone exactly as the real one is held, like the desktop. The phone's own size
+comes from its own display metrics and model (the same `PhoneShape` values it sends to the PC).
+
+Orientation source: `TYPE_GAME_ROTATION_VECTOR` read in Kotlin (`SensorManager`, no permission, no
+magnetometer) **only while the main screen is visible**, at the sensor's UI rate, and posted to the
+page as at most 30 updates a second. This is display only and never touches the Rust engine or
+the voice (the Kotlin ↔ Rust rule is about the engine; the audio path is unaffected).
+
+Battery rules (the user's "ultra óptimo"), each one tested (§15):
+1. **Draw on demand, never in a loop.** The page renders a frame only when the pose changed by more
+   than 0.5° or 1 mm, or a transition or prediction is running; otherwise it requests no frame. A
+   still phone costs zero frames per second after 300 ms.
+2. **At most 30 frames a second**, even on 120 Hz screens; device pixel ratio capped at 1.5;
+   antialiasing by the edge pass only (no MSAA); shadows off on the phone.
+3. **Only while seen.** The WebView is paused (`onPause` + `pauseTimers`) and the sensor listener
+   unregistered when the app leaves the screen, the screen turns off, or another page (Ajustes)
+   covers it. Nothing runs in the background, ever.
+4. **Lazy and cached.** The WebView is created the first time the main screen is shown in a session
+   and kept while the activity lives; the first image on screen is the still frame of the current
+   scene (A1, `res/drawable-nodpi/scene_<name>.webp`), replaced when the live frame is ready. No
+   cold-start flash.
+5. **Steps down on its own.** System battery saver on, thermal status ≥ moderate
+   (`PowerManager.getCurrentThermalStatus`), or "remove animations": the live figure is off and the
+   still frames are shown (cross-fade `motion.base`). No setting for it: the app decides.
+6. **Budget, measured on the reference phone** (Xiaomi 14T Pro) with `dumpsys batterystats` and the
+   GPU profiler: phone still, app open → ≤ 1 frame/s average over a minute; phone moving in hand →
+   ≤ 30 frames/s; extra drain of the live figure versus the still frame ≤ 5 % of the screen-on
+   drain. If a device cannot meet it, the app keeps the still frames there (rule 5 decides by a
+   measured frame time > 20 ms over 2 s).
+
+Until the figure bundle and the still frames exist (they need `feat/desktop-app` merged), the app
+ships the placeholder line drawings of the mockups as VectorDrawables.
 
 ### 6.3 State table
 
@@ -249,6 +281,37 @@ When the cable is offered (today's `offerCable` cases) the "Cable" row is presen
 tapping it shows the cable guidance as the line ("Conecta el cable al ordenador y activa «Compartir
 conexión por USB».") with "Abrir ajustes".
 
+### 6.6 A long mute: reminder, then the microphone turns off
+
+Muting is done on the PC, so the phone keeps recording and Android keeps its green microphone dot.
+The user decided (2026-12-19) that a long mute asks, from the lock screen, whether to keep the
+microphone on, and turns it off when nobody answers:
+
+1. After **5 minutes** muted (`mute.reminder_after`), the phone plays a short sound, or vibrates
+   if the phone is on silent or vibrate (it follows the ringer mode; nothing in Do Not Disturb
+   unless the channel is allowed through), and posts a notification: "Sigues silenciado. ¿Apagamos
+   el micrófono?" with the actions **"Apagar"** and **"Dejarlo encendido"**. The actions work from
+   the lock screen without unlocking (public visibility, no authentication on the actions; the
+   text has no personal data).
+2. **"Dejarlo encendido"**: the notification goes away and the 5 minutes start again.
+3. **"Apagar"**, or **no answer in 30 seconds** (`mute.answer_window`): the phone stops capturing
+   (the AAudio stream is stopped, the green dot goes away) and releases the low-latency wifi lock.
+   The session stays connected (control only), the button stays muted on both screens, and the
+   notification becomes "Micrófono apagado" with "Volver a hablar" and "Parar".
+4. **Unmuting from anywhere** (phone button, notification, PC button) restarts capture, then the PC
+   unmutes when the first frame arrives (`PhoneState.mic_off` goes false), so the PC never fades in
+   onto silence. Restarting takes about 100–300 ms; the button shows the waiting arc meanwhile.
+5. While the mic is off, the PC shows nothing new (it is muted anyway) and never reports the
+   missing stream as a problem.
+
+New strings: `mute_reminder` "Sigues silenciado. ¿Apagamos el micrófono?", `mute_reminder_off`
+"Apagar", `mute_reminder_keep` "Dejarlo encendido", `notif_mic_off` "Micrófono apagado". The
+reminder uses its own channel "Avisos de silencio" (default importance, so it can sound) next to
+the quiet connection channel. To verify on the device: restarting an input stream while the
+microphone foreground service runs with the screen off is allowed on Android 14+ (the service was
+started from the foreground); if a build refuses, the reminder still works and "Apagar" stays as
+the only way to turn it off, with unmute asking to open the app.
+
 ## 7. Permissions on demand (phone)
 
 Today's logic in `MainActivity` (reason first, then the system dialog on "Seguir", blocked-detection,
@@ -276,6 +339,8 @@ drawing, so here text is needed:
 | Muted | "Silenciado" | "Volver a hablar", "Parar" |
 | Searching | "Buscando tu ordenador…" | "Parar" |
 | Stopped by the search timeout | "Conexión parada: no encontramos tu ordenador." | — |
+| Muted 5 min (separate channel, §6.6) | "Sigues silenciado. ¿Apagamos el micrófono?" | "Apagar", "Dejarlo encendido" |
+| Microphone off after a long mute | "Micrófono apagado" | "Volver a hablar", "Parar" |
 
 Small icon: the one-colour logo; colour (`setColor`) `accent`. Tapping opens the app. "Silenciar"
 sends the same mute wish as the button. The quick settings tile is a later item (non-goal) because
@@ -413,7 +478,9 @@ On top of `feat/desktop-app` (minor 2, control types 8 `PoseWanted`, 9 `PhoneSha
 - **Control type 11 `PhoneWish`** (phone → PC, reliable). `seq u16` plus any of: `mute u8`,
   `position u8` (0 = automatic), `denoise u8`, `compare u8` (1 down, 0 up), `numbers u8` (1 = send
   numbers). The PC applies the wish if it can and always answers with a `PcState` carrying `acked`.
-- **Control type 12 `PhoneState`** (phone → PC, reliable, on change): `problems` (repeated `u16`).
+- **Control type 12 `PhoneState`** (phone → PC, reliable, on change): `problems` (repeated `u16`),
+  `mic_off u8` (1 = capture stopped after a long mute, §6.6; the PC then expects no frames and
+  unmutes only when it goes back to 0 and frames arrive).
 - **Wire enum `Position`** (u8, never reused): 0 unknown, 1 ear, 2 hand, 3 table, 4 pocket, 5 far.
   Unknown values show as unknown (`hand` scene, no title).
 - **Wire table `ProblemId`** (u16, never reused, in `crates/proto/src/problem.rs`, mapped to
@@ -505,8 +572,17 @@ their roles; `StatusText.kt` folds into `View.kt`.
 - proto (when implemented): round-trip, truncation, unknown fields, minor gating, enum values fixed.
 - Engine: wish → state round trip over a real QUIC pair with a fake PC; phone-side mute ramp has no
   step larger than the signal's own; nothing allocated on the audio thread.
+- Live figure: a frame counter in the page (debug builds) proves rule 1 (0 frames/s 300 ms after
+  the last pose change), rule 2 (≤ 30 frames/s while moving), rule 3 (0 frames and no sensor
+  listener with the app in the background or under Ajustes) and rule 5 (battery saver or thermal
+  status → still frame); the budget of rule 6 measured once per release on the reference phone.
+- Long mute (§6.6), with a fake clock: reminder at 5:00 exactly, sound vs vibration by ringer mode,
+  "Dejarlo encendido" restarts the 5 minutes, no answer in 30 s stops capture and sends
+  `mic_off = 1`, unmute restarts capture before the PC unmutes; on the device, the actions work on
+  the lock screen without unlocking.
 - Device (`/dev-android`, mobile-mcp): every screen against the mockups; mute from each side flips
-  both in < 100 ms (screen recording); `/measure-latency` shows no change in voice delay.
+  both in < 100 ms (screen recording); `/measure-latency` shows no change in voice delay with the
+  live figure on screen.
 - Reviews: `/review-copy`, `/review-permissions` (manifest theme, MainActivity), `/review-protocol`,
   `/review-realtime` (phone-side mute, level meter), `/review-security` (Bye PhoneForgot removes trust).
 
@@ -519,21 +595,21 @@ their roles; `StatusText.kt` folds into `View.kt`.
 3. Phone look (theme, font, icons, splash, components, main screen with current data, settings
    local parts, developer page) — no protocol change, shippable alone.
 4. Protocol minor 3 + engine + PC side + synced settings + problems.
-5. Rendered scenes (needs the desktop renderer's portrait camera).
+5. Still frames, then the live figure (needs the desktop figure's portrait camera and embed bundle).
+6. Long-mute reminder (needs `PhoneState.mic_off`, step 4).
 
-## 17. Open questions for the user
+## 17. Questions asked and answered (user, 2026-12-19)
 
-1. **Live figure on the phone?** This design shows still frames of the desktop figure (battery,
-   simplicity). If you want the phone's drawing to move live like the desktop's, it costs a WebView
-   with the same 3D drawing while the screen is on (§3 A2).
-2. **Mute and the phone's microphone light.** Muting on the PC keeps the phone recording (Android
-   shows its green mic dot). Should a long mute (for example 5 minutes) also pause the phone's
-   microphone to save battery and for peace of mind?
-3. **Idle screen hint.** After the first session, the idle screen has no sentence (the grey button
-   is the call to action). Is that clear enough, or keep "Toca el micrófono para que te oigan."
-   always?
-4. **"Tus ordenadores"**: with one computer, the route menu already shows its name. Keep the list in
-   Ajustes anyway (it is where "Quitar" lives)? Proposed: yes.
+1. **Live figure on the phone**: yes, at the lowest possible battery cost → §3 A2, §6.2 rules 1–6.
+2. **Long mute and the microphone light**: sound or vibration, a notification with direct actions
+   that work without unlocking, the microphone turns off when nobody answers in 30 s, and keeping
+   it on restarts the wait → §6.6. (Reading of the answer; the 5-minute wait is the controller's
+   call.)
+3. **Idle screen hint** (still open, asked again in plainer words): after the first session, the
+   screen where nothing is being sent yet shows only the grey microphone button; is that enough, or
+   should "Toca el micrófono para que te oigan." always be there? Until answered: only the first
+   time.
+4. **"Tus ordenadores" in Ajustes even with one computer**: yes.
 
 ## 18. Left to the builder
 
