@@ -1,15 +1,25 @@
 //! [`Access`]: the persisted state plus the runtime tables, and the registry and grant methods.
 
+use crate::proof::Outstanding;
 use crate::state::{AccessState, DeviceRecord, GrantRecord, STATE_VERSION, SharedApp};
 use crate::{
     AccessError, AdminPublicKey, AppCheck, AppGrants, AppId, AppIdentity, DeviceKey, DisplayName,
     InputPolicy, InputRights, Role, ViewPolicy,
 };
 
+/// Tables that live only while the PC app runs: never persisted.
+#[derive(Debug, Default)]
+pub(crate) struct Runtime {
+    /// At most one per device.
+    pub(crate) challenges: Vec<Outstanding>,
+    pub(crate) next_challenge: u64,
+}
+
 /// The PC's access model: the one owner of every rule in this crate.
 #[derive(Debug)]
 pub struct Access {
     pub(crate) state: AccessState,
+    pub(crate) runtime: Runtime,
 }
 
 impl Access {
@@ -26,6 +36,7 @@ impl Access {
                 revocations: Vec::new(),
                 next_app_id: 1,
             },
+            runtime: Runtime::default(),
         }
     }
 
@@ -37,7 +48,10 @@ impl Access {
         if state.version != STATE_VERSION {
             return Err(AccessError::UnsupportedStateVersion(state.version));
         }
-        Ok(Self { state })
+        Ok(Self {
+            state,
+            runtime: Runtime::default(),
+        })
     }
 
     /// The state to persist.

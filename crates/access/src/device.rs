@@ -79,6 +79,11 @@ impl AdminPublicKey {
         Self::from_point(point)
     }
 
+    /// The uncompressed point, for signature verification.
+    pub(crate) fn point(&self) -> &[u8; POINT_LEN] {
+        &self.0
+    }
+
     fn from_point(point: &[u8]) -> Result<Self, AccessError> {
         let point: [u8; POINT_LEN] = point
             .try_into()
