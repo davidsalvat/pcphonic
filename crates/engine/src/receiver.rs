@@ -303,6 +303,9 @@ impl NetSide {
             // The PC's own kind, never expected from a phone: not malformed, just irrelevant.
             Ok(Datagram::ClockPing { .. }) => NetEvent::Ignored,
             Ok(Datagram::MicEvent(e)) => self.queue_event(e),
+            // Pose never belongs to the audio path (the server hands it on elsewhere): well-formed,
+            // just irrelevant here.
+            Ok(Datagram::Pose(_)) => NetEvent::Ignored,
             Err(_) => {
                 self.stats.ignored.fetch_add(1, Ordering::Relaxed);
                 NetEvent::Ignored

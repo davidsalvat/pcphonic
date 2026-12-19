@@ -25,6 +25,15 @@
 //! from the owner (wifi → cable) replaces the old one and keeps the Mic: its `ModuleOpen` with
 //! the same parameters carries the stream on with no `stream_ended` in between.
 //!
+//! # Pose (minor 2)
+//!
+//! Independent of the Mic: [`Server::set_pose_wanted`] sends `PoseWanted` to every `Ready` phone
+//! that negotiated Pose (`Hello.minor` ≥ 2 and `Hello.modules` bit 5), and again to each that
+//! connects while it is `true`. Their PoseSamples become [`ServerEvent::PoseSample`] while it is
+//! `true` (never through the Mic slot); otherwise, or from any other connection, they are counted
+//! and dropped. `PhoneShape` becomes [`ServerEvent::PhoneShape`]. Neither the model nor a sample is
+//! ever logged.
+//!
 //! # Logging
 //!
 //! Only fixed categories are logged: never quinn error text (a close reason is chosen by the
@@ -39,10 +48,12 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bytes::Bytes;
 use pcphonic_proto::control::{MAX_ADDRESSES, MAX_APP_VERSION, MAX_NAME};
-use pcphonic_proto::datagram::{Datagram, KIND_MIC_EVENT, decode, encode_clock_ping};
+use pcphonic_proto::datagram::{
+    Datagram, KIND_MIC_EVENT, KIND_POSE_SAMPLE, PoseSample, decode, encode_clock_ping,
+};
 use pcphonic_proto::{
     ByeReason, ControlMsg, Hello, Majors, ModState, ModuleId, ModuleOpen, PROTO_MINOR, PairCode,
-    PairingInfo,
+    PairingInfo, pose_allowed,
 };
 use quinn::{Connection, Endpoint, Incoming, VarInt};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -98,13 +109,16 @@ const PING_SLACK: Duration = Duration::from_millis(20);
 const ROTATE_RETRY: Duration = Duration::from_millis(10);
 /// Largest ClockPing the sink may produce.
 const PING_BUF: usize = 64;
-/// Modules the PC implements in phase 2 (`Hello` bitmask): Control and Mic.
-const PC_MODULES: u32 = (1 << ModuleId::Control as u32) | (1 << ModuleId::Mic as u32);
+/// Modules the PC implements (`Hello` bitmask): Control, Mic and (minor ≥ 2) Pose.
+const PC_MODULES: u32 =
+    (1 << ModuleId::Control as u32) | (1 << ModuleId::Mic as u32) | (1 << ModuleId::Pose as u32);
 /// First two bytes (`module, kind`) of the datagrams the Mic owner may send (spec §4.4).
 const DG_MIC_FRAME: [u8; 2] = [ModuleId::Mic as u8, 0];
 /// Minor 1: a phone sensor event (only sent by a phone to a PC that said minor ≥ 1).
 const DG_MIC_EVENT: [u8; 2] = [ModuleId::Mic as u8, KIND_MIC_EVENT];
 const DG_CLOCK_PONG: [u8; 2] = [ModuleId::Control as u8, 1];
+/// Minor 2: a phone's orientation, from a phone that negotiated Pose.
+const DG_POSE_SAMPLE: [u8; 2] = [ModuleId::Pose as u8, KIND_POSE_SAMPLE];
 
 /// Where the PC's Mic audio and clock samples go (the desktop's `NetSide`).
 ///
@@ -169,6 +183,17 @@ pub enum ServerEvent {
     MicStopped {
         fp: [u8; 32],
     },
+    /// A Pose sample from a `Ready` phone that negotiated Pose (minor ≥ 2, `Hello.modules` bit
+    /// 5), about 30 a second while [`Server::set_pose_wanted`] is `true`. Keep only the latest.
+    PoseSample(PoseSample),
+    /// What a phone looks like (`PhoneShape`, minor ≥ 2, once per connection). `model` is
+    /// personal data: never log it.
+    PhoneShape {
+        model: String,
+        /// Tenths of a millimetre; 0 = unknown.
+        screen_w: u16,
+        screen_h: u16,
+    },
 }
 
 /// `Debug` hides fingerprints, names, tokens and addresses.
@@ -182,6 +207,14 @@ impl fmt::Debug for ServerEvent {
             Self::Disconnected { .. } => f.write_str("Disconnected"),
             Self::MicStarted { .. } => f.write_str("MicStarted"),
             Self::MicStopped { .. } => f.write_str("MicStopped"),
+            Self::PoseSample(p) => f.debug_tuple("PoseSample").field(p).finish(),
+            Self::PhoneShape {
+                screen_w, screen_h, ..
+            } => f
+                .debug_struct("PhoneShape")
+                .field("screen_w", screen_w)
+                .field("screen_h", screen_h)
+                .finish_non_exhaustive(),
         }
     }
 }
@@ -206,6 +239,17 @@ struct Phone {
     id: u64,
     conn: Connection,
     tx: UnboundedSender<Out>,
+    /// The phone negotiated Pose (minor ≥ 2 and `Hello.modules` bit 5): it may get `PoseWanted`.
+    pose: bool,
+}
+
+/// What one connection's datagram task needs to know about its control side.
+#[derive(Default)]
+struct ConnFlags {
+    /// The phone is `Ready` (trusted and registered).
+    ready: AtomicBool,
+    /// The phone negotiated Pose: its PoseSamples are accepted.
+    pose: AtomicBool,
 }
 
 struct Owner {
@@ -257,6 +301,11 @@ struct Shared {
     tasks: Mutex<Vec<JoinHandle<()>>>,
     dropped: AtomicU64,
     next_id: AtomicU64,
+    /// Last value given to [`Server::set_pose_wanted`]: sent to each Pose phone that connects
+    /// while it is `true`, and Pose samples are accepted only while it is. Written and read for
+    /// connecting phones under the registry lock (so a phone hears every change in order); the
+    /// datagram path reads it without the lock.
+    pose_wanted: AtomicBool,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -322,6 +371,7 @@ impl Server {
             tasks: Mutex::new(Vec::new()),
             dropped: AtomicU64::new(0),
             next_id: AtomicU64::new(1),
+            pose_wanted: AtomicBool::new(false),
         });
         let accept = tokio::spawn(accept_loop(Arc::clone(&shared), endpoint.clone()));
         Ok((
@@ -402,6 +452,21 @@ impl Server {
         }
     }
 
+    /// Whether the PC wants the phones' Pose (the window is visible). Sent as `PoseWanted` to
+    /// every connected phone that negotiated Pose (minor ≥ 2 and `Hello.modules` bit 5), only
+    /// when the value changes; remembered, and sent again to each such phone that connects while
+    /// it is `true`. Older phones never receive it. While it is `false`, arriving Pose samples are
+    /// dropped (counted in [`Server::dropped_datagrams`]).
+    pub fn set_pose_wanted(&self, on: bool) {
+        let reg = lock(&self.shared.reg);
+        if self.shared.pose_wanted.swap(on, Ordering::Relaxed) == on {
+            return;
+        }
+        for phone in reg.phones.values().filter(|p| p.pose) {
+            let _ = phone.tx.send(Out::Msg(ControlMsg::PoseWanted { on }));
+        }
+    }
+
     /// QUIC's round-trip estimate on the Mic owner's connection (for the Advanced/CSV view).
     pub fn mic_rtt(&self) -> Option<Duration> {
         let reg = lock(&self.shared.reg);
@@ -409,8 +474,9 @@ impl Server {
         reg.phones.get(&owner.fp).map(|p| p.conn.rtt())
     }
 
-    /// Datagrams dropped: before `Ready`, unknown or unopened modules, or not from the Mic owner.
-    /// Pongs to the PC's own liveness pings are not counted.
+    /// Datagrams dropped: before `Ready`, unknown or unopened modules, not from the Mic owner, or
+    /// Pose samples not negotiated or not wanted. Pongs to the PC's own liveness pings are not
+    /// counted.
     pub fn dropped_datagrams(&self) -> u64 {
         self.shared.dropped.load(Ordering::Relaxed)
     }
@@ -711,27 +777,21 @@ async fn serve(sh: Arc<Shared>, incoming: Incoming, permit: OwnedSemaphorePermit
         return;
     };
     let id = sh.next_id.fetch_add(1, Ordering::Relaxed);
-    let ready_flag = Arc::new(AtomicBool::new(false));
+    let flags = Arc::new(ConnFlags::default());
     let datagrams = tokio::spawn(datagram_loop(
         Arc::clone(&sh),
         conn.clone(),
         id,
-        Arc::clone(&ready_flag),
+        Arc::clone(&flags),
     ));
-    control(&sh, &conn, fp, id, &ready_flag).await;
+    control(&sh, &conn, fp, id, &flags).await;
     // Idempotent: a no-op if the connection is already closed.
     close(&conn, CLOSE_NORMAL);
     let _ = datagrams.await;
 }
 
 /// Handshake done: authenticate (`Hello`, then pairing or `Ready`) and run the session.
-async fn control(
-    sh: &Arc<Shared>,
-    conn: &Connection,
-    fp: [u8; 32],
-    id: u64,
-    ready_flag: &AtomicBool,
-) {
+async fn control(sh: &Arc<Shared>, conn: &Connection, fp: [u8; 32], id: u64, flags: &ConnFlags) {
     let deadline = tokio::time::Instant::now() + AUTH_TIMEOUT;
     let (send, recv) = match tokio::time::timeout_at(deadline, conn.accept_bi()).await {
         Ok(Ok(s)) => s,
@@ -756,7 +816,10 @@ async fn control(
         }
     };
     if sh.trust.is_trusted(&fp) {
-        ready(sh, conn, ctl, fp, id, hello.name, ready_flag).await;
+        let pose = pose_allowed(PROTO_MINOR, hello.minor)
+            && hello.modules & (1 << ModuleId::Pose as u32) != 0;
+        flags.pose.store(pose, Ordering::Relaxed);
+        ready(sh, conn, ctl, fp, id, hello.name, flags).await;
     } else if sh.trust.window_open() {
         unauthenticated(sh, conn, ctl, fp, hello.name, deadline).await;
     } else {
@@ -822,7 +885,7 @@ async fn ready(
     fp: [u8; 32],
     id: u64,
     name: String,
-    ready_flag: &AtomicBool,
+    flags: &ConnFlags,
 ) {
     let (tx, mut rx) = unbounded_channel();
     let first = {
@@ -832,12 +895,19 @@ async fn ready(
         if !sh.trust.is_trusted(&fp) {
             None
         } else {
+            let pose = flags.pose.load(Ordering::Relaxed);
+            // Queued under the lock that `set_pose_wanted` takes, so the phone hears every later
+            // change after this one (the queue is sent after the PC's `Hello`).
+            if pose && sh.pose_wanted.load(Ordering::Relaxed) {
+                let _ = tx.send(Out::Msg(ControlMsg::PoseWanted { on: true }));
+            }
             let old = reg.phones.insert(
                 fp,
                 Phone {
                     id,
                     conn: conn.clone(),
                     tx,
+                    pose,
                 },
             );
             Some(match old {
@@ -853,7 +923,7 @@ async fn ready(
         bye(conn, &mut ctl, ByeReason::Forgotten).await;
         return;
     };
-    ready_flag.store(true, Ordering::Relaxed);
+    flags.ready.store(true, Ordering::Relaxed);
     if first {
         sh.emit(ServerEvent::Connected {
             fp,
@@ -988,18 +1058,30 @@ fn handle(
                 pc_name: (code == PairCode::Ok).then(|| sh.pc_name.clone()),
             })
         }
+        ControlMsg::PhoneShape {
+            model,
+            screen_w,
+            screen_h,
+        } => {
+            sh.emit(ServerEvent::PhoneShape {
+                model,
+                screen_w,
+                screen_h,
+            });
+            Step::Continue
+        }
         ControlMsg::Bye(_) => Step::Stop,
         // Anything else (a repeated Hello, PC-only messages) is ignored.
         _ => Step::Continue,
     }
 }
 
-/// Reads datagrams (Mic frames and ClockPongs of the streaming connection go to the sink, the
-/// rest is counted and dropped) and sends ClockPings: the sink's while this connection streams,
+/// Reads datagrams (Mic frames and ClockPongs of the streaming connection go to the sink, Pose
+/// samples become events, the rest is counted and dropped) and sends ClockPings: the sink's while this connection streams,
 /// the server's own at 1/s while it is `Ready` but not streaming, so a waiting or idle phone
 /// keeps hearing the PC (its 3 s loss rule, spec §4.7). Pongs to the server's own pings are
 /// expected traffic: discarded, and not counted as dropped.
-async fn datagram_loop(sh: Arc<Shared>, conn: Connection, id: u64, ready: Arc<AtomicBool>) {
+async fn datagram_loop(sh: Arc<Shared>, conn: Connection, id: u64, flags: Arc<ConnFlags>) {
     let mut tick = tokio::time::interval(PING_FAST);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut pinger = Pinger::default();
@@ -1009,12 +1091,12 @@ async fn datagram_loop(sh: Arc<Shared>, conn: Connection, id: u64, ready: Arc<At
             dg = conn.read_datagram() => {
                 let Ok(dg) = dg else { return };
                 let arrival = (sh.clock)();
-                if !pinger.is_own_pong(&dg) && !deliver(&sh, id, &dg, arrival) {
+                if !pinger.is_own_pong(&dg) && !deliver(&sh, id, &flags, &dg, arrival) {
                     sh.dropped.fetch_add(1, Ordering::Relaxed);
                 }
             }
             _ = tick.tick() => {
-                let ready = ready.load(Ordering::Relaxed);
+                let ready = flags.ready.load(Ordering::Relaxed);
                 let n = pinger.make(&sh, id, ready, &mut buf);
                 if let Some(ping) = buf.get(..n).filter(|p| !p.is_empty()) {
                     let _ = conn.send_datagram(Bytes::copy_from_slice(ping));
@@ -1025,11 +1107,24 @@ async fn datagram_loop(sh: Arc<Shared>, conn: Connection, id: u64, ready: Arc<At
 }
 
 /// Hands `dg` to the sink if it is a Mic frame, a MicEvent or a ClockPong of the streaming
-/// connection.
-fn deliver(sh: &Shared, id: u64, dg: &[u8], arrival_us: u64) -> bool {
+/// connection, or emits it as [`ServerEvent::PoseSample`] if it is a PoseSample from a `Ready`
+/// phone that negotiated Pose (never through the Mic slot: Pose does not touch the audio path).
+fn deliver(sh: &Shared, id: u64, flags: &ConnFlags, dg: &[u8], arrival_us: u64) -> bool {
     let Some(kind) = dg.get(..2) else {
         return false;
     };
+    if kind == DG_POSE_SAMPLE {
+        let allowed = flags.ready.load(Ordering::Relaxed)
+            && flags.pose.load(Ordering::Relaxed)
+            && sh.pose_wanted.load(Ordering::Relaxed);
+        return match decode(dg) {
+            Ok(Datagram::Pose(p)) if allowed => {
+                sh.emit(ServerEvent::PoseSample(p));
+                true
+            }
+            _ => false,
+        };
+    }
     if ![DG_MIC_FRAME, DG_MIC_EVENT, DG_CLOCK_PONG]
         .iter()
         .any(|k| k == kind)
@@ -1132,8 +1227,8 @@ mod tests {
     }
 
     #[test]
-    fn pc_modules_are_control_and_mic() {
-        assert_eq!(PC_MODULES, 0b11);
+    fn pc_modules_are_control_mic_and_pose() {
+        assert_eq!(PC_MODULES, 0b10_0011);
     }
 
     #[test]

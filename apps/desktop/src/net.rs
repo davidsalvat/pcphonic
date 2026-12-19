@@ -489,6 +489,9 @@ impl Control {
             }
             ServerEvent::MicStarted { .. } => println!("The phone's microphone is on"),
             ServerEvent::MicStopped { .. } => println!("The phone's microphone is off"),
+            // The console never asks for Pose (`set_pose_wanted` is never called here), and it
+            // draws no phone: nothing to do. Never logged (the model is personal data).
+            ServerEvent::PoseSample(_) | ServerEvent::PhoneShape { .. } => {}
         }
     }
 

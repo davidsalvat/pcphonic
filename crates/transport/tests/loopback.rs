@@ -9,7 +9,10 @@ use std::time::{Duration, Instant};
 
 use bytes::{Bytes, BytesMut};
 use common::*;
-use pcphonic_proto::datagram::{Datagram, MIC_EVENT_LEN, MicEvent, decode, encode_mic, event_kind};
+use pcphonic_proto::datagram::{
+    Datagram, MIC_EVENT_LEN, MicEvent, POSE_SAMPLE_LEN, PoseSample, decode, encode_mic,
+    encode_pose, event_kind, pose_flags,
+};
 use pcphonic_proto::{
     ByeReason, CODEC_PCM_I16LE, ControlMsg, Hello, Majors, MicHeader, ModState, ModuleId,
     ModuleOpen, PROTO_MINOR,
@@ -1181,7 +1184,7 @@ async fn pc_minor_is_reported() {
     let pc = start_pc(trusted(&[&phone]), |_| {});
     let (_ep, s) = connect(&pc, &phone).await;
     assert_eq!(s.pc_minor(), PROTO_MINOR);
-    assert_eq!(PROTO_MINOR, 1);
+    assert_eq!(PROTO_MINOR, 2);
 }
 
 /// Minor-1 phone -> minor-1 PC: the event reaches the sink and is not counted as dropped.
@@ -1289,14 +1292,14 @@ async fn minor_0_pc_never_receives_mic_events() {
     assert_eq!(kinds, vec![[1, 0]], "only the Mic frame");
 }
 
-/// Minor-0 phone (a raw client that says `Hello { minor: 0 }`) -> minor-1 PC: the PC says
-/// minor 1, and the old phone's audio reaches the sink as before.
+/// Minor-0 phone (a raw client that says `Hello { minor: 0 }`) -> today's PC: the PC says its
+/// minor, and the old phone's audio reaches the sink as before.
 #[tokio::test]
 async fn minor_0_phone_streams_to_a_minor_1_pc() {
     let phone = Identity::generate().unwrap();
     let pc = start_pc(trusted(&[&phone]), |_| {});
     let (_ep, conn, _ctl, pc_minor) = raw_streaming(&pc, &phone, 0).await;
-    assert_eq!(pc_minor, 1);
+    assert_eq!(pc_minor, PROTO_MINOR);
     for seq in 0..5 {
         conn.send_datagram_wait(mic_frame(seq)).await.unwrap();
     }
@@ -1367,4 +1370,336 @@ async fn mic_sender_refuses_anything_but_a_frame() {
             Err(pcphonic_transport::MicSendError::NotAFrame)
         ));
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Pose (minor 2): PoseWanted, PoseSample, PhoneShape
+// ---------------------------------------------------------------------------------------------
+
+fn pose_sample(seq: u16) -> PoseSample {
+    PoseSample {
+        seq,
+        capture_time_us: 7_000 + u64::from(seq),
+        quat: [16_384, 0, -5, 9],
+        motion: 3,
+        flags: pose_flags::NEAR,
+    }
+}
+
+/// Server events within `within` that `pick` keeps.
+async fn server_events<T>(
+    pc: &mut Pc,
+    within: Duration,
+    mut pick: impl FnMut(ServerEvent) -> Option<T>,
+) -> Vec<T> {
+    let end = tokio::time::Instant::now() + within;
+    let mut out = Vec::new();
+    while let Ok(Some(e)) = tokio::time::timeout_at(end, pc.events.recv()).await {
+        if let Some(t) = pick(e) {
+            out.push(t);
+        }
+    }
+    out
+}
+
+fn as_pose(e: ServerEvent) -> Option<PoseSample> {
+    match e {
+        ServerEvent::PoseSample(p) => Some(p),
+        _ => None,
+    }
+}
+
+/// The next server event `pick` keeps, within `within`.
+async fn server_event<T>(
+    pc: &mut Pc,
+    within: Duration,
+    mut pick: impl FnMut(ServerEvent) -> Option<T>,
+) -> Option<T> {
+    let end = tokio::time::Instant::now() + within;
+    while let Ok(Some(e)) = tokio::time::timeout_at(end, pc.events.recv()).await {
+        if let Some(t) = pick(e) {
+            return Some(t);
+        }
+    }
+    None
+}
+
+#[tokio::test]
+async fn both_sides_advertise_pose_with_minor_2() {
+    let phone = Identity::generate().unwrap();
+    let pc = start_pc(trusted(&[&phone]), |_| {});
+    let (_ep, conn) = raw_connection(&pc, &phone).await;
+    let (send, recv) = conn.open_bi().await.unwrap();
+    let mut ctl = ControlStream::new(send, recv);
+    ctl.send(&raw_hello(2, 0b10_0011)).await.unwrap();
+    let Some(ControlMsg::Hello(h)) = ctl.recv().await.unwrap() else {
+        panic!("expected the PC's Hello");
+    };
+    assert_eq!(h.minor, 2);
+    assert_ne!(
+        h.modules & (1 << ModuleId::Pose as u32),
+        0,
+        "PC advertises Pose"
+    );
+}
+
+#[tokio::test]
+async fn pose_samples_reach_the_server() {
+    let phone = Identity::generate().unwrap();
+    let mut pc = start_pc(trusted(&[&phone]), |_| {});
+    let (_ep, s) = connect(&pc, &phone).await;
+    pc.server.set_pose_wanted(true);
+    assert!(
+        eventually(SHORT, || s.pose_wanted()).await,
+        "PoseWanted reached the phone"
+    );
+    for seq in 0..3 {
+        let sent = s.send_pose(&pose_sample(seq), BytesMut::zeroed(POSE_SAMPLE_LEN));
+        assert!(sent.unwrap(), "sent");
+    }
+    let got = server_events(&mut pc, Duration::from_millis(500), as_pose).await;
+    assert_eq!(got, (0..3).map(pose_sample).collect::<Vec<_>>());
+    assert_eq!(pc.server.dropped_datagrams(), 0);
+    // Pose never goes to the Mic sink.
+    assert!(pc.sink.get(|r| r.datagrams.iter().all(|(d, _)| d[0] != 5)));
+}
+
+#[tokio::test]
+async fn pose_not_sent_until_wanted() {
+    let phone = Identity::generate().unwrap();
+    let mut pc = start_pc(trusted(&[&phone]), |_| {});
+    let (_ep, s) = connect(&pc, &phone).await;
+    assert!(!s.pose_wanted(), "a new connection starts at false");
+    let sent = s.send_pose(&pose_sample(1), BytesMut::zeroed(POSE_SAMPLE_LEN));
+    assert!(!sent.unwrap(), "not wanted: nothing sent");
+    pc.server.set_pose_wanted(true);
+    assert!(eventually(SHORT, || s.pose_wanted()).await);
+    pc.server.set_pose_wanted(false);
+    assert!(eventually(SHORT, || !s.pose_wanted()).await);
+    let sent = s.send_pose(&pose_sample(2), BytesMut::zeroed(POSE_SAMPLE_LEN));
+    assert!(!sent.unwrap(), "no longer wanted: nothing sent");
+    let got = server_events(&mut pc, Duration::from_millis(300), as_pose).await;
+    assert!(got.is_empty(), "{got:?}");
+}
+
+#[tokio::test]
+async fn pose_wanted_resent_on_reconnect() {
+    let phone = Identity::generate().unwrap();
+    let pc = start_pc(trusted(&[&phone]), |_| {});
+    let (_ep, s) = connect(&pc, &phone).await;
+    pc.server.set_pose_wanted(true);
+    assert!(eventually(SHORT, || s.pose_wanted()).await);
+    s.close(ByeReason::UserStopped).await;
+    // A new connection hears it again without another call.
+    let (_ep2, s2) = connect(&pc, &phone).await;
+    assert!(eventually(SHORT, || s2.pose_wanted()).await);
+    // A replacement connection too (wifi -> cable).
+    let (_ep3, s3) = connect(&pc, &phone).await;
+    assert!(eventually(SHORT, || s3.pose_wanted()).await);
+}
+
+/// A minor-1 phone (and a minor-2 phone that does not advertise Pose) never receives
+/// `PoseWanted`; `set_pose_wanted` is not an error.
+#[tokio::test]
+async fn old_phone_gets_no_pose_wanted() {
+    for (minor, modules) in [(1, 0b11), (2, 0b11)] {
+        let phone = Identity::generate().unwrap();
+        let pc = start_pc(trusted(&[&phone]), |_| {});
+        pc.server.set_pose_wanted(true);
+        let (_ep, conn) = raw_connection(&pc, &phone).await;
+        let (send, recv) = conn.open_bi().await.unwrap();
+        let mut ctl = ControlStream::new(send, recv);
+        ctl.send(&raw_hello(minor, modules)).await.unwrap();
+        pc.server.set_pose_wanted(false);
+        pc.server.set_pose_wanted(true);
+        let mut seen = Vec::new();
+        let end = tokio::time::Instant::now() + Duration::from_millis(500);
+        while let Ok(Ok(Some(msg))) = tokio::time::timeout_at(end, ctl.recv()).await {
+            seen.push(msg);
+        }
+        assert!(
+            matches!(seen.first(), Some(ControlMsg::Hello(_))),
+            "{seen:?}"
+        );
+        assert!(
+            !seen
+                .iter()
+                .any(|m| matches!(m, ControlMsg::PoseWanted { .. })),
+            "minor {minor}, modules {modules:#b}: {seen:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn phone_shape_reaches_the_server() {
+    let phone = Identity::generate().unwrap();
+    let mut pc = start_pc(trusted(&[&phone]), |_| {});
+    let (_ep, mut s) = connect(&pc, &phone).await;
+    assert!(s.send_shape("Xiaomi 2407FPN8EG", 700, 1550).await.unwrap());
+    let shape = server_event(&mut pc, SHORT, |e| match e {
+        ServerEvent::PhoneShape {
+            model,
+            screen_w,
+            screen_h,
+        } => Some((model, screen_w, screen_h)),
+        _ => None,
+    })
+    .await;
+    assert_eq!(shape, Some(("Xiaomi 2407FPN8EG".to_owned(), 700, 1550)));
+    let text = format!(
+        "{:?}",
+        ServerEvent::PhoneShape {
+            model: "Xiaomi 2407FPN8EG".into(),
+            screen_w: 700,
+            screen_h: 1550
+        }
+    );
+    assert!(!text.contains("Xiaomi"), "{text}");
+}
+
+/// A model longer than 48 bytes is cut on a character boundary, not refused.
+#[tokio::test]
+async fn long_phone_model_is_truncated() {
+    let phone = Identity::generate().unwrap();
+    let mut pc = start_pc(trusted(&[&phone]), |_| {});
+    let (_ep, mut s) = connect(&pc, &phone).await;
+    let long = "é".repeat(30);
+    assert!(s.send_shape(&long, 0, 0).await.unwrap());
+    let model = server_event(&mut pc, SHORT, |e| match e {
+        ServerEvent::PhoneShape { model, .. } => Some(model),
+        _ => None,
+    })
+    .await
+    .unwrap();
+    assert_eq!(model, "é".repeat(24));
+}
+
+/// Minor-2 phone -> minor-1 PC (a fake PC): no Pose, no PhoneShape, even if the old PC
+/// misbehaves and sends `PoseWanted`; its audio still flows.
+#[tokio::test]
+async fn minor_1_pc_never_receives_pose_or_shape() {
+    let phone = Identity::generate().unwrap();
+    let pc_id = Identity::generate().unwrap();
+    let trust = Arc::new(TrustState::new(trusted(&[&phone])));
+    let cfg = pcphonic_transport::server_config(
+        &pc_id,
+        Arc::clone(&trust),
+        pcphonic_transport::Congestion::Floor,
+    )
+    .unwrap();
+    let ep = pcphonic_transport::make_endpoint(
+        std::net::UdpSocket::bind("127.0.0.1:0").unwrap(),
+        Some(cfg),
+    )
+    .unwrap();
+    let port = ep.local_addr().unwrap().port();
+    let server = ep.clone();
+    let fake = tokio::spawn(async move {
+        let conn = server.accept().await.unwrap().await.unwrap();
+        let (send, recv) = conn.accept_bi().await.unwrap();
+        let mut ctl = ControlStream::new(send, recv);
+        assert!(matches!(ctl.recv().await, Ok(Some(ControlMsg::Hello(_)))));
+        ctl.send(&ControlMsg::Hello(Hello {
+            minor: 1,
+            app_version: "0.2.0".into(),
+            name: "OLD-PC".into(),
+            modules: 0b10_0011,
+        }))
+        .await
+        .unwrap();
+        ctl.send(&ControlMsg::PoseWanted { on: true })
+            .await
+            .unwrap();
+        let mut kinds = Vec::new();
+        loop {
+            let dg = conn.read_datagram().await.unwrap();
+            kinds.push([dg[0], dg[1]]);
+            if dg[..2] == [1, 0] {
+                break;
+            }
+        }
+        // Nothing but the Hello on the control stream.
+        let mut msgs = Vec::new();
+        let end = tokio::time::Instant::now() + Duration::from_millis(200);
+        while let Ok(Ok(Some(m))) = tokio::time::timeout_at(end, ctl.recv()).await {
+            msgs.push(m);
+        }
+        (kinds, msgs)
+    });
+    let target = PcTarget {
+        fp: pc_id.fingerprint(),
+        majors: None,
+    };
+    let ep_phone = phone_endpoint(&phone);
+    let mut s = ep_phone.connect_addr(&target, addr(port)).await.unwrap();
+    assert_eq!(s.pc_minor(), 1);
+    assert!(!s.send_shape("Pixel 8", 1, 1).await.unwrap(), "gated");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let sent = s.send_pose(&pose_sample(1), BytesMut::zeroed(POSE_SAMPLE_LEN));
+    assert!(!sent.unwrap(), "gated");
+    s.send_mic(mic_frame(0)).unwrap();
+    let (kinds, msgs) = tokio::time::timeout(SHORT, fake)
+        .await
+        .expect("the fake PC got the Mic frame")
+        .unwrap();
+    assert_eq!(kinds, vec![[1, 0]], "only the Mic frame");
+    assert!(msgs.is_empty(), "{msgs:?}");
+}
+
+/// A Pose datagram from a phone that did not negotiate Pose is dropped and counted.
+#[tokio::test]
+async fn pose_from_an_old_phone_is_dropped() {
+    let phone = Identity::generate().unwrap();
+    let mut pc = start_pc(trusted(&[&phone]), |_| {});
+    let (_ep, conn, _ctl, _) = raw_streaming(&pc, &phone, 1).await;
+    let mut buf = [0u8; POSE_SAMPLE_LEN];
+    let n = encode_pose(&pose_sample(1), &mut buf).unwrap();
+    conn.send_datagram_wait(Bytes::copy_from_slice(&buf[..n]))
+        .await
+        .unwrap();
+    assert!(eventually(SHORT, || pc.server.dropped_datagrams() == 1).await);
+    let got = server_events(&mut pc, Duration::from_millis(200), as_pose).await;
+    assert!(got.is_empty());
+}
+
+fn raw_hello(minor: u8, modules: u32) -> ControlMsg {
+    ControlMsg::Hello(Hello {
+        minor,
+        app_version: "0.2.0".into(),
+        name: "x".into(),
+        modules,
+    })
+}
+
+/// A Pose phone that sends samples the PC did not ask for (a raw client ignoring the rule): they
+/// are dropped and counted, never handed on; once wanted they arrive.
+#[tokio::test]
+async fn unwanted_pose_is_dropped() {
+    let phone = Identity::generate().unwrap();
+    let mut pc = start_pc(trusted(&[&phone]), |_| {});
+    let (_ep, conn) = raw_connection(&pc, &phone).await;
+    let (send, recv) = conn.open_bi().await.unwrap();
+    let mut ctl = ControlStream::new(send, recv);
+    ctl.send(&raw_hello(2, 0b10_0011)).await.unwrap();
+    assert!(matches!(
+        ctl.recv().await.unwrap(),
+        Some(ControlMsg::Hello(_))
+    ));
+    let mut buf = [0u8; POSE_SAMPLE_LEN];
+    let n = encode_pose(&pose_sample(1), &mut buf).unwrap();
+    let dg = Bytes::copy_from_slice(&buf[..n]);
+    conn.send_datagram_wait(dg.clone()).await.unwrap();
+    assert!(eventually(SHORT, || pc.server.dropped_datagrams() == 1).await);
+    pc.server.set_pose_wanted(true);
+    loop {
+        match ctl.recv().await.unwrap() {
+            Some(ControlMsg::PoseWanted { on: true }) => break,
+            Some(_) => continue,
+            None => panic!("stream ended"),
+        }
+    }
+    conn.send_datagram_wait(dg).await.unwrap();
+    let got = server_event(&mut pc, SHORT, as_pose).await;
+    assert_eq!(got, Some(pose_sample(1)));
+    assert_eq!(pc.server.dropped_datagrams(), 1);
 }

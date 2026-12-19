@@ -650,11 +650,11 @@ fn pair_once_with_a_damaged_identity_says_so() {
 const EV: [u8; 2] = [ModuleId::Mic as u8, 1];
 const FR: [u8; 2] = [ModuleId::Mic as u8, 0];
 
-/// Through the real send thread to a minor-1 PC: each event goes out three times with one
+/// Through the real send thread to a minor-2 PC: each event goes out three times with one
 /// `event_seq`, each copy right before a Mic frame.
 #[test]
 fn sensor_event_goes_out_three_times_before_the_next_frames() {
-    assert_eq!(PROTO_MINOR, 1);
+    assert_eq!(PROTO_MINOR, 2);
     let phone = Identity::generate().unwrap();
     let pc = Pc::start(trusted(&[&phone]));
     let (engine, _mic) = streaming(&phone, &pc, Timing::PRODUCTION);

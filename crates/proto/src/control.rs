@@ -20,6 +20,8 @@
 //! | 5 | `ModuleState` | 1: module `u8`; 2: state `u8`. PC → phone; phone → PC only as `{Mic, Closed}` = "I stop streaming the Mic" |
 //! | 6 | `Bye` | 1: reason `u8` |
 //! | 7 | `Addresses` | 1: port `u16`; 2 (repeated): address, tag `4` + 4 bytes or `6` + 16 bytes |
+//! | 8 | `PoseWanted` (minor ≥ 2) | 1: on `u8` (0 off, anything else on). PC → phone |
+//! | 9 | `PhoneShape` (minor ≥ 2) | 1: model (≤ 48); 2: screen width `u16`; 3: screen height `u16` (tenths of a mm, 0 = unknown). Phone → PC |
 
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -34,6 +36,8 @@ pub const MAX_APP_VERSION: usize = 32;
 pub const MAX_NAME: usize = 64;
 /// Most addresses kept from one `Addresses` message.
 pub const MAX_ADDRESSES: usize = 8;
+/// Longest phone model in a `PhoneShape`, in bytes.
+pub const MAX_MODEL: usize = 48;
 
 /// `len u16` + `type u8`.
 const FRAME_HEADER: usize = 3;
@@ -44,6 +48,8 @@ const T_MODULE_OPEN: u8 = 4;
 const T_MODULE_STATE: u8 = 5;
 const T_BYE: u8 = 6;
 const T_ADDRESSES: u8 = 7;
+const T_POSE_WANTED: u8 = 8;
+const T_PHONE_SHAPE: u8 = 9;
 const ADDR_V4: u8 = 4;
 const ADDR_V6: u8 = 6;
 
@@ -157,6 +163,22 @@ pub enum ControlMsg {
         port: u16,
         addrs: Vec<IpAddr>,
     },
+    /// PC → phone (minor ≥ 2): stream [`crate::datagram::PoseSample`]s (`on`) or stop. The phone
+    /// keeps the last value for the life of the connection; a new connection starts at `false`.
+    PoseWanted {
+        on: bool,
+    },
+    /// Phone → PC (minor ≥ 2), once after `Hello`: what the phone looks like, so the PC can draw
+    /// it at its real size.
+    PhoneShape {
+        /// `Build.MANUFACTURER + " " + Build.MODEL`, UTF-8, at most [`MAX_MODEL`] bytes. Never
+        /// logged.
+        model: String,
+        /// Physical screen width, tenths of a millimetre (0 = unknown).
+        screen_w: u16,
+        /// Physical screen height, tenths of a millimetre (0 = unknown).
+        screen_h: u16,
+    },
 }
 
 /// Placeholder printed instead of secrets and personal data (token, names, addresses).
@@ -199,6 +221,15 @@ impl fmt::Debug for ControlMsg {
                 .debug_struct("Addresses")
                 .field("count", &addrs.len())
                 .finish_non_exhaustive(),
+            Self::PoseWanted { on } => f.debug_struct("PoseWanted").field("on", on).finish(),
+            Self::PhoneShape {
+                screen_w, screen_h, ..
+            } => f
+                .debug_struct("PhoneShape")
+                .field("model", &REDACTED)
+                .field("screen_w", screen_w)
+                .field("screen_h", screen_h)
+                .finish(),
         }
     }
 }
@@ -287,6 +318,16 @@ fn encode_into(msg: &ControlMsg, out: &mut Vec<u8>, start: usize) -> Result<(), 
                 tlv(out, 2, &value[..len]);
             }
         }
+        ControlMsg::PoseWanted { on } => tlv(out, 1, &[u8::from(*on)]),
+        ControlMsg::PhoneShape {
+            model,
+            screen_w,
+            screen_h,
+        } => {
+            tlv(out, 1, checked_str(model, MAX_MODEL)?);
+            tlv(out, 2, &screen_w.to_le_bytes());
+            tlv(out, 3, &screen_h.to_le_bytes());
+        }
     }
     let body = out.len() - start - FRAME_HEADER;
     let len = u16::try_from(body)
@@ -306,6 +347,8 @@ fn msg_type(msg: &ControlMsg) -> u8 {
         ControlMsg::ModuleState { .. } => T_MODULE_STATE,
         ControlMsg::Bye(_) => T_BYE,
         ControlMsg::Addresses { .. } => T_ADDRESSES,
+        ControlMsg::PoseWanted { .. } => T_POSE_WANTED,
+        ControlMsg::PhoneShape { .. } => T_PHONE_SHAPE,
     }
 }
 
@@ -528,6 +571,33 @@ fn decode_body(msg_type: u8, body: &[u8]) -> Result<Decoded, ControlError> {
                 addrs,
             }
         }
+        T_POSE_WANTED => {
+            let mut on = None;
+            for field in fields {
+                if let (1, v) = field? {
+                    on = Some(f.u8(1, v)? != 0);
+                }
+            }
+            ControlMsg::PoseWanted {
+                on: f.required(1, on)?,
+            }
+        }
+        T_PHONE_SHAPE => {
+            let (mut model, mut w, mut h) = (None, None, None);
+            for field in fields {
+                match field? {
+                    (1, v) => model = Some(f.str(1, v, MAX_MODEL)?),
+                    (2, v) => w = Some(u16::from_le_bytes(f.fixed(2, v)?)),
+                    (3, v) => h = Some(u16::from_le_bytes(f.fixed(3, v)?)),
+                    _ => {}
+                }
+            }
+            ControlMsg::PhoneShape {
+                model: f.required(1, model)?.to_owned(),
+                screen_w: f.required(2, w)?,
+                screen_h: f.required(3, h)?,
+            }
+        }
         other => return Ok(Decoded::Unknown { msg_type: other }),
     };
     Ok(Decoded::Msg(msg))
@@ -623,6 +693,14 @@ mod tests {
                 proptest::collection::vec(ip(), 0..=MAX_ADDRESSES)
             )
                 .prop_map(|(port, addrs)| ControlMsg::Addresses { port, addrs }),
+            any::<bool>().prop_map(|on| ControlMsg::PoseWanted { on }),
+            (short_string(MAX_MODEL), any::<u16>(), any::<u16>()).prop_map(
+                |(model, screen_w, screen_h)| ControlMsg::PhoneShape {
+                    model,
+                    screen_w,
+                    screen_h
+                }
+            ),
         ]
     }
 
@@ -790,6 +868,100 @@ mod tests {
                 assert!(!text.contains(secret), "{secret} in {text}");
             }
         }
+    }
+
+    fn shape() -> ControlMsg {
+        ControlMsg::PhoneShape {
+            model: "Xiaomi 2407FPN8EG".into(),
+            screen_w: 700,
+            screen_h: 1550,
+        }
+    }
+
+    #[test]
+    fn pose_wanted_and_phone_shape_round_trip() {
+        for msg in [
+            ControlMsg::PoseWanted { on: true },
+            ControlMsg::PoseWanted { on: false },
+            shape(),
+            ControlMsg::PhoneShape {
+                model: String::new(),
+                screen_w: 0,
+                screen_h: 0,
+            },
+        ] {
+            assert_eq!(decoded(&frame(&msg)), Ok(Decoded::Msg(msg)));
+        }
+        // Hand-written bytes: PoseWanted is type 8, tag 1 = on (0 or 1).
+        assert_eq!(
+            decoded(&raw(8, &[1, 1, 1])),
+            Ok(Decoded::Msg(ControlMsg::PoseWanted { on: true }))
+        );
+        assert_eq!(
+            decoded(&raw(8, &[1, 1, 0])),
+            Ok(Decoded::Msg(ControlMsg::PoseWanted { on: false }))
+        );
+        // PhoneShape is type 9: 1 model, 2 screen_w, 3 screen_h; an unknown tag is skipped.
+        let body = [
+            1, 2, b'A', b'B', 9, 1, 0, 2, 2, 0xbc, 0x02, 3, 2, 0x0e, 0x06,
+        ];
+        assert_eq!(
+            decoded(&raw(9, &body)),
+            Ok(Decoded::Msg(ControlMsg::PhoneShape {
+                model: "AB".into(),
+                screen_w: 700,
+                screen_h: 1550,
+            }))
+        );
+        // Missing fields are errors.
+        assert_eq!(
+            decoded(&raw(8, &[])),
+            Err(ControlError::MissingField {
+                msg_type: 8,
+                tag: 1
+            })
+        );
+        assert_eq!(
+            decoded(&raw(9, &[1, 0, 2, 2, 0, 0])),
+            Err(ControlError::MissingField {
+                msg_type: 9,
+                tag: 3
+            })
+        );
+    }
+
+    #[test]
+    fn phone_shape_model_over_48_bytes_is_rejected() {
+        assert_eq!(MAX_MODEL, 48);
+        let msg = ControlMsg::PhoneShape {
+            model: "x".repeat(MAX_MODEL + 1),
+            screen_w: 1,
+            screen_h: 1,
+        };
+        let mut out = Vec::new();
+        assert_eq!(
+            encode_frame(&msg, &mut out),
+            Err(ControlError::StringTooLong)
+        );
+        assert!(out.is_empty());
+        let mut body = vec![1, 49];
+        body.extend_from_slice(&[b'x'; 49]);
+        body.extend_from_slice(&[2, 2, 0, 0, 3, 2, 0, 0]);
+        assert_eq!(decoded(&raw(9, &body)), Err(ControlError::StringTooLong));
+        // Exactly 48 bytes is fine.
+        let msg = ControlMsg::PhoneShape {
+            model: "x".repeat(MAX_MODEL),
+            screen_w: 1,
+            screen_h: 1,
+        };
+        assert_eq!(decoded(&frame(&msg)), Ok(Decoded::Msg(msg)));
+    }
+
+    #[test]
+    fn phone_shape_debug_redacts_model() {
+        let text = format!("{:?}", shape());
+        assert!(!text.contains("Xiaomi") && !text.contains("2407"), "{text}");
+        assert!(text.contains("700") && text.contains("1550"), "{text}");
     }
 
     #[test]

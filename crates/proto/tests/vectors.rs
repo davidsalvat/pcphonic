@@ -50,6 +50,7 @@ fn reencode(name: &str, bytes: &[u8]) -> Vec<u8> {
                 datagram::encode_mic(&header, &pcm, &mut out)
             }
             Datagram::MicEvent(e) => datagram::encode_mic_event(&e, &mut out),
+            Datagram::Pose(p) => datagram::encode_pose(&p, &mut out),
         }
         .expect("datagram vector re-encodes");
         out[..n].to_vec()
@@ -77,7 +78,7 @@ fn vectors_decode_and_reencode() {
         count += 1;
     }
     // One vector per QR payload, control message, datagram kind and probe kind.
-    assert_eq!(count, 14);
+    assert_eq!(count, 17);
 }
 
 /// The minor-1 MicEvent vector, checked field by field (not only re-encoded).
@@ -97,5 +98,47 @@ fn mic_event_vector() {
             kind: datagram::event_kind::PROXIMITY,
             value: 1,
         }))
+    );
+}
+
+/// The minor-2 Pose vectors, checked field by field (not only re-encoded).
+#[test]
+fn pose_vectors() {
+    let bytes = |name: &str| {
+        let line = PHASE2
+            .lines()
+            .find(|l| l.starts_with(&format!("{name} ")))
+            .expect("vector present");
+        let (_, hex_str) = line.split_once(' ').expect("`name hex` line");
+        hex(hex_str.trim())
+    };
+    assert_eq!(
+        datagram::decode(&bytes("dg_pose")),
+        Ok(Datagram::Pose(datagram::PoseSample {
+            seq: 5,
+            capture_time_us: 1_000_000,
+            quat: [16_384, 0, 0, 0],
+            motion: 12,
+            flags: datagram::pose_flags::NEAR,
+        }))
+    );
+    let ctl = |name: &str| {
+        let b = bytes(name);
+        match control::decode_frame(&b) {
+            Ok(Some((Decoded::Msg(m), _))) => m,
+            other => panic!("{name}: {other:?}"),
+        }
+    };
+    assert_eq!(
+        ctl("ctl_pose_wanted"),
+        control::ControlMsg::PoseWanted { on: true }
+    );
+    assert_eq!(
+        ctl("ctl_phone_shape"),
+        control::ControlMsg::PhoneShape {
+            model: "Pixel 8".into(),
+            screen_w: 700,
+            screen_h: 1550,
+        }
     );
 }

@@ -22,6 +22,10 @@ pub enum ModuleId {
     Video = 3,
     /// Gamepad connected to the phone, presented to the PC as a real gamepad.
     Gamepad = 4,
+    /// The phone's orientation and motion, phone → PC, only while the PC window shows it
+    /// (`Hello.minor` ≥ [`crate::version::POSE_MIN_MINOR`] on both sides). Lowest priority: under
+    /// congestion it is the first thing shed.
+    Pose = 5,
 }
 
 /// How a module is transported.
@@ -34,12 +38,13 @@ pub enum Delivery {
 }
 
 impl ModuleId {
-    pub const ALL: [ModuleId; 5] = [
+    pub const ALL: [ModuleId; 6] = [
         ModuleId::Control,
         ModuleId::Mic,
         ModuleId::Speaker,
         ModuleId::Video,
         ModuleId::Gamepad,
+        ModuleId::Pose,
     ];
 
     pub fn from_wire(b: u8) -> Option<Self> {
@@ -62,6 +67,7 @@ impl ModuleId {
             ModuleId::Mic => 2,
             ModuleId::Speaker => 3,
             ModuleId::Video => 4,
+            ModuleId::Pose => 5,
         }
     }
 }
@@ -84,5 +90,14 @@ mod tests {
         p.sort_unstable();
         p.dedup();
         assert_eq!(p.len(), ModuleId::ALL.len());
+    }
+
+    #[test]
+    fn pose_module_value_is_5() {
+        assert_eq!(ModuleId::Pose as u8, 5);
+        assert_eq!(ModuleId::from_wire(5), Some(ModuleId::Pose));
+        assert_eq!(ModuleId::Pose.delivery(), Delivery::RealTime);
+        let last = ModuleId::ALL.iter().max_by_key(|m| m.priority());
+        assert_eq!(last, Some(&ModuleId::Pose));
     }
 }
