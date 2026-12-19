@@ -315,6 +315,8 @@ pub struct Recording {
     started: Instant,
     /// The voice chain of the session (`None`: no voice stage).
     voice: Option<VoiceConfig>,
+    /// The voice checks raised during the session ([`VoiceChecks::seen`]).
+    voice_checks: Vec<&'static str>,
 }
 
 impl Recording {
@@ -338,6 +340,7 @@ impl Recording {
             stamp,
             started: Instant::now(),
             voice,
+            voice_checks: Vec::new(),
         })
     }
 
@@ -350,7 +353,7 @@ impl Recording {
         output: &Output,
         stop: &AtomicBool,
     ) -> anyhow::Result<Vec<Snapshot>> {
-        let rows = stats_loop(
+        let (rows, voice_checks) = stats_loop(
             stats,
             shared,
             &output.health,
@@ -359,6 +362,7 @@ impl Recording {
             stop,
             &mut self.csv,
         )?;
+        self.voice_checks = voice_checks;
         if output.health.fatal().is_some() {
             stop.store(true, Ordering::Relaxed);
         }
@@ -412,6 +416,7 @@ impl Recording {
             ),
             "summary": summary,
             "voice": report::voice_summary(rows, self.voice),
+            "voice_checks": self.voice_checks,
         });
         fs::write(&json_path, serde_json::to_string_pretty(&json)?)
             .with_context(|| format!("cannot write {}", json_path.display()))?;
@@ -790,6 +795,85 @@ fn voice_snapshot(v: &VoiceStats, prev: &mut VoiceCounters) -> VoiceSnapshot {
     snap
 }
 
+/// The next length of a run of problem seconds (spec §8, 3a.7): a second without speech
+/// (`None`) leaves it as it is, a fine second (`Some(false)`) ends it, a problem second
+/// (`Some(true)`) adds one.
+pub fn next_streak(streak: u32, second: Option<bool>) -> u32 {
+    match second {
+        None => streak,
+        Some(false) => 0,
+        Some(true) => streak.saturating_add(1),
+    }
+}
+
+/// Speech quieter than this (input RMS over the speech of the last second, dBFS) makes a quiet
+/// second (spec §8, 3a.7).
+const QUIET_SPEECH_DBFS: f32 = -45.0;
+/// A larger share of clipped input samples in that speech makes a clipping second (0.1 %).
+const CLIPPING_RATIO: f32 = 0.001;
+
+/// The voice checks of a session (`voice_quiet`, `voice_clipping`): the runs of problem seconds,
+/// the problems currently raised and every problem raised so far.
+#[derive(Debug, Default)]
+pub struct VoiceChecks {
+    quiet_secs: u32,
+    clipping_secs: u32,
+    raised: Vec<&'static str>,
+    seen: Vec<&'static str>,
+}
+
+impl VoiceChecks {
+    /// One second of the voice stage: `speech` is its speech level (dBFS) and clipped share
+    /// over the last second, each NaN when there was no speech, or `None` when no phone is
+    /// sending (the runs start over). Returns the problems raised this second: each one once
+    /// per run.
+    pub fn second(&mut self, speech: Option<(f32, f32)>) -> Vec<&'static str> {
+        let Some((level, clip_ratio)) = speech else {
+            *self = Self {
+                seen: std::mem::take(&mut self.seen),
+                ..Self::default()
+            };
+            return Vec::new();
+        };
+        // NaN: no speech that second.
+        let finite = |v: f32| v.is_finite().then_some(v);
+        self.quiet_secs = next_streak(
+            self.quiet_secs,
+            finite(level).map(|l| l < QUIET_SPEECH_DBFS),
+        );
+        self.clipping_secs = next_streak(
+            self.clipping_secs,
+            finite(clip_ratio).map(|r| r > CLIPPING_RATIO),
+        );
+        let ctx = pcphonic_diagnostics::Context {
+            voice_quiet_secs: Some(self.quiet_secs),
+            voice_clipping_secs: Some(self.clipping_secs),
+            ..Default::default()
+        };
+        let now: Vec<&'static str> = pcphonic_diagnostics::run_all(&ctx)
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        let new: Vec<&'static str> = now
+            .iter()
+            .copied()
+            .filter(|id| !self.raised.contains(id))
+            .collect();
+        for id in &new {
+            if !self.seen.contains(id) {
+                self.seen.push(id);
+            }
+        }
+        self.raised = now;
+        new
+    }
+
+    /// Every problem raised in the session, in the order first raised.
+    pub fn seen(&self) -> &[&'static str] {
+        &self.seen
+    }
+}
+
 /// The stats loop's per-session state: counters at the session start and the two audio drift
 /// estimators. Starts over whenever `NetShared::session` changes (a new phone session, or the
 /// current one ending), so no estimate spans a gap without audio.
@@ -854,8 +938,9 @@ fn stats_loop(
     started: Instant,
     stop: &AtomicBool,
     csv: &mut impl std::io::Write,
-) -> anyhow::Result<Vec<Snapshot>> {
+) -> anyhow::Result<(Vec<Snapshot>, Vec<&'static str>)> {
     let mut rows = Vec::new();
+    let mut checks = VoiceChecks::default();
     let mut prev = Counters::read(stats);
     let mut prev_voice = VoiceCounters::read(&stats.voice);
     // The voice stage publishes its fixed delay (48 or 528 samples) when it is built; 0 without it.
@@ -933,6 +1018,19 @@ fn stats_loop(
         csv.flush()?;
         rows.push(snap);
 
+        if voice {
+            let v = &stats.voice;
+            let speech = connected.then(|| {
+                (
+                    load_f32(&v.speech_rms_dbfs_1s),
+                    load_f32(&v.speech_clip_ratio_1s),
+                )
+            });
+            for id in checks.second(speech) {
+                println!("Voice check: {id}");
+            }
+        }
+
         let errs = health.errors();
         if errs != reported_errors {
             warn!(
@@ -946,7 +1044,7 @@ fn stats_loop(
             warn!("Windows refused real-time priority for the audio thread; expect more dropouts");
         }
     }
-    Ok(rows)
+    Ok((rows, checks.seen().to_vec()))
 }
 
 #[cfg(test)]
@@ -1151,5 +1249,67 @@ mod tests {
         let e = engine(&args, None).unwrap();
         assert!(e.voice.is_none());
         assert_eq!(e.stats.voice.delay_us.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn streak_ignores_seconds_without_speech() {
+        assert_eq!(next_streak(0, Some(true)), 1);
+        assert_eq!(next_streak(3, Some(true)), 4);
+        assert_eq!(next_streak(3, None), 3);
+        assert_eq!(next_streak(0, None), 0);
+        assert_eq!(next_streak(3, Some(false)), 0);
+        // Pauses between words do not break a run of quiet speech.
+        let seconds = [Some(true), None, None, Some(true), None, Some(true)];
+        assert_eq!(seconds.into_iter().fold(0, next_streak), 3);
+        assert_eq!(next_streak(u32::MAX, Some(true)), u32::MAX);
+    }
+
+    fn checks_over(seconds: &[Option<(f32, f32)>]) -> Vec<Vec<&'static str>> {
+        let mut c = VoiceChecks::default();
+        seconds.iter().map(|s| c.second(*s)).collect()
+    }
+
+    #[test]
+    fn voice_checks_raise_each_problem_once_per_streak() {
+        let quiet = Some((-50.0, 0.0));
+        let fine = Some((-20.0, 0.0));
+        let pause = Some((f32::NAN, f32::NAN));
+        let mut seconds = vec![quiet; 9];
+        seconds.push(pause);
+        seconds.push(quiet); // the 10th quiet second
+        seconds.extend([quiet, quiet]); // still the same streak: said once
+        seconds.push(fine); // the streak ends
+        seconds.extend(vec![quiet; 10]); // a new streak: said again
+        let raised = checks_over(&seconds);
+        let at: Vec<(usize, &str)> = raised
+            .iter()
+            .enumerate()
+            .flat_map(|(i, ids)| ids.iter().map(move |id| (i, *id)))
+            .collect();
+        assert_eq!(at, vec![(10, "voice_quiet"), (23, "voice_quiet")]);
+    }
+
+    #[test]
+    fn voice_checks_clipping_after_5_s_and_reset_without_a_stream() {
+        let clipped = Some((-10.0, 0.01));
+        let mut seconds = vec![clipped; 4];
+        seconds.push(None); // the phone went away: the streak starts over
+        seconds.extend(vec![clipped; 5]);
+        let raised = checks_over(&seconds);
+        assert!(raised[..9].iter().all(Vec::is_empty), "{raised:?}");
+        assert_eq!(raised[9], vec!["voice_clipping"]);
+        // Exactly at the thresholds is fine: −45 dBFS is not quiet, 0.1 % is not clipping.
+        let edge = checks_over(&[Some((-45.0, 0.001)); 12]);
+        assert!(edge.iter().all(Vec::is_empty), "{edge:?}");
+    }
+
+    #[test]
+    fn voice_checks_remember_every_problem_seen() {
+        let mut c = VoiceChecks::default();
+        for _ in 0..10 {
+            c.second(Some((-50.0, 0.01)));
+        }
+        // In the order they were first raised: clipping after 5 s, quiet after 10 s.
+        assert_eq!(c.seen(), ["voice_clipping", "voice_quiet"]);
     }
 }

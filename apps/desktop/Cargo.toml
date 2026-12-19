@@ -16,6 +16,8 @@ pcphonic-sync = { path = "../../crates/sync" }
 # The voice chain: profiles and commands for the flags, and the offline `voice-file` command (the
 # live path runs it through the engine's voice stage).
 pcphonic-dsp = { path = "../../crates/dsp" }
+# The voice checks (too quiet, clipping) run on the per-second stats.
+pcphonic-diagnostics = { path = "../../crates/diagnostics" }
 cpal = { version = "0.18", features = ["realtime"] }
 clap = { version = "4", features = ["derive"] }
 anyhow = "1"

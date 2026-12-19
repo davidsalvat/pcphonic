@@ -1536,6 +1536,7 @@ dependencies = [
  "hound",
  "image",
  "netdev",
+ "pcphonic-diagnostics",
  "pcphonic-dsp",
  "pcphonic-engine",
  "pcphonic-proto",
@@ -1557,6 +1558,9 @@ dependencies = [
 [[package]]
 name = "pcphonic-diagnostics"
 version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
 
 [[package]]
 name = "pcphonic-dsp"

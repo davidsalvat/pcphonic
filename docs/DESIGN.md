@@ -240,6 +240,8 @@ They launch **on their own** when something fails (and also from "Something not 
 | USB tethering using mobile data | "Your computer might use your phone's mobile data." | Automatic fix (metric) + warning |
 | Bluetooth headphones connected | "With Bluetooth headphones there will be some delay." | Suggest a cable or the earpiece |
 | Unstable wifi (high jitter) | "Your wifi is choppy. If your router has a 5 GHz network, connect to it." | — |
+| Speech arrives very quiet (below −45 dBFS for 10 s of speech) | "Your voice is arriving very quietly. Move the phone closer to your mouth or take off its case if it covers the microphone." | — |
+| The phone's microphone clips (more than 0.1 % of speech samples for 5 s of speech) | "Your voice is arriving distorted. Move the phone a little further away or speak a little more softly." | — |
 
 **"Copy report":** generates a diagnostic report **without personal data** (no public IPs or names) to ask for help.
 

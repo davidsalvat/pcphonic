@@ -3,9 +3,13 @@ mod phone_wifi;
 mod router_isolation;
 mod same_network;
 mod virtual_mic;
+mod voice_clipping;
+mod voice_quiet;
 mod vpn;
 
 pub use charge_only_cable::SILENT_SECS as CHARGE_ONLY_SILENT_SECS;
+pub use voice_clipping::CLIPPING_SECS;
+pub use voice_quiet::QUIET_SECS;
 
 use crate::Check;
 
@@ -18,6 +22,8 @@ pub fn all() -> Vec<Box<dyn Check>> {
         Box::new(router_isolation::RouterIsolation),
         Box::new(vpn::Vpn),
         Box::new(virtual_mic::VirtualMic),
+        Box::new(voice_quiet::VoiceQuiet),
+        Box::new(voice_clipping::VoiceClipping),
     ]
 }
 
@@ -37,6 +43,8 @@ mod tests {
                 "router_isolation",
                 "vpn_active",
                 "virtual_mic_missing",
+                "voice_quiet",
+                "voice_clipping",
             ]
         );
     }
