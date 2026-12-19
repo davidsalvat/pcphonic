@@ -53,7 +53,9 @@ write any of that. Console text is English (developer tool); numbers are fine he
    - `reset`: asks to type yes, deletes the PC identity and every phone (refused while running).
    - `cable protect`: raises the metric of the phone's USB tethering interface so Windows does not
      spend the phone's mobile data. It shows a UAC prompt: run it only with the user present and
-     never approve the prompt for them. `run` prints a warning when this is needed.
+     never approve the prompt for them. `run` prints a warning when this is needed, with the exact
+     command (`cable protect --interface N`); without `--interface` only an RNDIS adapter is picked,
+     since an NCM one may be a USB-C dock's port.
    Only one `run`/`pair` at a time (`run.lock`): a second one exits with "PCphonic is already
    running".
    Options of `run`/`pair`: `--target-frames 2` (jitter-buffer depth, frames of 10 ms),
