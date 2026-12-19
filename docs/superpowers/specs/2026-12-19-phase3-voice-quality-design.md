@@ -397,7 +397,10 @@ Reviews to run: `/review-realtime` (voice stage, chain, rings, commands), `/revi
    debugging, never plays audio).
 6. Delay and real-time measurement (§6, §7), experiment E1, results in `docs/measurements/2026-12-phase3.md`.
 7. Diagnostics checks (`/new-diagnostic`): "voice very quiet at the source" (speech below −45 dBFS for 10 s) and
-   "voice clipping at the phone" (input clips > 0.1 % of speech samples for 5 s). Messages in §9.
+   "voice clipping at the phone" (input clips > 0.1 % of speech samples for 5 s). Messages in §9. *Amended (final
+   review I1):* a second spent in the Far profile, chosen automatically or by the user, is never a quiet second (it
+   ends the run): Far is the profile for quiet speech on a table, so the check must not ask the user to undo the
+   placement the app just adapted to. Both features read one shared threshold, `pcphonic_dsp::voice::QUIET_SPEECH_DBFS`.
 8. DESIGN §5/§6 updates (chain order, denoiser choice, sensor events).
 
 ### 3b — needs the phone or the person
@@ -408,7 +411,9 @@ Reviews to run: `/review-realtime` (voice stage, chain, rings, commands), `/revi
    vibration (start/end). Kind values are never reused. Unknown kinds are ignored (forward compatible). Each event is
    repeated in the next two `MicEvent` datagrams (same `event_seq`) to survive loss. It is sent before the next
    Mic frame, so it reaches the voice stage before the audio it refers to (±1 frame). A PC that does not know kind 1
-   already ignores it (the phase-2 decoder returns `Unknown`), so no version bump is needed. `/review-protocol` confirms it.
+   already ignores it (the phase-2 decoder returns `Unknown`). *Amended:* `PROTO_MINOR` goes 0 → 1, and the phone
+   sends `MicEvent` only when the PC's `Hello.minor ≥ 1` (§12.13), so an old PC's counters stay clean.
+   `/review-protocol` confirms it.
 2. **Phone side (Kotlin, low rate, no heavy work):** proximity "on change", accelerometer at `SENSOR_DELAY_GAME`,
    batched, reduced in Kotlin to the posture/handling classes, plus the app's own vibrations when it triggers them.
    Events cross into Rust through a new UniFFI `sensor_event(kind, value, time)` (low-rate state, within the
@@ -512,11 +517,11 @@ gain before RNNoise, de-esser redesign, Original through the limiter). Blocking 
   ≤ 1 frame, so B mirrors today's sizing. — cost if wrong: a few KB of memory.
 - **13. MicEvent path (3b).** Ring A carries `enum VoiceItem { Frame(Frame), Event(MicEvent) }`. `MicEvent` is small and
   `Copy`, and the enum's size is dominated by `Frame`, as today. Events are de-duplicated by `event_seq` in
-  `NetSide` before the ring. **The phone sends `MicEvent` only to a PC whose `Hello` app version is at or above the
-  release that decodes it** (`/review-protocol` confirms the field). An older PC never receives them, so its
+  `NetSide` before the ring. **`PROTO_MINOR` goes 0 → 1, and the phone sends `MicEvent` only to a PC whose
+  `Hello.minor ≥ 1`** (`pc_takes_mic_events`; `/review-protocol` confirms the field). An older PC never receives them, so its
   dropped/ignored counters are not skewed. — why: old PCs count unknown datagrams. — cost if wrong: a version check on the phone.
 - **14. Mic-source switch for the listening test (3b).** A **debug-build-only** selector on the phone's main screen
   (`BuildConfig.DEBUG`). Its label goes in `strings.xml` in both locales ("Fuente del micrófono (pruebas)" / "Mic source
-  (testing)") and is never in release builds. The engine takes the source as a `start()` parameter, which UniFFI already
+  (testing)") and is never shown in release builds. The engine takes the source as a `start()` parameter, which UniFFI already
   carries. — why: no PC command or protocol change for a temporary experiment. — cost if wrong: a rebuild per test
   session, which is fine on the dev phone.

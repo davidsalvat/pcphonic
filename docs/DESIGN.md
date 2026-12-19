@@ -339,8 +339,9 @@ User-facing Android strings live in `app/src/main/res/values-es/strings.xml` (Sp
    *Status (2026-12-19):* **3a done** (PC only): the §5 chain, profiles, the voice stage and thread, `--voice` /
    `--less-delay` / the compare key, `voice-file`, the voice diagnostics, golden tests and the in-process
    end-to-end check; measured in `docs/measurements/2026-12-phase3.md` (+11.0 ms on the in-process path, as
-   designed; output-buffer experiment E1 not adopted). **3b pending:** `MicEvent` sensor events, the automatic
-   profile, the phone's sensors and mic-source switch, and the on-device run and listening test.
+   designed; output-buffer experiment E1 not adopted). **3b implemented:** `MicEvent` sensor events, the automatic
+   profile, the phone's sensors and the debug mic-source switch. **Pending:** the on-device run and the listening
+   test (plan Task 14).
 4. **Speaker mode:** loopback, echo cancellation, earpiece.
 5. **Polish for the public:** assistants, guided permissions, copy, settings, UI synchronization, signed installer, Google Play.
 6. **Optional:** our own signed driver (mic + speaker with our name), GPU "Studio" mode, Bluetooth as plan C.

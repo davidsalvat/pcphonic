@@ -39,7 +39,8 @@ until task 8b removes them.
    (system clocks, phone audio vs PC, phone audio vs VB-CABLE) and the clock-sync round trip.
    Ctrl+C writes `target/measurements/<UTC timestamp>.csv` (per second) and `.json` (summary,
    including total p95 in the first and last minute). VB-CABLE's own delay is not included here.
-   **Since phase 3 the voice chain is on by default** (`--voice hand`). Its fixed delay (`voice_delay_us`: 11 000
+   **Since phase 3 the voice chain is on by default** (`--voice auto`: the profile follows the phone's
+   sensors; pin `--voice hand` for the on/off pair so profile switches add no noise to the comparison). Its fixed delay (`voice_delay_us`: 11 000
    µs clean, 1 000 µs with `--less-delay`) is in the audio content, not in the timestamps, so method A **adds it to
    the total**; the CSV's `voice_delay_us` column shows the value used. For an A/B of the chain on the device, run
    the same session twice, same room and wifi: default, then `--voice off` (no voice stage at all, `voice_delay_us`
