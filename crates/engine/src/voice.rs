@@ -356,6 +356,13 @@ impl VoiceStage {
             self.auto.reset_session();
             self.event_seqs = [None; KNOWN_EVENT_KINDS];
             self.newest_event_seq = None;
+            // The new session's speech level starts empty (final review M8).
+            self.speech = [SpeechSlot::default(); SPEECH_WINDOW];
+            self.speech_head = 0;
+            self.speech_level = f32::NAN;
+            let v = &self.stats.voice;
+            store_f32(&v.speech_rms_dbfs_1s, f32::NAN);
+            store_f32(&v.speech_clip_ratio_1s, f32::NAN);
             self.expected = None;
             self.marker_pending = Some(frame.seq);
             return self.flush_marker();
@@ -923,6 +930,39 @@ mod tests {
         for c in [&v.late, &v.gap_resets, &v.restarts, &v.concealed] {
             assert_eq!(count(c), 0);
         }
+    }
+
+    /// Final review M8: the 1 s speech-level window starts over at a session marker, so the new
+    /// session's level (the automatic profile's Far timer, the voice checks) never blends in
+    /// the previous session's speech.
+    #[test]
+    fn session_marker_clears_the_speech_level() {
+        let mut r = rig(16);
+        // The 440 Hz tone reads as speech to RNNoise (see `auto_run`).
+        for seq in 0..50 {
+            feed(&mut r, [seq]);
+            drain(&mut r);
+        }
+        let v = &r.stats.voice;
+        assert!(load_f32(&v.speech_rms_dbfs_1s).is_finite(), "speech seen");
+        assert!(r.stage.speech_level.is_finite());
+        let mut marker = Frame::empty();
+        marker.seq = 50;
+        r.a.push(VoiceItem::Frame(marker)).expect("ring A");
+        r.stage.run_once(0);
+        assert!(r.stage.speech_level.is_nan());
+        assert!(load_f32(&r.stats.voice.speech_rms_dbfs_1s).is_nan());
+        assert!(load_f32(&r.stats.voice.speech_clip_ratio_1s).is_nan());
+        // Silence in the new session: still no speech level, the old speech is gone.
+        for seq in 0..10 {
+            let mut f = frame(seq);
+            f.samples.fill(0);
+            r.a.push(VoiceItem::Frame(f)).expect("ring A");
+            r.stage.run_once(arrival(seq) + 300);
+            drain(&mut r);
+        }
+        assert!(r.stage.speech_level.is_nan());
+        assert!(load_f32(&r.stats.voice.speech_rms_dbfs_1s).is_nan());
     }
 
     #[test]
