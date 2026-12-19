@@ -44,6 +44,10 @@ export const STATES: SmokeState[] = [
     id: "pairing-hint",
     make: () => fakeBridge([], { pairingUri: DEMO_URI, hint: { key: "hint.noPhoneYet" } }),
   },
+  {
+    id: "pairing-firewall",
+    make: () => fakeBridge([], { pairingUri: DEMO_URI, hint: { key: "hint.firewallMaybe" } }),
+  },
   { id: "live", make: () => fakeBridge(talking(connected)) },
   { id: "live-low", make: () => fakeBridge(at0({ ...connected, voiceLevel: 0.2 })) },
   { id: "live-high", make: () => fakeBridge(at0({ ...connected, voiceLevel: 0.85 })) },
@@ -93,6 +97,12 @@ function settingsStates(): SmokeState[] {
       make: () => fakeBridge(at0({ ...connected, position: "table", chosenByUser: true }), { phones: one }),
     },
     { id: "settings-two-phones", settings: {}, make: () => fakeBridge(at0(connected), { phones: two }) },
+    {
+      // Scrolled to the phones: both "Quitar" and "Conectar otro móvil" on the column edges.
+      id: "settings-phones",
+      settings: { act: (page) => page.querySelector(".scroll")?.scrollTo(0, 9999) },
+      make: () => fakeBridge(at0(connected), { phones: two }),
+    },
     {
       id: "settings-confirm",
       settings: { act: (page) => click(page, "[data-remove=a]") },

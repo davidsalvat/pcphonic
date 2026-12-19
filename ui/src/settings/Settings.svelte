@@ -52,6 +52,18 @@
   let backButton = $state<HTMLButtonElement>();
   onMount(() => backButton?.focus());
 
+  /* The code layer takes the keyboard when it opens (its "Volver"; the code itself has no
+     control) and gives it back to "Conectar otro móvil" when it closes, however it closes. */
+  let layerBack = $state<HTMLButtonElement>();
+  let connectButton = $state<HTMLButtonElement>();
+  let wasCovered = false;
+  $effect(() => {
+    const now = covered;
+    if (now) layerBack?.focus();
+    else if (wasCovered) connectButton?.focus();
+    wasCovered = now;
+  });
+
   $effect(() => {
     const b = bridge;
     return untrack(() => listen(b));
@@ -221,7 +233,7 @@
         </div>
       {/each}
       <div class="row">
-        <button type="button" class="text connect" onclick={connectAnother}>{t("settings.connectAnother")}</button>
+        <button type="button" class="text connect" bind:this={connectButton} onclick={connectAnother}>{t("settings.connectAnother")}</button>
       </div>
 
       <button
@@ -287,7 +299,7 @@
 
   {#if pairingWanted && pairingUri}
     <div class="pairing">
-      <button type="button" class="back" onclick={() => (pairingWanted = false)}>
+      <button type="button" class="back" bind:this={layerBack} onclick={() => (pairingWanted = false)}>
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
           stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
           <path d="M15 6l-6 6 6 6" />
@@ -312,17 +324,23 @@
     height: 100%;
     overflow: auto;
     padding: 64px 0 48px;
+    /* The scrollbar's room on both sides: the column stays centred on the page (cqw is the
+       page's width), so "‹ Volver" above it lines up whether the page scrolls or not. */
+    scrollbar-gutter: stable both-edges;
   }
 
   .col {
-    width: min(620px, calc(100% - 64px));
+    width: min(620px, calc(100cqw - 64px));
     margin: 0 auto;
   }
 
+  /* "‹ Volver": the chevron's ink on the column's left edge, under it "Ajustes" (the ink starts
+     8 px of padding plus 8/24 of the 16 px icon into the button). */
   .back {
+    --ink: calc(8px + 16px / 3);
     position: absolute;
     top: 20px;
-    left: 24px;
+    left: calc((100% - min(620px, 100% - 64px)) / 2 - var(--ink));
     z-index: 1;
     height: 36px;
     display: flex;
@@ -445,8 +463,9 @@
 
   .text {
     justify-self: start;
-    /* Room for the focus ring, drawn inside the button so it never leaves the column. */
-    margin: -4px 0;
+    /* Room for the focus ring (drawn inside the button), taken back on every side: the ink
+       sits on the column edge like every other control. */
+    margin: -4px;
     padding: 4px;
     border: 0;
     border-radius: 6px;
@@ -469,8 +488,14 @@
     text-decoration: underline;
   }
 
+  /* Ink to ink: 18 px from the question to "Sí", 22 px from "Sí" to "No" ("No" keeps its
+     left room; its right edge is the column's). */
   .confirm {
-    gap: 14px;
+    gap: 18px;
+  }
+
+  .confirm .no {
+    margin-left: 0;
   }
 
   .confirm .ask {
@@ -535,7 +560,11 @@
      and the four positions in two rows. */
   @container (max-width: 520px) {
     .col {
-      width: calc(100% - 48px);
+      width: calc(100cqw - 48px);
+    }
+
+    .back {
+      left: calc(24px - var(--ink));
     }
 
     h2 {

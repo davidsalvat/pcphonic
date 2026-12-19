@@ -316,6 +316,51 @@ describe("Settings", () => {
     expect(document.body.textContent).toContain("Xiaomi 14T Pro");
   });
 
+  it("the_code_layer_takes_the_keyboard_and_gives_it_back", async () => {
+    setup([{ atMs: 10, pairingUri: "https://pcphonic.app/p#x" }]);
+    const connect = byText(t("settings.connectAnother"));
+    connect.focus();
+    connect.click();
+    await new Promise((r) => setTimeout(r, 15));
+    await settle();
+    const layerBack = document.querySelector<HTMLButtonElement>(".pairing button.back")!;
+    expect(document.activeElement).toBe(layerBack);
+    layerBack.click();
+    await settle();
+    expect(document.activeElement).toBe(byText(t("settings.connectAnother")));
+  });
+
+  /* Final review (the user cares about this alignment): a text button's 4 px of room for the
+     focus ring is taken back on every side, so its ink sits on the column edge like every
+     other control: "Quitar" on the right edge, "Conectar otro móvil" and "No" likewise. */
+  it("text_buttons_sit_on_the_column_edge", async () => {
+    setup([], { phones: [{ key: "a", label: "Xiaomi 14T Pro" }] });
+    await settle();
+    const margins = (el: Element) => {
+      const s = getComputedStyle(el);
+      return [s.marginTop, s.marginRight, s.marginBottom, s.marginLeft];
+    };
+    const paddings = (el: Element) => {
+      const s = getComputedStyle(el);
+      return [s.paddingTop, s.paddingRight, s.paddingBottom, s.paddingLeft];
+    };
+    const quitar = document.querySelector('[data-remove="a"]')!;
+    const connect = byText(t("settings.connectAnother"));
+    for (const b of [quitar, connect]) {
+      expect(paddings(b)).toEqual(["4px", "4px", "4px", "4px"]);
+      expect(margins(b)).toEqual(["-4px", "-4px", "-4px", "-4px"]);
+    }
+    (quitar as HTMLButtonElement).click();
+    await settle();
+    const yes = byText(t("settings.yes"));
+    const no = byText(t("settings.no"));
+    // "No" ends the row on the edge; the gap between Sí and No stays as it was (22 px of ink).
+    expect(margins(no)[1]).toBe("-4px");
+    const gap = parseFloat(getComputedStyle(no.parentElement!).columnGap);
+    const between = parseFloat(margins(yes)[1]) + 4 + gap + parseFloat(margins(no)[3]) + 4;
+    expect(between).toBe(22);
+  });
+
   it("advanced_fold_points_at_its_region_only_when_open", () => {
     setup();
     const fold = byText(t("settings.advanced"));
