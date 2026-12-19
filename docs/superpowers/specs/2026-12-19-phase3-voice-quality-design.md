@@ -441,6 +441,24 @@ Reviews to run: `/review-realtime` (voice stage, chain, rings, commands), `/revi
    frame pauses the quiet and loud timers instead of clearing them; Handheld (or no posture) clears them. Only a Far
    chosen from quiet speech is held this way: a Far set from outside (configuration, a user choice carried over a
    session end) or carried over a session marker follows the table rule (Table after 2 s without quiet speech).
+   *Amended after the Task 14 device run (controller rulings D1–D3):*
+   - **D1, Ear needs a close voice.** In a pocket the proximity sensor reads near and the phone moves, so "near +
+     held" picked Ear for minutes. Ear = near + handheld + a close voice. The close voice is read on the same
+     speech-level meter as Far (input RMS over the last second's speech frames), only on speech frames (VAD ≥ 0.6,
+     the meter's own gate: between words the 1 s window ends on the quiet tails of the last word), and only while
+     near and held. It turns on after 0.3 s of speech frames at **−32 dBFS** or more (`CLOSE_VOICE_DBFS`, 13 dB above
+     the quiet bar; at the ear the voice arrives at about −25 dBFS, in a pocket at about −40) and off after 0.3 s
+     of speech frames below **−36 dBFS** (`CLOSE_VOICE_EXIT_DBFS`, 4 dB of hysteresis). Non-speech frames and Moving
+     frames keep it; any other state (far, unknown, lying, no posture) or a session marker forgets it. Near + held
+     without a close voice → Hand (on a table, quiet speech still leads to Far by the table rule). Cost: someone
+     whispering at the ear, or silent at the ear, gets Hand, not Ear. Ear is also never entered at Far's leveler
+     maximum any more (a close voice drives the gain far below it first), so the click test's "maximum to a lower
+     maximum" case is Far (+36 dB) → Hand (+30 dB).
+   - **D2, sliding on the table.** Phone side: gravity within 10° of the screen's axis and less than 0.3 m/s² of
+     spread along gravity is lying still whatever moves it across the table (slide, turn). Hand needs a tilt
+     beyond 10° or a lift. Cost: a phone held perfectly flat in the hand and not moved up or down reads as a table.
+   - **D3, a steady hand while reclined.** The any-orientation resting rule (spread ≤ 0.03 m/s², not flat) needs
+     8 s, not 3 s; the flat rule keeps its 1 s. Cost: a pocket, bag or stand is recognised 5 s later.
 4. **Mic source:** test `UNPROCESSED` (falling back to `VOICE_RECOGNITION` when
    `PROPERTY_SUPPORT_AUDIO_SOURCE_UNPROCESSED` is false) against `VOICE_COMMUNICATION`, each with the chain on. **Decision
    (provisional): `UNPROCESSED` becomes the default unless the listening test prefers the other — why: phase 1 showed that
