@@ -1,14 +1,13 @@
 //! Biquad filters: RBJ-cookbook coefficients at [`RATE`], the BS.1770 K-weighting pair and a
 //! 4th-order Butterworth high-pass.
 //!
-//! Transposed direct form II. Coefficients are `f64`; the two state values are `f64` too (the
-//! sample in and out stay `f32`), because low-frequency poles (the 38 Hz K-weighting high-pass,
-//! the 80 Hz high-pass) sit close to the unit circle, where `f32` state turns rounding into
-//! low-frequency noise. The cost is the same in scalar code on x86-64 and arm64.
+//! Filters are described by their normalised direct-form [`Coeffs`] but run as trapezoidal
+//! state-variable filters (see [`Biquad`]), which stay well behaved while the coefficients move.
+//! Coefficients and state are `f64`; the sample in and out stay `f32`. The cost is about the
+//! same as a direct form in scalar code on x86-64 and arm64.
 //!
-//! Coefficient changes can be ramped: [`Biquad::ramp_to`] interpolates the five coefficients
-//! linearly, one step per sample. The stable region of `(a1, a2)` is a convex triangle, so a
-//! linear path between two stable filters stays stable.
+//! Coefficient changes can be ramped: [`Biquad::ramp_to`] moves the pole frequency and damping
+//! geometrically and the zeros linearly, one step per sample.
 
 use super::RATE;
 use std::f64::consts::PI;
@@ -139,59 +138,151 @@ pub fn k_weighting() -> [Coeffs; 2] {
     ]
 }
 
-/// One biquad section (transposed direct form II) with optional per-sample coefficient ramps.
+/// A [`Coeffs`] filter in the parameters of the trapezoidal state-variable filter (Zavalishin's
+/// topology-preserving SVF, in Simper's form): `g = tan(w0 / 2)` places the poles, `k = 1 / Q`
+/// damps them, and the output mixes the input, band-pass and low-pass as
+/// `m0 x + m1 band + m2 low`, which places the zeros. Every stable biquad has one: `g > 0` and
+/// `k > 0` exactly when `(a1, a2)` is inside the stability triangle.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Svf {
+    g: f64,
+    k: f64,
+    m0: f64,
+    m1: f64,
+    m2: f64,
+}
+
+impl Svf {
+    /// The SVF denominator `(1 + g k + g^2) + 2 (g^2 - 1) z^-1 + (1 - g k + g^2) z^-2` is 4 at
+    /// `z = -1` and `4 g^2` at `z = 1`; matching the normalised `c` there and at `z^0 - z^-2`
+    /// gives every parameter in closed form.
+    fn from_coeffs(c: Coeffs) -> Svf {
+        let at_nyquist = 1.0 - c.a1 + c.a2;
+        debug_assert!(
+            at_nyquist > 0.0 && 1.0 + c.a1 + c.a2 > 0.0 && c.a2 < 1.0,
+            "unstable biquad {c:?}"
+        );
+        let a0 = 4.0 / at_nyquist;
+        let g = ((1.0 + c.a1 + c.a2) / at_nyquist).sqrt();
+        let k = a0 * (1.0 - c.a2) / (2.0 * g);
+        let m0 = a0 * (c.b0 - c.b1 + c.b2) / 4.0;
+        let m2 = a0 * (c.b0 + c.b1 + c.b2) / (4.0 * g * g) - m0;
+        let m1 = (a0 * (c.b0 - c.b2) - 2.0 * g * k * m0) / (2.0 * g);
+        Svf { g, k, m0, m1, m2 }
+    }
+
+    /// The normalised direct-form coefficients of this filter.
+    fn to_coeffs(self) -> Coeffs {
+        let Svf { g, k, m0, m1, m2 } = self;
+        let g2 = g * g;
+        let a0 = 1.0 + g * k + g2;
+        let d2 = 1.0 - g * k + g2;
+        Coeffs::normalised(
+            m0 * a0 + m1 * g + m2 * g2,
+            2.0 * m0 * (g2 - 1.0) + 2.0 * m2 * g2,
+            m0 * d2 - m1 * g + m2 * g2,
+            a0,
+            2.0 * (g2 - 1.0),
+            d2,
+        )
+    }
+
+    /// The three gains of the per-sample update.
+    fn gains(self) -> [f64; 3] {
+        let h1 = 1.0 / (1.0 + self.g * (self.g + self.k));
+        let h2 = self.g * h1;
+        [h1, h2, self.g * h2]
+    }
+}
+
+/// One biquad section with optional per-sample coefficient ramps.
+///
+/// It runs as a trapezoidal state-variable filter, not in a direct form: both give the same
+/// response for fixed coefficients, but a direct form whose coefficients move turns its state
+/// into a large transient (a ramp from a resonant high-pass at 8 kHz to a 20 Hz high-pass threw
+/// full-scale noise out at 100 times full scale, while every frozen filter on the way stayed
+/// below 6). The SVF's two states are integrator outputs whose meaning does not depend on the
+/// coefficients, so moving them is benign. State is `f64` (the sample in and out stay `f32`):
+/// low-frequency poles (the 38 Hz K-weighting high-pass, the 80 Hz high-pass) sit close to the
+/// unit circle, where `f32` state turns rounding into low-frequency noise.
 #[derive(Clone, Debug)]
 pub struct Biquad {
-    cur: Coeffs,
-    target: Coeffs,
-    /// Per-sample increment of each coefficient while ramping.
-    step: Coeffs,
+    /// The coefficients given last (the ramp's end while ramping).
+    target_coeffs: Coeffs,
+    cur: Svf,
+    target: Svf,
+    /// `[h1, h2, h3]` of `cur`.
+    h: [f64; 3],
+    /// Per-sample factors of `g` and `k` and increments of `m0..m2` while ramping.
+    g_ratio: f64,
+    k_ratio: f64,
+    dm: [f64; 3],
     /// Samples left in the ramp; 0 when `cur == target`.
     remaining: u32,
-    s1: f64,
-    s2: f64,
+    /// Trapezoidal integrator states (band-pass and low-pass).
+    ic1: f64,
+    ic2: f64,
 }
 
 impl Biquad {
+    /// `c` must be stable (every constructor of [`Coeffs`] gives a stable filter).
     pub fn new(c: Coeffs) -> Self {
+        let svf = Svf::from_coeffs(c);
         Self {
-            cur: c,
-            target: c,
-            step: Coeffs::IDENTITY,
+            target_coeffs: c,
+            cur: svf,
+            target: svf,
+            h: svf.gains(),
+            g_ratio: 1.0,
+            k_ratio: 1.0,
+            dm: [0.0; 3],
             remaining: 0,
-            s1: 0.0,
-            s2: 0.0,
+            ic1: 0.0,
+            ic2: 0.0,
         }
     }
 
     /// Current coefficients (the ramp position while ramping).
     pub fn coeffs(&self) -> Coeffs {
-        self.cur
+        if self.remaining == 0 {
+            self.target_coeffs
+        } else {
+            self.cur.to_coeffs()
+        }
     }
 
     /// Switches to `c` at once, cancelling any ramp. The state is kept.
     pub fn set(&mut self, c: Coeffs) {
-        self.cur = c;
-        self.target = c;
+        let svf = Svf::from_coeffs(c);
+        self.target_coeffs = c;
+        self.cur = svf;
+        self.target = svf;
+        self.h = svf.gains();
         self.remaining = 0;
     }
 
-    /// Moves linearly from the current coefficients to `c` over `samples` samples; after the
+    /// Moves from the current coefficients to `c` over `samples` samples; after the
     /// `samples`-th processed sample the coefficients equal `c` exactly. `0` is [`Biquad::set`].
+    ///
+    /// The pole frequency (`g`) and damping (`k`) move geometrically, so the sweep is even on a
+    /// log-frequency scale and both stay positive (every filter on the way is stable); the
+    /// output mix moves linearly.
     pub fn ramp_to(&mut self, c: Coeffs, samples: u32) {
         if samples == 0 {
             self.set(c);
             return;
         }
+        let to = Svf::from_coeffs(c);
         let n = f64::from(samples);
-        self.step = Coeffs {
-            b0: (c.b0 - self.cur.b0) / n,
-            b1: (c.b1 - self.cur.b1) / n,
-            b2: (c.b2 - self.cur.b2) / n,
-            a1: (c.a1 - self.cur.a1) / n,
-            a2: (c.a2 - self.cur.a2) / n,
-        };
-        self.target = c;
+        self.g_ratio = (to.g / self.cur.g).powf(1.0 / n);
+        self.k_ratio = (to.k / self.cur.k).powf(1.0 / n);
+        self.dm = [
+            (to.m0 - self.cur.m0) / n,
+            (to.m1 - self.cur.m1) / n,
+            (to.m2 - self.cur.m2) / n,
+        ];
+        self.target_coeffs = c;
+        self.target = to;
         self.remaining = samples;
     }
 
@@ -201,27 +292,31 @@ impl Biquad {
         if self.remaining == 0 {
             self.cur = self.target;
         } else {
-            self.cur.b0 += self.step.b0;
-            self.cur.b1 += self.step.b1;
-            self.cur.b2 += self.step.b2;
-            self.cur.a1 += self.step.a1;
-            self.cur.a2 += self.step.a2;
+            self.cur.g *= self.g_ratio;
+            self.cur.k *= self.k_ratio;
+            self.cur.m0 += self.dm[0];
+            self.cur.m1 += self.dm[1];
+            self.cur.m2 += self.dm[2];
         }
+        self.h = self.cur.gains();
     }
 
     #[inline]
     fn tick(&mut self, x: f32) -> f32 {
-        let c = &self.cur;
         let x = f64::from(x);
-        let y = c.b0 * x + self.s1;
-        self.s1 = c.b1 * x - c.a1 * y + self.s2;
-        self.s2 = c.b2 * x - c.a2 * y;
+        let [h1, h2, h3] = self.h;
+        let v3 = x - self.ic2;
+        let band = h1 * self.ic1 + h2 * v3;
+        let low = self.ic2 + h2 * self.ic1 + h3 * v3;
+        self.ic1 = 2.0 * band - self.ic1;
+        self.ic2 = 2.0 * low - self.ic2;
         // Flush decaying state to zero long before it turns subnormal (slow on x86) in silence.
-        if self.s1.abs() < TINY && self.s2.abs() < TINY {
-            self.s1 = 0.0;
-            self.s2 = 0.0;
+        if self.ic1.abs() < TINY && self.ic2.abs() < TINY {
+            self.ic1 = 0.0;
+            self.ic2 = 0.0;
         }
-        y as f32
+        let p = &self.cur;
+        (p.m0 * x + p.m1 * band + p.m2 * low) as f32
     }
 
     /// Filters one sample (advancing the ramp first, if one is running).
@@ -248,8 +343,8 @@ impl Biquad {
 
     /// Clears the filter state (the coefficients and any ramp are kept).
     pub fn reset(&mut self) {
-        self.s1 = 0.0;
-        self.s2 = 0.0;
+        self.ic1 = 0.0;
+        self.ic2 = 0.0;
     }
 }
 
@@ -442,7 +537,128 @@ mod tests {
             silence.fill(0.0);
             b.process_block(&mut silence);
         }
-        assert_eq!((b.s1, b.s2), (0.0, 0.0), "state never turns subnormal");
+        assert_eq!((b.ic1, b.ic2), (0.0, 0.0), "state never turns subnormal");
+    }
+
+    /// Reference transposed direct form II with fixed coefficients.
+    fn direct_form(c: Coeffs, x: &[f32]) -> Vec<f64> {
+        let (mut s1, mut s2) = (0.0, 0.0);
+        x.iter()
+            .map(|&x| {
+                let x = f64::from(x);
+                let y = c.b0 * x + s1;
+                s1 = c.b1 * x - c.a1 * y + s2;
+                s2 = c.b2 * x - c.a2 * y;
+                y
+            })
+            .collect()
+    }
+
+    /// Full-scale white noise, deterministic for a seed.
+    fn noise(seed: u64) -> impl FnMut() -> f32 {
+        let mut rng = seed | 1;
+        move || {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            // 24 random bits to [0, 1), centred to full scale [-1, 1).
+            (rng >> 40) as f32 / (1u64 << 24) as f32 * 2.0 - 1.0
+        }
+    }
+
+    /// Peak output while ramping from `from` to `to` over `samples` samples (after 10 ms of
+    /// `from`), and for 20 ms after the ramp, with full-scale noise in.
+    fn ramp_peak(from: Coeffs, to: Coeffs, samples: u32, seed: u64) -> f32 {
+        let mut noise = noise(seed);
+        let mut b = Biquad::new(from);
+        for _ in 0..480 {
+            b.process(noise());
+        }
+        b.ramp_to(to, samples);
+        let mut peak = 0.0f32;
+        for _ in 0..(samples as usize + 960) {
+            let y = b.process(noise());
+            if !y.is_finite() {
+                return f32::INFINITY;
+            }
+            peak = peak.max(y.abs());
+        }
+        peak
+    }
+
+    #[test]
+    fn state_variable_form_matches_direct_form() {
+        let filters = [
+            Coeffs::IDENTITY,
+            Coeffs::highpass(80.0, 0.5412),
+            Coeffs::highpass(15_000.0, 8.0),
+            Coeffs::lowpass(1000.0, std::f64::consts::FRAC_1_SQRT_2),
+            Coeffs::peaking(3000.0, 0.8, -12.0),
+            Coeffs::peaking(25.0, 8.0, 24.0),
+            Coeffs::low_shelf(20.0, 24.0),
+            Coeffs::high_shelf(19_000.0, -24.0),
+            k_weighting()[0],
+            k_weighting()[1],
+            // All-pole resonator (no zeros), like the synthetic voice's formants.
+            Coeffs {
+                b0: 0.05,
+                b1: 0.0,
+                b2: 0.0,
+                a1: -1.8,
+                a2: 0.85,
+            },
+        ];
+        let mut src = noise(7);
+        let x: Vec<f32> = (0..4800).map(|_| src()).collect();
+        for c in filters {
+            let back = Svf::from_coeffs(c).to_coeffs();
+            for (a, b) in [
+                (c.b0, back.b0),
+                (c.b1, back.b1),
+                (c.b2, back.b2),
+                (c.a1, back.a1),
+                (c.a2, back.a2),
+            ] {
+                assert!((a - b).abs() <= 1e-9, "{c:?} round-trips to {back:?}");
+            }
+            let want = direct_form(c, &x);
+            let mut b = Biquad::new(c);
+            for (i, (&x, w)) in x.iter().zip(want).enumerate() {
+                let y = f64::from(b.process(x));
+                assert!(
+                    (y - w).abs() <= 1e-5 * w.abs().max(1.0),
+                    "{c:?} sample {i}: {y} vs {w}"
+                );
+            }
+        }
+    }
+
+    /// CI failure (Linux, run 50543381486): a ramp from a resonant 8.5 kHz high-pass to a
+    /// 20 Hz high-pass. The old direct-form ramp threw full-scale noise out at -100 (and above
+    /// 160 for other noise), while no frozen filter on the way passes 6. The same case is in
+    /// `proptest-regressions/voice/biquad.txt`.
+    #[test]
+    fn ramp_into_a_low_high_pass_has_no_transient() {
+        let from = Coeffs {
+            b0: 0.682_150_728_138_779_9,
+            b1: -1.364_301_456_277_559_7,
+            b2: 0.682_150_728_138_779_9,
+            a1: -0.846_246_415_389_854_5,
+            a2: 0.882_356_497_165_264_9,
+        };
+        let to = Coeffs {
+            b0: 0.998_827_246_769_158_1,
+            b1: -1.997_654_493_538_316_3,
+            b2: 0.998_827_246_769_158_1,
+            a1: -1.997_651_070_607_395_6,
+            a2: 0.997_657_916_469_237,
+        };
+        let peak = ramp_peak(from, to, 660, 567_619_177_728_453_912);
+        assert!(peak < 8.0, "peak {peak}");
+        for seed in 0..200u64 {
+            let peak = ramp_peak(from, to, 660, seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+            assert!(peak < 8.0, "seed {seed}: peak {peak}");
+        }
     }
 
     fn coeffs_strategy() -> impl Strategy<Value = Coeffs> {
@@ -455,6 +671,11 @@ mod tests {
         ]
     }
 
+    // Bounds, measured on 200 000 cases of these strategies: the loudest frozen filter (a
+    // +24 dB shelf) turns full-scale noise into peaks of about 26. Ramps of 10 ms or more (the
+    // voice chain's profile ramps are 20 ms) stayed below 25; shorter ones are close to a jump,
+    // which hands one filter's state to another, and reached 51. The old direct-form ramp went
+    // past 32 in 0.7 % of the cases, up to 956.
     proptest! {
         #[test]
         fn ramp_stays_stable(
@@ -463,23 +684,19 @@ mod tests {
             samples in 1u32..=960,
             seed in any::<u64>(),
         ) {
-            let mut rng = seed | 1;
-            let mut noise = move || {
-                rng ^= rng << 13;
-                rng ^= rng >> 7;
-                rng ^= rng << 17;
-                // 24 random bits to [0, 1), centred to full scale [-1, 1).
-                (rng >> 40) as f32 / (1u64 << 24) as f32 * 2.0 - 1.0
-            };
-            let mut b = Biquad::new(from);
-            for _ in 0..480 {
-                b.process(noise());
-            }
-            b.ramp_to(to, samples);
-            for _ in 0..(samples as usize + 960) {
-                let y = b.process(noise());
-                prop_assert!(y.is_finite() && y.abs() < 100.0, "y = {}", y);
-            }
+            let peak = ramp_peak(from, to, samples, seed);
+            prop_assert!(peak < 100.0, "peak {}", peak);
+        }
+
+        #[test]
+        fn profile_ramps_stay_near_their_filters(
+            from in coeffs_strategy(),
+            to in coeffs_strategy(),
+            samples in 480u32..=960,
+            seed in any::<u64>(),
+        ) {
+            let peak = ramp_peak(from, to, samples, seed);
+            prop_assert!(peak < 32.0, "peak {}", peak);
         }
     }
 }

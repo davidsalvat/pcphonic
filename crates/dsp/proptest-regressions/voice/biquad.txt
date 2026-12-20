@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc d80c780a551b447b8777f5b1b4f81ffe09af79180e3fe201d4d7281abbff99fa # shrinks to from = Coeffs { b0: 0.6821507281387799, b1: -1.3643014562775597, b2: 0.6821507281387799, a1: -0.8462464153898545, a2: 0.8823564971652649 }, to = Coeffs { b0: 0.9988272467691581, b1: -1.9976544935383163, b2: 0.9988272467691581, a1: -1.9976510706073956, a2: 0.997657916469237 }, samples = 660, seed = 567619177728453912
