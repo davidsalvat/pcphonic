@@ -42,9 +42,9 @@ const NO_CABLE: &str = "No phone cable connection found. Plug the phone in with 
 on USB tethering on the phone, and try again.";
 
 const UNSURE: &str = "A USB network connection was found, but it may be a dock or adapter rather \
-than the phone. Start PCphonic (`pcphonic-desktop run`) with the phone plugged in and streaming: \
-if the phone's cable carries this PC's internet, it prints the exact `cable protect` command for \
-that connection.";
+than the phone. Plug the phone in with USB tethering on, start PCphonic (`pcphonic-desktop run`) and \
+wait until the phone connects over the cable: if the phone's cable is carrying this PC's internet, \
+PCphonic then prints the exact `cable protect` command for it.";
 
 /// Why no adapter was picked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
