@@ -137,18 +137,22 @@ pub fn advertised_addrs(ifs: &[NetIf], max: usize) -> Vec<IpAddr> {
     out
 }
 
-/// Windows sends this PC's internet traffic through a tethered phone (it may spend the phone's
-/// mobile data). `phone`: the streaming phone's address, if any.
-/// An RNDIS adapter is always a phone; an NCM one (the driver also runs USB-C docks' network
-/// ports) only when `phone` is its gateway, as Android's USB tethering makes it.
-pub fn tether_carries_default_route(ifs: &[NetIf], phone: Option<IpAddr>) -> bool {
+/// A phone sharing its connection over this USB adapter (`phone`: the streaming phone's
+/// address, if any). An RNDIS adapter is always a phone; an NCM one (the driver also runs
+/// USB-C docks' network ports) only when `phone` is its gateway, as Android's USB tethering
+/// makes it.
+pub fn is_phone_tether(i: &NetIf, phone: Option<IpAddr>) -> bool {
     let phone = phone.map(|p| p.to_canonical());
-    ifs.iter().any(|i| {
-        i.is_default
-            && is_tether(i)
-            && (contains_any(&i.description, &[RNDIS_DESCRIPTION])
-                || phone.is_some_and(|p| i.gateways.contains(&p)))
-    })
+    is_tether(i)
+        && (contains_any(&i.description, &[RNDIS_DESCRIPTION])
+            || phone.is_some_and(|p| i.gateways.contains(&p)))
+}
+
+/// The phone's tethering adapter through which Windows sends this PC's internet traffic (it
+/// may spend the phone's mobile data), by [`is_phone_tether`].
+pub fn default_route_tether(ifs: &[NetIf], phone: Option<IpAddr>) -> Option<&NetIf> {
+    ifs.iter()
+        .find(|i| i.is_default && is_phone_tether(i, phone))
 }
 
 #[cfg(test)]
@@ -284,13 +288,13 @@ mod tests {
     #[test]
     fn default_route_on_tether_is_detected() {
         let mut ifs = fixture();
-        assert!(!tether_carries_default_route(&ifs, None));
+        assert_eq!(default_route_tether(&ifs, None), None);
         ifs[1].is_default = true;
-        assert!(!tether_carries_default_route(&ifs, None), "wifi carries it");
+        assert_eq!(default_route_tether(&ifs, None), None, "wifi carries it");
         ifs[1].is_default = false;
         ifs[2].is_default = true;
         // RNDIS is only ever a phone: no streaming phone needed to tell.
-        assert!(tether_carries_default_route(&ifs, None));
+        assert_eq!(default_route_tether(&ifs, None), Some(&ifs[2]));
     }
 
     /// Review M4: Windows' NCM driver also drives USB-C docks' network ports. An NCM adapter
@@ -307,17 +311,34 @@ mod tests {
         dock.gateways = vec![ip("192.168.1.1")];
         dock.is_default = true;
         let ifs = [dock];
-        assert!(!tether_carries_default_route(&ifs, None));
-        assert!(!tether_carries_default_route(
-            &ifs,
-            Some(ip("192.168.1.44"))
-        ));
+        assert_eq!(default_route_tether(&ifs, None), None);
+        assert_eq!(default_route_tether(&ifs, Some(ip("192.168.1.44"))), None);
         let mut phone = ifs[0].clone();
         phone.gateways = vec![ip("10.42.0.1")];
-        assert!(tether_carries_default_route(
-            &[phone],
-            Some(ip("10.42.0.1"))
-        ));
+        let phone = [phone];
+        assert_eq!(
+            default_route_tether(&phone, Some(ip("10.42.0.1"))),
+            Some(&phone[0])
+        );
+    }
+
+    /// The rule shared by the cable warning and `cable protect`: RNDIS is always the phone's
+    /// tethering; NCM only when the phone (canonical address, IPv4-mapped too) is its gateway.
+    #[test]
+    fn phone_tether_rule() {
+        assert!(is_phone_tether(&tether(), None));
+        let mut ncm = netif(
+            "Ethernet 4",
+            "UsbNcm Host Device",
+            &["10.42.0.5"],
+            Some(true),
+        );
+        ncm.gateways = vec![ip("10.42.0.1")];
+        assert!(!is_phone_tether(&ncm, None));
+        assert!(!is_phone_tether(&ncm, Some(ip("192.168.1.44"))));
+        assert!(is_phone_tether(&ncm, Some(ip("10.42.0.1"))));
+        assert!(is_phone_tether(&ncm, Some(ip("::ffff:10.42.0.1"))));
+        assert!(!is_phone_tether(&fixture()[1], None), "wifi is not a cable");
     }
 
     #[test]

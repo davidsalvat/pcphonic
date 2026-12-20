@@ -243,6 +243,10 @@ pub enum CableCommand {
         /// Set by the relaunch that Windows elevated (never by hand).
         #[arg(long, hide = true)]
         elevated: bool,
+        /// The connection to protect, as PCphonic's cable warning names it (needed when the
+        /// phone's cable could also be a dock's).
+        #[arg(long)]
+        interface: Option<u32>,
     },
 }
 
@@ -482,7 +486,10 @@ mod tests {
         assert!(matches!(
             parse(&["cable", "protect"]).unwrap().command,
             Command::Cable {
-                action: CableCommand::Protect { elevated: false }
+                action: CableCommand::Protect {
+                    elevated: false,
+                    interface: None
+                }
             }
         ));
         let Command::Pair(a) = parse(&["pair"]).unwrap().command else {
@@ -530,7 +537,10 @@ mod tests {
         assert!(matches!(
             parse(&["cable", "protect", "--elevated"]).unwrap().command,
             Command::Cable {
-                action: CableCommand::Protect { elevated: true }
+                action: CableCommand::Protect {
+                    elevated: true,
+                    interface: None
+                }
             }
         ));
         let help = cmd

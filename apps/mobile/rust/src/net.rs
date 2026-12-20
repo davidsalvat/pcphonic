@@ -261,6 +261,9 @@ struct StatusInner {
     rtt_us: u64,
     cable: bool,
     diagnostic: Option<Diagnostic>,
+    /// Tests: how many times the endpoint moved to a fresh socket.
+    #[cfg(test)]
+    rebinds: usize,
 }
 
 /// Status shared between the net thread and `stats` (each holds the lock for a moment).
@@ -276,6 +279,14 @@ impl Status {
         if s.state != state {
             info!(?state, "engine state");
             s.state = state;
+        }
+    }
+
+    /// The endpoint moved to a fresh socket (counted for tests only).
+    fn rebound(&self) {
+        #[cfg(test)]
+        {
+            self.lock().rebinds += 1;
         }
     }
 }
@@ -538,8 +549,9 @@ impl Supervisor {
     }
 
     fn rebind(&self) {
-        if self.ep.rebind().is_err() {
-            debug!("cannot move to a fresh network socket");
+        match self.ep.rebind() {
+            Ok(()) => self.status.rebound(),
+            Err(_) => debug!("cannot move to a fresh network socket"),
         }
     }
 
@@ -968,6 +980,8 @@ impl QuicEngine {
             rtt_us: 0,
             cable: false,
             diagnostic: None,
+            #[cfg(test)]
+            rebinds: 0,
         })));
         let (cmd_tx, cmd_rx) = unbounded_channel();
         let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<Result<(), EngineError>>(1);
@@ -1075,6 +1089,12 @@ impl QuicEngine {
     /// Passes a command to the net thread (ignored once it has ended).
     pub fn command(&self, cmd: Cmd) {
         let _ = self.cmds.send(cmd);
+    }
+
+    /// Tests: how many times the endpoint moved to a fresh socket.
+    #[cfg(test)]
+    pub fn rebinds(&self) -> usize {
+        self.status.lock().rebinds
     }
 
     pub fn state(&self) -> EngineState {

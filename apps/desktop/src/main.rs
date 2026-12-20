@@ -71,8 +71,12 @@ fn main() -> ExitCode {
             )),
         },
         Command::Cable {
-            action: CableCommand::Protect { elevated },
-        } => cable::protect(*elevated),
+            action:
+                CableCommand::Protect {
+                    elevated,
+                    interface,
+                },
+        } => cable::protect(*elevated, *interface),
         Command::Phones { action } => data_dir(&cli).and_then(|d| phones_command(&d, action)),
         Command::Reset => data_dir(&cli).and_then(|d| reset(&d)),
         Command::VoiceFile(args) => voice_file::run(args),

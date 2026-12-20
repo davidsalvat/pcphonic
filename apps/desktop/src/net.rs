@@ -61,9 +61,36 @@ const FIREWALL_HINT_AFTER: Duration = Duration::from_secs(30);
 /// Granularity of the control loop.
 const CONTROL_TICK: Duration = Duration::from_millis(100);
 
-const CABLE_DATA_WARNING: &str = "This PC is using the phone's connection for its internet, which \
-may spend the phone's mobile data. Run `pcphonic-desktop cable protect` to stop that (it asks for \
-admin once).";
+/// The console warning when the phone's cable (adapter `interface`) carries this PC's internet.
+fn cable_data_warning(interface: u32) -> String {
+    format!(
+        "This PC is using the phone's connection for its internet, which may spend the phone's \
+         mobile data. Run `{}` to stop that (it asks for admin once).",
+        crate::cable::protect_command(interface)
+    )
+}
+
+/// The tethering adapters the cable data warning was said for (Review N2): once each per run,
+/// not again every time a phone starts streaming (an NCM phone is only recognised while it
+/// streams, so its adapter seems to come and go with the stream).
+#[derive(Debug, Default)]
+struct CableWarning {
+    said: Vec<u32>,
+}
+
+impl CableWarning {
+    /// `tether`: the adapter carrying the PC's internet from a phone now, if any. True when
+    /// the warning is due for it.
+    fn due(&mut self, tether: Option<u32>) -> bool {
+        match tether {
+            Some(i) if !self.said.contains(&i) => {
+                self.said.push(i);
+                true
+            }
+            _ => false,
+        }
+    }
+}
 
 /// What the control thread is told: a server event, or a request from the handle.
 pub enum ControlMsg {
@@ -324,7 +351,7 @@ pub struct Control {
     pc_id: PcId,
     port: u16,
     majors: Majors,
-    tether_default: bool,
+    cable_warning: CableWarning,
     last_seen_written: HashMap<[u8; 32], Instant>,
     firewall: FirewallHint,
     /// The discovery responder answered a phone (set by its task).
@@ -361,7 +388,7 @@ impl Control {
             pc_id: s.pc_id,
             port: s.port,
             majors: s.majors,
-            tether_default: false,
+            cable_warning: CableWarning::default(),
             last_seen_written: HashMap::new(),
             firewall: FirewallHint::new(Instant::now()),
             probed: s.probed,
@@ -567,7 +594,7 @@ impl Control {
     /// listed interface has (a cable plugged in since the last listing) lists them again. A
     /// new path bumps [`NetShared::path`]. The addresses are never logged.
     fn publish_route(&mut self, fresh: bool) {
-        let addrs = self.server.mic_local_ip().zip(self.server.mic_peer_ip());
+        let addrs = self.server.mic_addrs();
         if new_path(self.mic_addrs, addrs) {
             self.shared.path.fetch_add(1, Ordering::Relaxed);
         }
@@ -603,16 +630,17 @@ impl Control {
 
     /// Lists the interfaces: addresses to the server (and so to the phones) and to mDNS when
     /// they change, the pairing window opened or redrawn with current addresses, and the cable
-    /// data warning when the phone's cable starts carrying the PC's internet.
+    /// data warning when the phone's cable carries the PC's internet (once per adapter).
     fn poll_addresses(&mut self) {
         let ifs = netif::list();
         self.update_addresses(&ifs);
         self.update_pairing(&ifs);
-        let tether_default = netif::tether_carries_default_route(&ifs, self.server.mic_peer_ip());
-        if tether_default && !self.tether_default {
-            self.print(CABLE_DATA_WARNING);
+        let tether = netif::default_route_tether(&ifs, self.server.mic_peer_ip()).map(|i| i.index);
+        if self.cable_warning.due(tether)
+            && let Some(i) = tether
+        {
+            self.print(&cable_data_warning(i));
         }
-        self.tether_default = tether_default;
         self.ifs = ifs;
     }
 
@@ -852,5 +880,19 @@ mod tests {
     #[test]
     fn pc_name_is_never_empty() {
         assert!(!pc_name().trim().is_empty());
+    }
+
+    /// Review N2: the cable data warning is said once per tethering adapter, not again each
+    /// time a phone starts streaming (an NCM phone is only recognised while it streams).
+    #[test]
+    fn cable_warning_said_once_per_adapter() {
+        let mut w = CableWarning::default();
+        assert!(!w.due(None));
+        assert!(w.due(Some(12)));
+        assert!(!w.due(Some(12)), "still carrying it");
+        assert!(!w.due(None), "the stream stopped");
+        assert!(!w.due(Some(12)), "the stream started again");
+        assert!(w.due(Some(15)), "another phone's cable");
+        assert!(!w.due(Some(12)));
     }
 }
