@@ -1369,21 +1369,19 @@ async fn mic_sender_refuses_anything_but_a_frame() {
     }
 }
 
-/// The local address the Mic owner's connection reached the PC on (for the route icon): none
-/// before a phone owns the Mic, the loopback address here (the IPv4 one, not its IPv6-mapped
-/// form on the dual-stack socket).
+/// The Mic owner's connection addresses (for the route icon): none before a phone owns the Mic,
+/// the loopback address at both ends here (the IPv4 one, not its IPv6-mapped form on the
+/// dual-stack socket).
 #[tokio::test]
-async fn mic_local_ip_is_the_address_the_owner_reached() {
+async fn mic_addrs_are_the_addresses_the_owner_uses() {
     let phone = Identity::generate().unwrap();
     let pc = start_pc(trusted(&[&phone]), |_| {});
     let (_ep, mut s) = connect(&pc, &phone).await;
-    assert_eq!(pc.server.mic_local_ip(), None, "nobody owns the Mic yet");
-    assert_eq!(pc.server.mic_addrs(), None);
+    assert_eq!(pc.server.mic_addrs(), None, "nobody owns the Mic yet");
     assert_eq!(pc.server.mic_peer_ip(), None);
     s.open_mic(mic_open()).await.unwrap();
     expect_mic(&mut s, ModState::Open).await;
     let loopback = Some(std::net::IpAddr::from([127, 0, 0, 1]));
-    assert_eq!(pc.server.mic_local_ip(), loopback);
     // The phone's own address (canonical IPv4 too): the route icon compares it with the
     // interface's gateway to tell a phone's USB tethering from a dock's network port.
     assert_eq!(pc.server.mic_peer_ip(), loopback);
@@ -1391,8 +1389,7 @@ async fn mic_local_ip_is_the_address_the_owner_reached() {
     assert_eq!(pc.server.mic_addrs(), loopback.zip(loopback));
     s.close_mic().await;
     assert!(
-        eventually(SHORT, || pc.server.mic_local_ip().is_none()
-            && pc.server.mic_peer_ip().is_none()
+        eventually(SHORT, || pc.server.mic_peer_ip().is_none()
             && pc.server.mic_addrs().is_none())
         .await,
         "the Mic is free again"

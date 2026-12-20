@@ -409,21 +409,11 @@ impl Server {
         reg.phones.get(&owner.fp).map(|p| p.conn.rtt())
     }
 
-    /// The PC's own address that the Mic owner's current connection arrived on (which
-    /// interface the phone uses: wifi or the USB cable). An IPv4 peer on the dual-stack socket
-    /// gives the IPv4 address, not its IPv6-mapped form. `None` without a streaming phone, or
-    /// when the platform does not say. Personal data: never log it.
-    pub fn mic_local_ip(&self) -> Option<IpAddr> {
-        let reg = lock(&self.shared.reg);
-        let owner = reg.owner.as_ref().filter(|o| o.open.is_some())?;
-        let ip = reg.phones.get(&owner.fp)?.conn.local_ip()?;
-        Some(ip.to_canonical())
-    }
-
-    /// The phone's address on the Mic owner's current connection (as the PC sees it; canonical
-    /// IPv4 like [`Server::mic_local_ip`]). With [`Server::mic_local_ip`] it tells a phone's
-    /// USB tethering (the phone is the link's gateway) from any other wired network. `None`
-    /// without a streaming phone. Personal data: never log it.
+    /// The phone's address on the Mic owner's current connection, as the PC sees it (an IPv4
+    /// peer on the dual-stack socket gives the IPv4 address, not its IPv6-mapped form). It
+    /// tells a phone's USB tethering (the phone is the link's gateway) from any other wired
+    /// network. `None` without a streaming phone. For the PC's address too, use
+    /// [`Server::mic_addrs`], never a second read. Personal data: never log it.
     pub fn mic_peer_ip(&self) -> Option<IpAddr> {
         let reg = lock(&self.shared.reg);
         let owner = reg.owner.as_ref().filter(|o| o.open.is_some())?;
@@ -431,11 +421,12 @@ impl Server {
         Some(addr.ip().to_canonical())
     }
 
-    /// [`Server::mic_local_ip`] and [`Server::mic_peer_ip`] as `(PC, phone)`, read under one
-    /// lock so both belong to the same connection (a takeover between two separate reads
-    /// would pair the old connection's address with the new one's). `None` without a
-    /// streaming phone or when the platform does not give the local address. Personal data:
-    /// never log it.
+    /// The Mic owner's current connection as `(PC, phone)` addresses: the PC's own address it
+    /// arrived on (which interface the phone uses: wifi or the USB cable) and the phone's, both
+    /// canonical like [`Server::mic_peer_ip`]. Read under one lock so both belong to the same
+    /// connection (a takeover between two separate reads would pair the old connection's
+    /// address with the new one's). `None` without a streaming phone or when the platform
+    /// does not give the local address. Personal data: never log it.
     pub fn mic_addrs(&self) -> Option<(IpAddr, IpAddr)> {
         let reg = lock(&self.shared.reg);
         let owner = reg.owner.as_ref().filter(|o| o.open.is_some())?;
