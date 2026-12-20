@@ -137,3 +137,29 @@ measurements waited.
 2. **Playout corrections with short output periods** (§4): tune or verify `Playout` for 2–5 ms callbacks.
 3. **Stage 2** (VM with test signing): only when the user creates or approves the Hyper-V VM (§12). Expected gain
    now ~20 ms rather than the 70–90 ms of §4, so its priority is lower than D7 (~110 ms) and item 1.
+
+## 6. Follow-ups (2026-12-20)
+
+Raw JSON: `2026-12-19-own-driver-stage1/followups-2026-12-20/`.
+
+**Phone check (open item 1).** The paired phone over wifi (QUIC), `run --voice hand`, the user talking, back to back
+in the same room. Two other apps were reading "CABLE Output" (the user's own monitoring and probably a voice app).
+
+| `run` | Connected | Output p50 | Total p50 / p95 | Network p50 / worst p95 | Jitter wait p50 | Lost | Silence / min | Stream errors | Drift corrections dropped / duplicated |
+|---|---|---|---|---|---|---|---|---|---|
+| cpal (today) | 175 s | 42.5 ms | 190.7 / 213.0 ms | 55.7 / 121.5 ms | 75.5 ms | 2.06 % | 52 | 0 | 8 668 / 988 |
+| exclusive 5 ms | 128 s | **10.1 ms** | 160.3 / 184.5 ms | 56.1 / 120.3 ms | 71.6 ms | 1.28 % | 45 | 0 | 19 240 / 1 765 |
+
+Exclusive mode at 5 ms works with the real phone: the output stage drops from 42.5 to 10.1 ms and the total p50 by
+~30 ms, with no stream errors. The totals are dominated by the wifi (network and jitter wait, D7), which is why loss
+and silence are far above the 30-minute pass line in both runs. The drift corrections roughly double with the 5 ms
+period, as the stage-1 soaks hinted (open item 2).
+
+**Quiet-PC soak.** `soak --render-mode exclusive --render-period-frames 240 --minutes 5` with no other client of
+VB-CABLE (the user's monitoring turned off first): 0 breaks, 0 silence frames, 0 stream errors, output latency p50
+10.1 ms / p99 11.3 ms, output callbacks p50 5.0 ms / max 7.1 ms, none late. The user chose 5 minutes instead of 30,
+so the 30-minute quiet soak is still open.
+
+**Stage 2 VM.** Created on the dev PC with `drivers/dev-vm/New-DriverVm.ps1` and set up by the user following
+`drivers/dev-vm/README.md`: Windows 11 Pro from the official x64 ISO (SHA-256 matched Microsoft's table), BitLocker
+device encryption turned off, Secure Boot off and test signing on, inside the VM only.

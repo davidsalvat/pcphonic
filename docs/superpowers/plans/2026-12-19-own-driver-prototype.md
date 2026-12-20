@@ -102,6 +102,8 @@ the request of the session coordinating the parallel plan; it touches no network
 - Stage 2 still needs the user's Hyper-V VM (§12) and cannot ship before Task 4.0. Before it: adopt exclusive mode at
   5 ms with a cpal fallback in `run` (one phone check with `/measure-latency` and a quiet-PC soak first), and check the
   playout's corrections with 2–5 ms output periods.
+- 2026-12-20 follow-ups (report §6): with the phone, exclusive 5 ms cut the output stage 42.5 → 10.1 ms with no
+  stream errors; drift corrections doubled. A 5-minute quiet soak was clean; the 30-minute one is still open.
 
 ## Stage 2: test-signed virtual microphone in a VM
 
@@ -109,8 +111,9 @@ Answered (spec §12): `drivers/` folder, audio driver in C first; VM approved.
 
 ### Task 2.1: VM and toolchain
 
-- [ ] Hyper-V VM with Windows 11 (current release), test signing enabled inside the VM only, VB-CABLE installed for
-      comparison, the desktop app built for x64.
+- [x] Hyper-V VM with Windows 11 (current release), test signing enabled inside the VM only (2026-12-20,
+      `drivers/dev-vm/`).
+- [ ] VB-CABLE installed in the VM for comparison, the desktop app built for x64 and copied in.
 - [ ] EWDK / WDK matching the VM build; record versions in the report.
 
 ### Task 2.2: capture endpoint from the ACX sample
