@@ -543,6 +543,11 @@ fn three_forgotten_handshakes_set_forgotten() {
     engine.shutdown();
 }
 
+/// A network change rebinds the socket and the same stream carries on. Frames are counted
+/// against a generous deadline, not a fixed window: the fake microphone paces itself with
+/// 10 ms sleeps, so on a busy machine (a CI runner) it produces far fewer than 100 frames a
+/// second whether or not the network changed, and a fixed 1.5 s window measured the runner,
+/// not the engine.
 #[test]
 fn network_changed_rebinds_and_keeps_streaming() {
     let phone = Identity::generate().unwrap();
@@ -551,14 +556,24 @@ fn network_changed_rebinds_and_keeps_streaming() {
     pc.events();
     let before = pc.sink.frames();
     engine.command(Cmd::NetworkChanged(vec![]));
-    thread::sleep(Duration::from_millis(1_500));
-    assert_eq!(engine.state(), EngineState::Streaming);
+    // Through the rebind and past its 1 s check (a fresh connection if the PC went unheard):
+    // never away, never searching.
+    let end = Instant::now() + Duration::from_millis(1_500);
+    while Instant::now() < end {
+        let st = engine.state();
+        assert!(
+            matches!(st, EngineState::Streaming | EngineState::Connecting),
+            "{st:?}"
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
     assert!(
-        pc.sink.frames() >= before + 50,
+        eventually(Duration::from_secs(20), || pc.sink.frames() >= before + 50),
         "{} -> {}",
         before,
         pc.sink.frames()
     );
+    assert_eq!(engine.state(), EngineState::Streaming);
     // Same stream throughout: no stop/start on the PC, the microphone never closed.
     assert_eq!(pc.sink.get(|r| (r.started.len(), r.ended)), (1, 0));
     assert!(
@@ -616,7 +631,9 @@ fn replacement_connection_takes_over_without_a_gap() {
             thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(engine.state(), EngineState::Streaming);
-        assert!(pc.sink.frames() >= before + 50);
+        // A deadline, not the window above: the fake microphone's 10 ms pacing slows down on
+        // a busy machine (see `network_changed_rebinds_and_keeps_streaming`).
+        assert!(eventually(Duration::from_secs(20), || pc.sink.frames() >= before + 50));
     }
     // One stream throughout, the microphone never closed, no new "phone connected".
     assert_eq!(pc.sink.get(|r| (r.started.len(), r.ended)), (1, 0));
