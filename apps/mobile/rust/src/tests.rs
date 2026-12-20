@@ -210,6 +210,8 @@ impl Drop for Pc {
 struct MicProbe {
     opens: Arc<AtomicUsize>,
     open: Arc<AtomicBool>,
+    /// Frames pushed into the capture ring (one 10 ms frame each), over every open.
+    pushed: Arc<AtomicUsize>,
 }
 
 impl MicProbe {
@@ -219,6 +221,10 @@ impl MicProbe {
 
     fn is_open(&self) -> bool {
         self.open.load(Ordering::SeqCst)
+    }
+
+    fn pushed(&self) -> usize {
+        self.pushed.load(Ordering::SeqCst)
     }
 }
 
@@ -239,9 +245,11 @@ impl MicControl for FakeMic {
         let send_thread = self.wiring.send_thread.clone();
         let stop = Arc::new(AtomicBool::new(false));
         let s = Arc::clone(&stop);
+        let pushed = Arc::clone(&self.probe.pushed);
         let feeder = thread::spawn(move || {
             while !s.load(Ordering::Relaxed) {
                 capture.push_samples(&[100; 480], clock::now_us());
+                pushed.fetch_add(1, Ordering::SeqCst);
                 send_thread.unpark();
                 thread::sleep(Duration::from_millis(10));
             }
@@ -327,6 +335,33 @@ fn wait_state(engine: &QuicEngine, state: EngineState, within: Duration) {
         eventually(within, || engine.state() == state),
         "wanted {state:?}, still {:?}",
         engine.state()
+    );
+}
+
+/// Frames the PC may miss of what the microphone captured across a path change (in flight on
+/// the old path, or a full capture ring when the send thread is scheduled late): 100 ms.
+const GAP_SLACK: usize = 10;
+/// How long the PC gets to catch up with what the microphone captured.
+const CATCH_UP: Duration = Duration::from_secs(2);
+
+/// The PC's frame count and the microphone's pushed count, taken together: the start of a
+/// [`assert_no_gap`] span.
+fn gap_mark(pc: &Pc, mic: &MicProbe) -> (usize, usize) {
+    (pc.sink.frames(), mic.pushed())
+}
+
+/// No gap since `mark`: the PC received every frame the microphone captured since then, but
+/// [`GAP_SLACK`], within [`CATCH_UP`]. Measured against the fake microphone's actual pace
+/// (which slows down on a busy machine), not a frame rate, so load does not matter but a pause
+/// in sending (say, the old path kept until a timer) fails.
+fn assert_no_gap(pc: &Pc, mic: &MicProbe, mark: (usize, usize)) {
+    let (frames0, pushed0) = mark;
+    let captured = mic.pushed() - pushed0;
+    let received = || pc.sink.frames() - frames0;
+    assert!(
+        eventually(CATCH_UP, || received() + GAP_SLACK >= captured),
+        "captured {captured}, the PC received {}",
+        received()
     );
 }
 
@@ -543,18 +578,18 @@ fn three_forgotten_handshakes_set_forgotten() {
     engine.shutdown();
 }
 
-/// A network change rebinds the socket and the same stream carries on. Frames are counted
-/// against a generous deadline, not a fixed window: the fake microphone paces itself with
-/// 10 ms sleeps, so on a busy machine (a CI runner) it produces far fewer than 100 frames a
-/// second whether or not the network changed, and a fixed 1.5 s window measured the runner,
-/// not the engine.
+/// A network change rebinds the socket and the same stream carries on without a gap. The PC
+/// must receive what the fake microphone captured (see [`assert_no_gap`]), not a fixed frame
+/// rate: the microphone paces itself with 10 ms sleeps, so on a busy machine (a CI runner) it
+/// captures far fewer than 100 frames a second whether or not the network changed.
 #[test]
 fn network_changed_rebinds_and_keeps_streaming() {
     let phone = Identity::generate().unwrap();
     let mut pc = Pc::start(trusted(&[&phone]));
     let (engine, mic) = streaming(&phone, &pc, Timing::PRODUCTION);
     pc.events();
-    let before = pc.sink.frames();
+    let rebinds = engine.rebinds();
+    let mark = gap_mark(&pc, &mic);
     engine.command(Cmd::NetworkChanged(vec![]));
     // Through the rebind and past its 1 s check (a fresh connection if the PC went unheard):
     // never away, never searching.
@@ -567,12 +602,8 @@ fn network_changed_rebinds_and_keeps_streaming() {
         );
         thread::sleep(Duration::from_millis(5));
     }
-    assert!(
-        eventually(Duration::from_secs(20), || pc.sink.frames() >= before + 50),
-        "{} -> {}",
-        before,
-        pc.sink.frames()
-    );
+    assert_eq!(engine.rebinds(), rebinds + 1, "moved to a fresh socket");
+    assert_no_gap(&pc, &mic, mark);
     assert_eq!(engine.state(), EngineState::Streaming);
     // Same stream throughout: no stop/start on the PC, the microphone never closed.
     assert_eq!(pc.sink.get(|r| (r.started.len(), r.ended)), (1, 0));
@@ -618,7 +649,7 @@ fn replacement_connection_takes_over_without_a_gap() {
     let (engine, mic) = streaming(&phone, &pc, Timing::PRODUCTION);
     pc.events();
     for _ in 0..3 {
-        let before = pc.sink.frames();
+        let mark = gap_mark(&pc, &mic);
         engine.command(Cmd::ReplaceConnection);
         // Watch every state for a while: never away, never searching.
         let end = Instant::now() + Duration::from_millis(1_500);
@@ -631,9 +662,8 @@ fn replacement_connection_takes_over_without_a_gap() {
             thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(engine.state(), EngineState::Streaming);
-        // A deadline, not the window above: the fake microphone's 10 ms pacing slows down on
-        // a busy machine (see `network_changed_rebinds_and_keeps_streaming`).
-        assert!(eventually(Duration::from_secs(20), || pc.sink.frames() >= before + 50));
+        // Every frame the microphone captured meanwhile reached the PC (whatever the load).
+        assert_no_gap(&pc, &mic, mark);
     }
     // One stream throughout, the microphone never closed, no new "phone connected".
     assert_eq!(pc.sink.get(|r| (r.started.len(), r.ended)), (1, 0));
